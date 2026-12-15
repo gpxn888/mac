@@ -17,6 +17,8 @@ until=time.monotonic()+300
 token=None
 last=0
 lock=threading.Lock()
+from live_host import LiveHost
+live=LiveHost(lock) if native else None
 def rpc(q):
  global worker
  if worker.poll()!=None: raise RuntimeError('请重启掌桌')
@@ -44,6 +46,11 @@ class Handler(BaseHTTPRequestHandler):
    n=int(self.headers.get('Content-Length',0))
    if not 0<n<180000:raise ValueError()
    q=json.loads(self.rfile.read(n))
+   if native and q.get('cmd')=='video':
+    def authorize():
+     if token and time.monotonic()-last<1800 and self.headers.get('Authorization')=='Bearer '+token:
+      return rpc(dict(cmd='live',id=q.get('id')))
+    return live.serve(self,q,authorize)
    with lock:
     now=time.monotonic()
     if code and now<until and q.get('code')==code:
@@ -53,11 +60,30 @@ class Handler(BaseHTTPRequestHandler):
     if "code" in q:return self.reply({"error":"配对码已失效"},401)
     if not token or now-last>1800 or self.headers.get('Authorization')!='Bearer '+token:return self.reply({'error':'请重新启动掌桌并扫码'},401)
     last=now
+    if native and q.get('cmd') in ('open','leave','quit','bye','cycle','apps'):live.stop()
+    if native and q.get('cmd')=='leave':return self.reply({})
     if q.get('cmd')=='bye':token=None;return self.reply({})
     if native:
-     if q.get('cmd') not in ('nativeSync','apps','open','action','alerts','quit','menu','visual'):return self.reply({},400)
+     if q.get('cmd') not in ('nativeSync','apps','open','action','alerts','quit','menu','visual','live','touch','cycle'):return self.reply({},400)
      q['native']=True
-     q.pop('mirror',None)
+     q['mirror']=q.get('cmd')=='open' and q.get('picture') is True
+     if q.get('cmd')=='live' and q.get('regions') is True:
+      return self.reply(rpc(dict(cmd='live',id=q.get('id'),regions=True)))
+     if q.get('cmd')=='live':
+      d=rpc(dict(cmd='live',id=q.get('id')))
+      if 'error' in d or d.get('closed'):
+       live.stop()
+       return self.reply(d)
+      if q.get('fit') is not None:
+       if q['fit']:
+        if q.get('stamp')!=d.get('stamp'):return self.reply({'error':'窗口已变化，请重新选择'})
+        if not live.move(d,q):return self.reply({'error':'窗口无法调整或当前主屏不支持独立显示，保留原屏'})
+       else:live.stop()
+       d=rpc(dict(cmd='live',id=q.get('id')))
+      if q.get('alerts'):
+       popup=rpc(dict(cmd='alerts',native=True))
+       if popup:d['popup']=popup
+      return self.reply(live.observe(d))
     res=rpc(q)
     if native and "rows" in res:
      digest=hashlib.sha256(json.dumps(res,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
@@ -80,6 +106,7 @@ def pair_native():
   raise RuntimeError("请先在平板上安装 native/PalmDesk.apk")
  sp.run(adb+['reverse',f'tcp:{port}',f'tcp:{port}'],check=True)
  with lock:
+  live.stop()
   token=None
   code=secrets.token_urlsafe(32)
   until=time.monotonic()+300
@@ -138,6 +165,7 @@ with tempfile.TemporaryDirectory() as tmp:
  try:srv.serve_forever()
  except KeyboardInterrupt:pass
  finally:
+  if native:live.stop()
   worker.terminate();srv.server_close()
   if native:
    ctrl.shutdown();ctrl.server_close();os.unlink(control)

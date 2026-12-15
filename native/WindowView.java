@@ -1,0 +1,169 @@
+package local.palmdesk.client;
+
+import android.graphics.*;
+import android.media.*;
+import android.view.*;
+import android.os.*;
+import org.json.*;
+import java.io.*;
+import java.net.*;
+import java.nio.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+final class WindowView extends TextureView implements TextureView.SurfaceTextureListener {
+ final Main host;
+ volatile int revision;
+ volatile HttpURLConnection active;
+ String stamp="",resolution="";
+ int width,height;
+ float left,top,zoom=1,scale;
+ float downX,downY,oldLeft,oldTop,pinch,centerX,centerY;
+ long since;
+ boolean multi,drag,reverseClick,ready;
+ String downStamp;
+ JSONArray path;
+ int retries;
+ WindowView(Main h){
+  super(h);host=h;setOpaque(false);setSurfaceTextureListener(this);
+ }
+ public void onSurfaceTextureAvailable(SurfaceTexture t,int w,int h){layoutImage();start();}
+ public void onSurfaceTextureSizeChanged(SurfaceTexture t,int w,int h){layoutImage();}
+ public boolean onSurfaceTextureDestroyed(SurfaceTexture t){stop();return true;}
+ public void onSurfaceTextureUpdated(SurfaceTexture t){}
+ void stop(){
+  revision++;ready=false;
+  HttpURLConnection h=active;active=null;
+  if(h!=null)new Thread(h::disconnect).start();
+ }
+ void update(JSONObject d){
+  if(stamp.equals(d.optString("stamp")))return;
+  stop();stamp=d.optString("stamp");width=d.optInt("width");height=d.optInt("height");
+  zoom=1;retries=0;layoutImage();start();
+ }
+ void layoutImage(){
+  if(width==0||getWidth()==0||getHeight()==0)return;
+  scale=Math.min(getWidth()/(float)width,getHeight()/(float)height)*zoom;
+  left=(getWidth()-width*scale)/2;top=(getHeight()-height*scale)/2;transform();
+ }
+ float bound(float x,float delta){return delta>=0?delta/2:Math.max(delta,Math.min(0,x));}
+ void transform(){
+  left=bound(left,getWidth()-width*scale);top=bound(top,getHeight()-height*scale);
+  Matrix m=new Matrix();m.setScale(width*scale/getWidth(),height*scale/getHeight());m.postTranslate(left,top);setTransform(m);
+ }
+ void region(JSONObject box){
+  if(getWidth()==0||width==0)return;
+  zoom=1;layoutImage();
+  float fit=scale,portion=(float)box.optDouble("w",1);
+  zoom=Math.max(1,Math.min(6,getWidth()/(width*portion*fit)));
+  scale=fit*zoom;
+  left=-(float)box.optDouble("x")*width*scale;
+  top=-(float)box.optDouble("y")*height*scale;
+  transform();
+ }
+ void focus(float fraction){
+  if(width==0||getWidth()==0)return;
+  zoom=1;layoutImage();
+  if(fraction<0)return;
+  float fit=scale;
+  zoom=Math.max(1.5f,Math.min(5,Math.max(host.dp(1),getWidth()/(width*.60f))/fit));
+  scale=fit*zoom;left=(getWidth()-width*scale)*fraction;top=0;transform();
+ }
+ JSONObject point(float x,float y){
+  return Main.obj("x",Math.min(1,Math.max(0,(x-left)/(width*scale))),"y",Math.min(1,Math.max(0,(y-top)/(height*scale))));
+ }
+ @Override public boolean onTouchEvent(MotionEvent e){
+  if(!ready||scale<=0)return true;
+  float x=e.getX(),y=e.getY();
+  int a=e.getActionMasked();
+  if(a==MotionEvent.ACTION_DOWN){
+   multi=false;downStamp=stamp;downX=x;downY=y;oldLeft=left;oldTop=top;
+   since=e.getEventTime();path=new JSONArray();
+   if(x<left||x>left+width*scale||y<top||y>top+height*scale)downStamp=null;
+  }else if(e.getPointerCount()>1){
+   float dx=x-e.getX(1),dy=y-e.getY(1),distance=(float)Math.hypot(dx,dy);
+   x-=dx/2;y-=dy/2;
+   if(!multi||a==MotionEvent.ACTION_POINTER_DOWN){pinch=distance;centerX=x;centerY=y;multi=true;}
+   else if(a==MotionEvent.ACTION_MOVE&&pinch>1){
+    float next=Math.max(1,Math.min(6,zoom*distance/pinch)),ratio=next/zoom;
+    left=x-(centerX-left)*ratio;top=y-(centerY-top)*ratio;
+    scale*=ratio;zoom=next;pinch=distance;centerX=x;centerY=y;transform();
+   }
+  }else if(!multi&&stamp.equals(downStamp)){
+   float dx=x-downX,dy=y-downY;
+   if(a==MotionEvent.ACTION_MOVE){
+    if(drag&&path.length()<46)path.put(point(x,y));
+    else if(!drag&&zoom>1.01){left=oldLeft+dx;top=oldTop+dy;transform();}
+   }else if(a==MotionEvent.ACTION_UP){
+    JSONObject target=point(downX,downY);
+    try{
+     if(Math.hypot(dx,dy)<host.dp(8))target.put("kind",e.getEventTime()-since>480?"right":reverseClick?"double":"tap");
+     else if(drag)target.put("kind","drag").put("path",path.put(point(x,y)));
+     else if(zoom>1.01)return true;
+     else target.put("kind","scroll").put("dy",Math.round(dy/scale)).put("dx",Math.round(dx/scale));
+     host.touch(target);
+    }catch(JSONException ignored){}
+   }
+  }
+  return true;
+ }
+ void start(){
+  if(!isAvailable()||stamp.isEmpty()||!host.running)return;
+  int ver=++revision;
+  String token=host.token;
+  JSONObject q=Main.obj("cmd","video","id",host.id,"profile",host.profile,"stamp",stamp);
+  Surface surface=new Surface(getSurfaceTexture());
+  new Thread(()->{
+   HttpURLConnection h=null;
+   try{
+    h=host.connection(token);
+    if(ver!=revision)return;
+    active=h;h.setReadTimeout(0);
+    try(OutputStream out=h.getOutputStream()){out.write(q.toString().getBytes("UTF-8"));}
+    try(DataInputStream in=new DataInputStream(new BufferedInputStream(h.getInputStream()))){
+     decode(in,surface,ver);
+    }
+   }catch(Exception ex){android.util.Log.w("PalmLive",ex.getClass().getSimpleName());}
+   finally{
+    if(h!=null)h.disconnect();
+    surface.release();
+    post(()->{if(revision==ver){
+     ready=false;
+     if(++retries<=2)postDelayed(()->{if(revision==ver)start();},650);
+     else host.liveStatus("视频中断 · 轻点重连");
+    }});
+   }
+  },"PalmVideo").start();
+ }
+ void decode(DataInputStream in,Surface surface,int ver)throws Exception{
+  int w=in.readInt(),h=in.readInt();
+  if(w<16||h<16||w>4096||h>4096)throw new IOException();
+  MediaFormat fmt=MediaFormat.createVideoFormat("video/avc",w,h);
+  fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,4194304);
+  if(Build.VERSION.SDK_INT>=30)fmt.setInteger("low-latency",1);
+  MediaCodec decoder=MediaCodec.createDecoderByType("video/avc");
+  AtomicBoolean alive=new AtomicBoolean(true);
+  Thread drain=new Thread(()->{
+   MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();boolean first=true;
+   try{while(alive.get()&&revision==ver){
+    int index=decoder.dequeueOutputBuffer(info,20000);
+    if(index>=0){
+     decoder.releaseOutputBuffer(index,true);
+     if(first){
+      first=false;post(()->{if(revision==ver){ready=true;retries=0;resolution=w+" × "+h;host.liveStatus(resolution);}});
+     }
+    }
+   }}catch(IllegalStateException ex){if(revision==ver&&active!=null)active.disconnect();}
+  });
+  try{
+   decoder.configure(fmt,surface,null,0);decoder.start();drain.start();
+   while(revision==ver){
+    int n=in.readInt();if(n<=0||n>8388608)throw new IOException();
+    byte[] data=new byte[n];in.readFully(data);
+    int index=decoder.dequeueInputBuffer(1000000);
+    if(index<0)throw new IOException();
+    ByteBuffer b=decoder.getInputBuffer(index);b.clear();b.put(data);
+    decoder.queueInputBuffer(index,0,n,System.nanoTime()/1000,0);
+   }
+  }finally{alive.set(false);drain.join();decoder.release();}
+ }
+}

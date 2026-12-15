@@ -120,6 +120,7 @@ func alerts(_ q:Row)->Row{
  for c in child(x){visit(c,d+1)}
  }
  visit(w,0)
+ if buttons.count==1 && buttons.first?["title"] as? String=="WindowSharingSessionButton"{continue}
  return ["source":a.localizedName ?? "Mac","lines":lines,"buttons":buttons,"title":str(w,"AXTitle")]
  }
  return [:]
@@ -580,11 +581,55 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  }
  return [:]
 }
+// Only inspect geometry on demand. No title, document or input text is sent.
+func regions(_ app:NSRunningApplication,_ window:AppWindow)->[Row]{
+ let ax=AXUIElementCreateApplication(app.processIdentifier)
+ AXUIElementSetMessagingTimeout(ax,0.20)
+ let f=window.rect
+ guard let root=(get(ax,"AXWindows") as? [AX] ?? []).first(where:{element in
+  guard let r=axBox(element) else{return false}
+  return abs(r.minX-f.minX)<3 && abs(r.minY-f.minY)<3 && abs(r.width-f.width)<3 && abs(r.height-f.height)<3
+ }) else{return []}
+ var regions=[CGRect](),budget=280
+ let until=Date().addingTimeInterval(0.35)
+ func visit(_ element:AX,_ depth:Int){
+  if depth>20 || budget<=0 || Date()>until{return}
+  budget-=1
+  let kind=role(element)
+  if ["AXButton","AXStaticText","AXTextArea","AXTextField","AXRow","AXCell","AXImage","AXLink"].contains(kind){return}
+  if ["AXGroup","AXList","AXSplitGroup","AXScrollArea","AXOutline","AXWebArea","AXTable"].contains(kind),let box=axBox(element){
+   let r=f.intersection(box)
+   if r.height>=f.height*0.50 && r.width>=max(100,f.width*0.105) && r.width<=f.width*0.89{
+    regions.append(r)
+   }
+  }
+  for e in child(element){if budget<=0 || Date()>until{break};visit(e,depth+1)}
+ }
+ visit(root,0)
+ var selected=[CGRect]()
+ for r in regions.sorted(by:{$0.width*$0.height>$1.width*$1.height}){
+  if selected.allSatisfy({$0.intersection(r).width<min($0.width,r.width)*0.13}){
+   selected.append(r)
+   if selected.count==4{break}
+  }
+ }
+ return selected.sorted(by:{$0.minX<$1.minX}).map{r in
+  ["x":(r.minX-f.minX)/f.width,"w":r.width/f.width,"y":(r.minY-f.minY)/f.height]
+ }
+}
+
 func mirror(_ q:Row)->Row{
+ if q["cmd"] as? String=="live",let a=current,a.isTerminated,a.bundleIdentifier==q["id"] as? String{return ["closed":true]}
  guard let a=current,a.bundleIdentifier==q["id"] as? String,!a.isTerminated else{return fail("应用已关闭，请返回重开")}
  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.002))
  let windows=windowsFor(a.processIdentifier)
  guard let w=windows.first else{return fail("没有可见窗口，请在 Mac 展开窗口")}
+ if q["cmd"] as? String=="live"{
+ guard CGPreflightScreenCaptureAccess() else{return fail("请授予 Mac 屏幕录制权限，或切换到控件模式")}
+ if q["regions"] as? Bool==true{return ["regions":regions(a,w),"stamp":w.stamp]}
+ lastFrame=w.stamp;lastTime=Date()
+ return ["stamp":w.stamp,"pid":a.processIdentifier,"window":w.number,"x":Int(w.rect.minX),"y":Int(w.rect.minY),"width":Int(w.rect.width),"height":Int(w.rect.height),"count":windows.count]
+ }
  if q["cmd"] as? String=="touch"{return interact(a,w,q)}
  if q["cmd"] as? String=="cycle",let next=windows.last,windows.count>1{
  a.activate(options:[])
@@ -595,7 +640,7 @@ func mirror(_ q:Row)->Row{
 }
 
 func run(_ q:Row)->Row{
- if let cmd=q["cmd"] as? String,["frame","touch","cycle"].contains(cmd){return mirror(q)}
+ if let cmd=q["cmd"] as? String,["frame","touch","cycle","live"].contains(cmd){return mirror(q)}
  if q["cmd"] as? String=="quit"{
  guard let a=current,let id=q["id"] as? String,!id.isEmpty,a.bundleIdentifier==id,let pid=q["pid"] as? Int32,pid==a.processIdentifier,a.activationPolicy == .regular,!a.isTerminated else{return fail("目标程序已经变化，未退出")}
  guard a.terminate() else{return fail("应用未接受退出请求，请检查 Mac 提示")}

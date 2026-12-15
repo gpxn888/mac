@@ -1,6 +1,6 @@
 # mac · 掌桌 PalmDesk
 
-Mac 应用在电脑上运行，Android 客户端通过 USB 接收窗口控件和状态，在设备上重排并回传操作。项目包括 Swift 桌面桥接、Python 本地服务、原生 Android 客户端、浏览器客户端和测试。
+Mac 应用在电脑上运行，Android 客户端通过 USB 接收单窗口 H.264 视频并回传操作，也可以切换到原生控件重排。项目包括 Swift 桌面桥接、Python 本地服务、原生 Android 客户端、浏览器客户端和测试。
 
 [全应用方案调研与窗口实测](native/UNIVERSAL.md) · [0.6 设计参考与验证记录](native/RESEARCH.md) · [Android 安装包](https://github.com/gpxn888/mac/releases/latest)
 
@@ -9,7 +9,7 @@ Mac 应用在电脑上运行，Android 客户端通过 USB 接收窗口控件和
 1. 在 Mac 安装 Xcode 命令行工具、Python 3、JDK 21、Android SDK Platform 35、Build Tools 35.0.0 与 platform-tools。将 adb 放入 PATH。
 2. 在项目根目录运行 `bash native/build.sh`。首次构建生成的本地签名密钥保存在 ~/.local/share/palmdesk，请妥善保管。
 3. 连接已授权 USB 调试的 Android 设备，运行 `adb -d install -r native/PalmDesk.apk`。不同签名的安装包无法直接覆盖，请保留原签名。
-4. 为启动程序授予 Mac 辅助功能权限，运行 `./掌桌原生.command`。首次启动会编译 bridge 并自动配对。
+4. 为启动程序授予 Mac 辅助功能和屏幕录制权限，运行 `./掌桌原生.command`。首次启动会编译 bridge、stream 和 display 并自动配对。
 
 详细操作和限制见 [Android 说明](native/README.md)。使用前注意，手机操作会影响真实的 Mac 应用。只在自己信任的设备上配对。
 

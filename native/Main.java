@@ -82,6 +82,7 @@ public class Main extends Activity {
  @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);connect(i);}
  void connect(Intent i){
   String code=i.getStringExtra("pair");i.removeExtra("pair");
+  if(code!=null&&live!=null)releaseWindow();
   if(code!=null&&code.matches("[a-zA-Z0-9_-]{40,50}")){
    ++epoch;token="";pendingCode=code;waiting=false;blocking=false;
    request(obj("code",code),d->{token=d.optString("token");pendingCode="";home();});
@@ -93,20 +94,25 @@ public class Main extends Activity {
   content.addView(label("用 USB 连接这台设备，在 Mac 桌面双击「掌桌原生」。",17,MUTED,false));
  }
  @Override protected void onResume(){super.onResume();running=true;handler.post(tick);}
- @Override protected void onPause(){running=false;handler.removeCallbacks(tick);super.onPause();}
+ @Override protected void onPause(){if(live!=null){live.stop();live.stamp="";String auth=token;worker.execute(()->{try{post(obj("cmd","leave"),auth);}catch(Exception ignored){}});}running=false;handler.removeCallbacks(tick);super.onPause();}
  @Override protected void onDestroy(){epoch++;worker.shutdownNow();super.onDestroy();}
- @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);navSignature="";bodySignature="";if(ui!=null)mobileLayout();else layoutPanes();if(latest!=null)last="";else if(apps!=null)gridApps("");}
+ @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);if(live!=null){live.post(()->liveLayout());return;}navSignature="";bodySignature="";if(ui!=null)mobileLayout();else layoutPanes();if(latest!=null)last="";else if(apps!=null)gridApps("");}
  @Override public void onBackPressed(){backNative();}
  final Runnable tick=new Runnable(){public void run(){if(!running)return;sync();handler.postDelayed(this,850);}};
  static JSONObject obj(Object... pairs){
   JSONObject o=new JSONObject();try{for(int i=0;i<pairs.length;i+=2)o.put((String)pairs[i],pairs[i+1]);}catch(Exception e){throw new IllegalArgumentException(e);}return o;
  }
  interface Result{void accept(JSONObject d);}
- JSONObject post(JSONObject q,String auth)throws Exception{
-  HttpURLConnection h=(HttpURLConnection)new URL("http://127.0.0.1:18995/api").openConnection(java.net.Proxy.NO_PROXY);
+ final String endpoint="http://127.0.0.1:18995";
+ HttpURLConnection connection(String auth)throws Exception{
+  HttpURLConnection h=(HttpURLConnection)new URL(endpoint+"/api").openConnection(java.net.Proxy.NO_PROXY);
   h.setConnectTimeout(2200);h.setReadTimeout(12000);h.setInstanceFollowRedirects(false);
   h.setRequestMethod("POST");h.setDoOutput(true);
-  h.setRequestProperty("Origin","http://127.0.0.1:18995");h.setRequestProperty("Content-Type","application/json");h.setRequestProperty("Authorization","Bearer "+auth);
+  h.setRequestProperty("Origin",endpoint);h.setRequestProperty("Content-Type","application/json");h.setRequestProperty("Authorization","Bearer "+auth);
+  return h;
+ }
+ JSONObject post(JSONObject q,String auth)throws Exception{
+  HttpURLConnection h=connection(auth);
   try{
    try(OutputStream out=h.getOutputStream()){out.write(q.toString().getBytes("UTF-8"));}
    int rc=h.getResponseCode();
@@ -118,7 +124,7 @@ public class Main extends Activity {
   }finally{h.disconnect();}
  }
  void request(JSONObject q,Result cb){
-  boolean poll=q.optString("cmd").equals("nativeSync");
+  boolean poll=q.optString("cmd").equals("nativeSync")||q.optString("cmd").equals("live")&&!q.has("fit");
   if(poll&&waiting)return;
   if(!poll&&blocking)return;
   if(!poll)blocking=true;
@@ -133,17 +139,136 @@ public class Main extends Activity {
     waiting=blocking;
     if(d.optBoolean("closed")&&!id.isEmpty()){toast(name+" 已退出");home();return;}
     if(d.has("error")){
+     if(q.optString("cmd").equals("live")&&live!=null){
+      if(!q.has("fit")){live.stop();live.stamp="";}
+      if(!status.getText().toString().equals("未同步")&&poll)toast(d.optString("error"));
+     }
      status.setText("未同步");status.setTextColor(0xffa6442a);
      if(!poll)toast(d.optString("error"));last="";bodySignature="";navSignature="";
      if(token.isEmpty())offline();
      return;
     }
-    status.setText("●");status.setTextColor(GREEN);cb.accept(d);
+    if(live==null){status.setText("●");status.setTextColor(GREEN);}cb.accept(d);
    });
   });
  }
+ WindowView live;
+ String profile="usb";
+ boolean virtual;
+ int livePoll=0;
+ void liveLayout(){if(live!=null)live.layoutImage();}
+ void liveStatus(String text){
+  if(live==null)return;
+  status.setTextSize(wide()?12:10);status.setText(text);status.setTextColor(live.ready?GREEN:SECOND);
+ }
+ void refreshLive(JSONObject q){
+  if(live==null)return;
+  WindowView owner=live;
+  request(q,d->{
+   if(live!=owner||!running)return;
+   if(d.has("stamp")){
+    latest=d;virtual=d.optBoolean("virtual");
+    owner.update(d);if(owner.ready)liveStatus(owner.resolution);
+   }
+   if(q.optBoolean("alerts"))popup(d.optJSONObject("popup"));
+  });
+ }
+ void touch(JSONObject values){
+  if(live==null||!live.ready||blocking)return;
+  try{values.put("cmd","touch").put("id",id).put("stamp",live.stamp);}catch(Exception e){return;}
+  request(values,d->{});
+ }
+ void inputText(){
+  EditText edit=new EditText(this);edit.setSingleLine();edit.setHint("先点 Mac 窗口内的输入框");
+  new AlertDialog.Builder(this).setTitle("输入到 Mac").setView(edit)
+   .setNeutralButton("退格",(di,k)->touch(obj("kind","delete")))
+   .setNegativeButton("取消",null).setPositiveButton("输入",(di,k)->{
+    if(edit.length()>0)touch(obj("kind","type","text",edit.getText().toString()));
+   }).show();
+ }
+ void releaseWindow(){
+  if(live==null)return;
+  WindowView old=live;live=null;old.stop();virtual=false;
+  stage.removeView(old);right.setVisibility(View.VISIBLE);foot.removeAllViews();
+  status.setOnClickListener(null);String auth=token;
+  worker.execute(()->{try{post(obj("cmd","leave"),auth);}catch(Exception ignored){}});
+ }
+ void mode(boolean picture){
+  if(blocking)return;
+  dismiss();String key=id,text=name;
+  getSharedPreferences("mode",0).edit().putBoolean(key,picture).apply();
+  home();open(key,text);
+ }
+ void showWindow(){
+  header(name,false);status.setText("连接中");status.setOnClickListener(v->{if(live!=null){live.stop();live.retries=0;live.start();}});
+  left.setVisibility(View.GONE);stage.setVisibility(View.VISIBLE);right.setVisibility(View.GONE);
+  stage.setBackgroundColor(0xffe8edf3);live=new WindowView(this);add(stage,live,-1,0,1,0);
+  foot.removeAllViews();foot.setBackgroundColor(WHITE);pad(foot,7,7);
+  LinearLayout row=box(true);foot.addView(row,-1,-2);
+  add(row,pill("全览",GRAY,DARK,v->live.focus(-1)),0,dp(46),1,4);
+  add(row,pill("分区",GRAY,DARK,v->{
+   request(obj("cmd","live","id",id,"regions",true),d->{
+    if(live==null||!live.stamp.equals(d.optString("stamp")))return;
+    JSONArray areas=d.optJSONArray("regions");
+    LinearLayout panel=panel("聚焦窗口区域");
+    if(areas!=null&&areas.length()>0){
+     for(int i=0;i<areas.length();i++){
+      JSONObject area=areas.optJSONObject(i);
+      int percent=(int)Math.round(area.optDouble("w")*100);
+      String part=area.optDouble("x")<.08&&percent<45?"左栏":area.optDouble("x")>.55?"右栏":percent>=45?"主区域":"中栏";
+      panel.addView(listAction(part+"  ·  窗口宽度 "+percent+"%",x->{dismiss();if(live!=null&&live.stamp.equals(d.optString("stamp")))live.region(area);}));
+     }
+     rule(panel);
+    }
+    String[] names={"放大左侧","放大中间","放大右侧","还原全览"};
+    for(int i=0;i<names.length;i++){float f=i==3?-1:i*.5f;panel.addView(listAction(names[i],x->{dismiss();if(live!=null)live.focus(f);}));}
+    showPanel(panel);
+   });
+  }),0,dp(46),1,4);
+  add(row,pill("键盘",GRAY,DARK,v->inputText()),0,dp(46),1,4);
+  add(row,pill("控件",TINT,BLUE,v->mode(false)),0,dp(46),1,0);
+  refreshLive(obj("cmd","live","id",id,"alerts",true));
+ }
+ void liveOptions(){
+  LinearLayout l=panel(name+" · 实时窗口");
+  l.addView(listAction("切换到原生控件",v->mode(false)));
+  if(latest!=null){
+   if(!virtual)l.addView(listAction("按设备宽度调整 Mac 窗口",v->{
+    dismiss();refreshLive(obj("cmd","live","id",id,"fit",true,"layout","local","stamp",live.stamp,
+     "fitW",getResources().getConfiguration().screenWidthDp,"fitH",getResources().getConfiguration().screenHeightDp-130));
+   }));
+   l.addView(listAction(virtual?"还原 Mac 窗口":"独立高清屏 · 实验",v->{
+    dismiss();
+    if(virtual){refreshLive(obj("cmd","live","id",id,"fit",false));return;}
+    new AlertDialog.Builder(this).setTitle("移动这个窗口到临时屏幕？")
+     .setMessage("窗口尺寸与显示器排列可能短暂改变。若系统无法保留原主屏，将停止切换。退出时尝试还原。")
+     .setNegativeButton("取消",null).setPositiveButton("开启",(di,k)->{
+      if(live!=null)refreshLive(obj("cmd","live","id",id,"fit",true,"stamp",live.stamp,"fitW",getResources().getConfiguration().screenWidthDp,"fitH",getResources().getConfiguration().screenHeightDp-130));
+     }).show();
+   }));
+   if(latest.optInt("count")>1)l.addView(listAction("下一个窗口",v->{dismiss();request(obj("cmd","cycle","id",id),d->sync());}));
+   l.addView(listAction("Mac 菜单栏",v->commands(new ArrayList<>(),new ArrayList<>())));
+   l.addView(listAction("识别窗口文字",v->recognizeWindow()));
+  }
+  l.addView(listAction("传输画质 · "+profile.toUpperCase(Locale.ROOT),v->{
+   dismiss();new AlertDialog.Builder(this).setTitle("传输画质 · 当前通过 USB 连接")
+    .setItems(new String[]{"高清  ·  45 帧上限","均衡  ·  30 帧上限","省流  ·  24 帧上限"},(d,i)->{
+     profile=new String[]{"usb","lan","wan"}[i];if(live!=null){live.stop();live.start();}
+    }).show();
+  }));
+  l.addView(listAction(live.drag?"恢复滑动浏览":"启用拖拽",v->{live.drag=!live.drag;dismiss();}));
+  l.addView(listAction(live.reverseClick?"恢复单击":"轻触时双击",v->{live.reverseClick=!live.reverseClick;dismiss();}));
+  l.addView(listAction("关闭窗口画面并返回首页",v->home()));
+  if(latest!=null){
+   Button quit=listAction("退出 "+name,v->{dismiss();finishRemote();});quit.setTextColor(0xffad252a);l.addView(quit);
+  }
+  TextView note=txt("单指滑动滚屏，长按右键，双指缩放和平移。放大后单指移动视口。",14,SECOND,false);pad(note,12,10);l.addView(note);
+  showPanel(l);
+ }
+
  void sync(){
   if(token.isEmpty()||waiting||!running)return;
+  if(live!=null){refreshLive(obj("cmd","live","id",id,"alerts",++livePoll%2==0));return;}
   request(obj("cmd","nativeSync","id",id,"known",last),d->{
    popup(d.optJSONObject("popup"));
    if(d.has("rows")&&!id.isEmpty()&&!blocking)render(d);
@@ -173,6 +298,7 @@ public class Main extends Activity {
  void home(){
   if(token.isEmpty()){offline();return;}
   if(blocking)return;
+  releaseWindow();
   if(browserBar!=null){stage.removeView(browserBar);browserBar=null;}
   rememberDraft();editorScope="";history.clear();currentPage="";pendingPage="";navSignature="";traySignature="";compactNav=false;
   dismiss();handleMenu(null);ui=null;if(tabs!=null)stage.removeView(tabs);tabs=null;
@@ -229,7 +355,8 @@ public class Main extends Activity {
   Button more=pill("⋯",GRAY,DARK,v->options());more.setTextSize(22);pad(more,0,0);more.setContentDescription("更多操作");add(bar,more,dp(48),dp(40),0,2);
  }
  void options(){
-  LinearLayout l=panel("更多操作");toolOptions(l);
+  if(live!=null){liveOptions();return;}
+  LinearLayout l=panel("更多操作");if(!id.isEmpty())l.addView(listAction("切换到实时窗口",v->mode(true)));toolOptions(l);
   if(ui!=null){
    appendControls(l,ui.optJSONArray("tools"));
    JSONArray jumps=ui.optJSONArray("jumps");
@@ -821,7 +948,10 @@ public class Main extends Activity {
  }
  void open(String key,String text){
   if(blocking)return;
-  request(obj("cmd","open","id",key),d->{selected="";id=key;header(text,false);right.scrollTo(0,0);name=text;title.setText(name);tab.setVisibility(View.VISIBLE);last="";render(d);});
+  boolean picture=getSharedPreferences("mode",0).getBoolean(key,true);
+  request(obj("cmd","open","id",key,"picture",picture),d->{
+   if(picture&&!d.has("rows")){id=key;name=text;latest=null;showWindow();return;}
+   selected="";id=key;header(text,false);right.scrollTo(0,0);name=text;title.setText(name);tab.setVisibility(View.VISIBLE);last="";render(d);});
  }
  void layoutPanes(){
   boolean has=!id.isEmpty()&&nav.getChildCount()>0;

@@ -1,0 +1,86 @@
+"""One authenticated video producer, with independent input and expiring window leases."""
+import select
+import subprocess as sp
+import threading
+import time
+
+PROFILES={'usb':(2560,45,18000000),'lan':(2048,30,10000000),'wan':(1440,24,4000000)}
+
+class LiveHost:
+    def __init__(self,lock):
+        self.lock=lock
+        self.producer=self.display=self.stamp=None
+        self.deadline=0
+        threading.Thread(target=self.watch,daemon=True).start()
+
+    def watch(self):
+        while True:
+            time.sleep(1)
+            with self.lock:
+                if time.monotonic()>self.deadline:
+                    self.stop()
+
+    def observe(self,d):
+        self.deadline=time.monotonic()+12
+        if self.stamp!=d.get('stamp'):
+            self.end_video()
+        self.stamp=d.get('stamp')
+        if self.display and self.display.poll() is not None:self.display=None
+        d['virtual']=bool(self.display)
+        d['layout']=self.layout if self.display else 'original'
+        return d
+
+    def end_video(self):
+        if self.producer:
+            self.producer.terminate()
+            self.producer=None
+
+    def stop(self):
+        self.end_video()
+        self.stamp=None
+        if self.display:
+            p,self.display=self.display,None
+            p.stdin.close()
+            try:p.wait(timeout=4)
+            except sp.TimeoutExpired:pass
+
+    def move(self,d,q):
+        self.stop()
+        args=[d[k] for k in ('pid','x','y','width','height')]
+        args.extend(max(390,min(1500,int(q[k]))) for k in ['fitW','fitH'])
+        self.layout='local' if q.get('layout')=='local' else 'virtual'
+        p=sp.Popen(['./display']+list(map(str,args))+[self.layout],stdin=sp.PIPE,stdout=sp.PIPE)
+        self.display=p
+        if select.select([p.stdout],[],[],6)[0] and p.stdout.readline().startswith(b'ready '):
+            self.deadline=time.monotonic()+12
+            return True
+        self.stop()
+        return False
+
+    def serve(self,h,q,authorize):
+        with self.lock:
+            d=authorize()
+            if not d or not self.stamp or self.stamp!=d.get('stamp') or self.stamp!=q.get('stamp'):
+                return h.reply({},409)
+            self.end_video()
+            limits=PROFILES.get(q.get('profile'),PROFILES['usb'])
+            p=sp.Popen(['./stream',str(d['pid']),str(d['window']),*map(str,limits)],stdout=sp.PIPE,bufsize=0)
+            self.producer=p
+        try:
+            h.connection.settimeout(5)
+            h.send_response(200)
+            h.send_header('Content-Type','application/octet-stream')
+            h.send_header('Cache-Control','no-store')
+            h.send_header('Connection','close')
+            h.end_headers()
+            while self.producer is p:
+                data=p.stdout.read(65536)
+                if not data:break
+                h.wfile.write(data)
+        except OSError:pass
+        finally:
+            p.terminate()
+            p.wait()
+            p.stdout.close()
+            with self.lock:
+                if self.producer is p:self.producer=None

@@ -2,4 +2,6 @@
 cd "${0:A:h}"
 export PATH="$HOME/Library/Android/sdk/platform-tools:$PATH"
 [[ -x bridge && bridge -nt Bridge.swift ]] || swiftc Bridge.swift -o bridge || exit 1
+[[ -x stream && stream -nt Stream.swift ]] || swiftc Stream.swift -o stream || exit 1
+[[ -x display && display -nt Display.m ]] || clang -fobjc-arc -framework Cocoa -framework ApplicationServices Display.m -o display || exit 1
 exec /usr/bin/python3 server.py --native
