@@ -61,6 +61,31 @@ with tempfile.TemporaryDirectory() as tmp:
         time.sleep(2.5)
         assert state()['stamp']==d['stamp']
         print('resize + expired lease restore OK')
+        if '--hd' in sys.argv:
+            # Opt in only. The system placeholder display can disappear temporarily.
+            for w,h in [(900,1239),(1440,699)]:
+                with host.lock:
+                    host.observe(state())
+                    assert host.move(state(),dict(fitW=w,fitH=h,layout='virtual'))
+                time.sleep(.6)
+                after=state()
+                assert (after['width'],after['height'])==(w,h),after
+                video=sp.Popen(['./stream',str(d['pid']),str(d['window']),*map(str,PROFILES['usb'])],stdout=sp.PIPE)
+                try:
+                    assert select.select([video.stdout],[],[],6)[0]
+                    vw,vh,n=struct.unpack('>III',video.stdout.read(12))
+                    assert (vw,vh)==(2*w,2*h) and n>4,(vw,vh,n)
+                    assert video.stdout.read(n).startswith(bytes([0,0,0,1]))
+                    print('HiDPI',vw,vh,flush=True)
+                finally:
+                    video.terminate();video.wait()
+            with host.lock:host.deadline=0
+            for _ in range(60):
+                time.sleep(.1)
+                with host.lock:
+                    if host.display is None:break
+            assert host.display is None and state()['stamp']==d['stamp'],state()
+            print('HiDPI expired lease restore OK')
     finally:
         host.stop()
         proc.terminate();proc.wait(timeout=5)

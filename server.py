@@ -79,7 +79,7 @@ class Handler(BaseHTTPRequestHandler):
       if q.get('fit') is not None:
        if q['fit']:
         if q.get('stamp')!=d.get('stamp'):return self.reply({'error':'窗口已变化，请重新选择'})
-        if not live.move(d,q):return self.reply({'error':'窗口无法调整或当前主屏不支持独立显示，保留原屏'})
+        if not live.move(d,q):return self.reply({'error':'窗口或显示器不支持此次调整，请检查 Mac 窗口状态'})
        else:live.stop()
        d=rpc(dict(cmd='live',id=q.get('id')))
       if q.get('alerts'):

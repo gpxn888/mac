@@ -156,6 +156,17 @@ public class Main extends Activity {
  String profile="usb";
  boolean virtual;
  int livePoll=0;
+ int hdOrientation;
+ void enableHD(){
+  WindowView owner=live;
+  if(owner==null||owner.getWidth()<240||owner.getHeight()<240||owner.stamp.isEmpty()||blocking)return;
+  int w=owner.getWidth(),h=owner.getHeight();
+  float divisor=Math.max(2f,Math.max(w,h)/1440f);
+  hdOrientation=getResources().getConfiguration().orientation;
+  liveStatus("正在切换高清屏…");
+  refreshLive(obj("cmd","live","id",id,"fit",true,"layout","virtual","stamp",owner.stamp,
+    "fitW",Math.round(w/divisor),"fitH",Math.round(h/divisor)));
+ }
  void liveLayout(){if(live!=null)live.layoutImage();}
  void liveStatus(String text){
   if(live==null)return;
@@ -169,6 +180,12 @@ public class Main extends Activity {
    if(d.has("stamp")){
     latest=d;virtual=d.optBoolean("virtual");
     owner.update(d);if(owner.ready)liveStatus(owner.resolution);
+    if("virtual".equals(d.optString("layout"))&&hdOrientation!=0
+       &&hdOrientation!=getResources().getConfiguration().orientation&&!blocking){
+     owner.postDelayed(()->{
+      if(running&&live==owner&&latest==d&&!blocking)enableHD();
+     },250);
+    }
    }
    if(q.optBoolean("alerts"))popup(d.optJSONObject("popup"));
   });
@@ -188,7 +205,7 @@ public class Main extends Activity {
  }
  void releaseWindow(){
   if(live==null)return;
-  WindowView old=live;live=null;old.stop();virtual=false;
+  WindowView old=live;live=null;old.stop();virtual=false;hdOrientation=0;
   stage.removeView(old);right.setVisibility(View.VISIBLE);foot.removeAllViews();
   status.setOnClickListener(null);String auth=token;
   worker.execute(()->{try{post(obj("cmd","leave"),auth);}catch(Exception ignored){}});
@@ -322,13 +339,13 @@ public class Main extends Activity {
     dismiss();refreshLive(obj("cmd","live","id",id,"fit",true,"layout","local","stamp",live.stamp,
      "fitW",getResources().getConfiguration().screenWidthDp,"fitH",getResources().getConfiguration().screenHeightDp-130));
    }));
-   l.addView(listAction(virtual?"还原 Mac 窗口":"独立高清屏 · 实验",v->{
+   l.addView(listAction(virtual?"还原 Mac 窗口":"独立高清屏",v->{
     dismiss();
     if(virtual){refreshLive(obj("cmd","live","id",id,"fit",false));return;}
     new AlertDialog.Builder(this).setTitle("移动这个窗口到临时屏幕？")
-     .setMessage("窗口尺寸与显示器排列可能短暂改变。若系统无法保留原主屏，将停止切换。退出时尝试还原。")
+     .setMessage("按设备方向创建 2× 副屏。无实体显示器时会临时替换同尺寸主屏，桌面可能闪动，窗口排列可能改变。退出时尝试还原。")
      .setNegativeButton("取消",null).setPositiveButton("开启",(di,k)->{
-      if(live!=null)refreshLive(obj("cmd","live","id",id,"fit",true,"stamp",live.stamp,"fitW",getResources().getConfiguration().screenWidthDp,"fitH",getResources().getConfiguration().screenHeightDp-130));
+      enableHD();
      }).show();
    }));
    if(latest.optInt("count")>1)l.addView(listAction("下一个窗口",v->{dismiss();request(obj("cmd","cycle","id",id),d->sync());}));

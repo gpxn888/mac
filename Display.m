@@ -8,22 +8,22 @@
 - (CGDirectDisplayID)displayID;
 - (void)setDispatchQueue:(dispatch_queue_t)queue;
 @end
-static id makeScreen(int w,int h) {
+static id makeScreen(int w,int h,BOOL anchor) {
     id d=[NSClassFromString(@"CGVirtualDisplayDescriptor") new];
     if(!d)return nil;
     [(id<PalmVirtual>)d setDispatchQueue:dispatch_get_main_queue()];
-    [d setValue:@"PalmDesk" forKey:@"name"];
+    [d setValue:(anchor?@"PalmDesk Desktop":@"PalmDesk") forKey:@"name"];
     [d setValue:@(2*w) forKey:@"maxPixelsWide"];
     [d setValue:@(2*h) forKey:@"maxPixelsHigh"];
     [d setValue:@(19527) forKey:@"vendorID"];
-    [d setValue:@(107) forKey:@"productID"];
-    [d setValue:@(73707) forKey:@"serialNum"];
+    [d setValue:@(107+anchor) forKey:@"productID"];
+    [d setValue:@(73707+anchor) forKey:@"serialNum"];
     [d setValue:[NSValue valueWithSize:NSMakeSize(w*.24,h*.24)] forKey:@"sizeInMillimeters"];
     id<PalmVirtual> screen=[(id<PalmVirtual>)[NSClassFromString(@"CGVirtualDisplay") alloc] initWithDescriptor:d];
     id settings=[NSClassFromString(@"CGVirtualDisplaySettings") new];
     id mode=[(id<PalmVirtual>)[NSClassFromString(@"CGVirtualDisplayMode") alloc] initWithWidth:w height:h refreshRate:60];
     if(!mode || !settings || !screen)return nil;
-    [settings setValue:@1 forKey:@"hiDPI"];
+    [settings setValue:@(!anchor) forKey:@"hiDPI"];
     [settings setValue:@[mode] forKey:@"modes"];
     return [screen applySettings:settings]?screen:nil;
 }
@@ -64,7 +64,9 @@ int main(int argc,char **argv){ @autoreleasepool{
  }
  int width=atoi(argv[6]),height=atoi(argv[7]);
  CGDirectDisplayID original=CGMainDisplayID();
- if(!local && CGDisplayModelNumber(original)==0x76697274)return 7;
+ CGRect primary=CGDisplayBounds(original);
+ BOOL fallback=CGDisplayModelNumber(original)==0x76697274;
+ __attribute__((objc_precise_lifetime)) id<PalmVirtual> anchor=nil;
  if(local){
     Boolean writable=false;
     AXUIElementIsAttributeSettable(target,kAXSizeAttribute,&writable);
@@ -102,27 +104,54 @@ int main(int argc,char **argv){ @autoreleasepool{
      }while(fgets(line,sizeof(line),stdin) && sscanf(line,"%d %d",&width,&height)==2 && width>0 && height>0);
      return 0;
     }
-    place(target,test);
-    CGRect fit=frame(target);
-    if(fit.size.width<100 || fit.size.height<60)return 4;
-    width=MAX(640,MAX(width,(int)ceil(fit.size.width)));
-    height=MAX(720,MAX(height,(int)ceil(fit.size.height))+56);
-    if(width>1920 || height>1800)return 5;
-
-    screen=makeScreen(width,height);
-    if(!screen)return 6;
-    waitFor(.75);
-    CGDirectDisplayID did=[screen displayID];
-    CGRect r=CGDisplayBounds(did);
-    fprintf(stderr,"display %d %g x %g active=%d main=%d mirror=%d\n",did,r.size.width,r.size.height,CGDisplayIsActive(did),CGDisplayIsMain(did),CGDisplayIsInMirrorSet(did));
-    if(CGMainDisplayID()!=original||!CGDisplayIsActive(did)||CGDisplayIsMain(did)||CGDisplayIsInMirrorSet(did)||r.size.width!=width)return 7;
-    fit.origin=CGPointMake(r.origin.x+(width-fit.size.width)/2,r.origin.y+32);
-    place(target,fit);
-    CGRect actual=frame(target);
-    if(!CGRectContainsRect(r,actual))return 8;
-    printf("ready %d %d\n",width,height);fflush(stdout);
-    char c;while(read(STDIN_FILENO,&c,1)>0){}
+    // On headless Macs the first display replaces the system placeholder.
+    // Keep a matching 1x desktop alive until after the 2x screen is gone.
+    if(fallback){
+        uint32_t count=0;
+        if(CGGetOnlineDisplayList(0,NULL,&count)!=kCGErrorSuccess||count!=1||
+           NSScreen.mainScreen.backingScaleFactor!=1||primary.size.width>4096||primary.size.height>2160)return 7;
+        @autoreleasepool{anchor=makeScreen(primary.size.width,primary.size.height,YES);}
+        if(!anchor)return 6;
+        waitFor(.8);
+        original=[anchor displayID];
+    }
+    char line[64];
+    do{
+        if(CGMainDisplayID()!=original||!CGRectEqualToRect(CGDisplayBounds(original),primary))return 7;
+        if(screen){
+            place(target,orig);
+            screen=nil;waitFor(.55);
+        }
+        if(width>1920||height>1920||width<120||height<120)return 5;
+        // Allow for the menu bar and apps with a minimum window size.
+        int sw=MAX(640,MAX(width,MIN(1848,(int)ceil(orig.size.width)))+200);
+        int sh=MAX(720,MAX(height,MIN(1868,(int)ceil(orig.size.height)))+180);
+        if(sw>2048||sh>2048)return 5;
+        @autoreleasepool{screen=makeScreen(sw,sh,NO);}
+        if(!screen)return 6;
+        waitFor(.8);
+        CGDirectDisplayID did=[screen displayID];
+        CGRect r=CGDisplayBounds(did);
+        if(CGMainDisplayID()!=original||!CGRectEqualToRect(CGDisplayBounds(original),primary)||
+           !CGDisplayIsActive(did)||CGDisplayIsMain(did)||CGDisplayIsInMirrorSet(did)||
+           r.size.width!=sw||r.size.height!=sh)return 7;
+        test=CGRectMake(r.origin.x+(sw-width)/2,r.origin.y+48,width,height);
+        place(target,test);
+        CGRect actual=frame(target);
+        if(!CGRectEqualToRect(actual,test)){place(target,test);actual=frame(target);}
+        if(!CGRectContainsRect(r,actual)){
+            actual.origin=CGPointMake(r.origin.x,r.origin.y+36);
+            place(target,actual);actual=frame(target);
+        }
+        if(actual.size.width<60||actual.size.height<40||!CGRectContainsRect(r,actual)||CGMainDisplayID()!=original)return 8;
+        printf("ready %d %d\n",sw,sh);fflush(stdout);
+    }while(fgets(line,sizeof(line),stdin)&&sscanf(line,"%d %d",&width,&height)==2);
  }@catch(NSException *e){return 9;}
- @finally{place(target,orig);screen=nil;if(!local)waitFor(.85);if(!CGRectEqualToRect(frame(target),orig))place(target,orig);}
+ @finally{
+    place(target,orig);
+    if(screen){screen=nil;waitFor(.65);}
+    if(anchor){anchor=nil;waitFor(.75);}
+    if(!CGRectEqualToRect(frame(target),orig))place(target,orig);
+ }
  return 0;
 }}

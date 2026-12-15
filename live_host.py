@@ -4,7 +4,7 @@ import subprocess as sp
 import threading
 import time
 
-PROFILES={'usb':(2560,45,18000000),'lan':(2048,30,10000000),'wan':(1440,24,4000000)}
+PROFILES={'usb':(2880,45,24000000),'lan':(2048,30,10000000),'wan':(1440,24,4000000)}
 
 class LiveHost:
     def __init__(self,lock):
@@ -41,19 +41,19 @@ class LiveHost:
         if self.display:
             p,self.display=self.display,None
             p.stdin.close()
-            try:p.wait(timeout=4)
+            try:p.wait(timeout=5)
             except sp.TimeoutExpired:pass
 
     def move(self,d,q):
         size=[max(120,min(6000,int(q[k]))) for k in ('fitW','fitH')]
         if self.display and self.display.poll() is None:
-            if (d['pid'],d['window'])!=self.target or self.layout!='local' or q.get('layout')!='local':
+            if (d['pid'],d['window'])!=self.target or self.layout!=q.get('layout','virtual'):
                 return False
             p=self.display
             try:
                 p.stdin.write(('%d %d\n'%tuple(size)).encode())
                 p.stdin.flush()
-                if select.select([p.stdout],[],[],3)[0] and p.stdout.readline().startswith(b'ready '):
+                if select.select([p.stdout],[],[],6)[0] and p.stdout.readline().startswith(b'ready '):
                     self.deadline=time.monotonic()+12
                     return True
             except OSError:
