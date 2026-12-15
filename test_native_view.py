@@ -84,4 +84,33 @@ class AdaptiveTests(unittest.TestCase):
         d=self.sample(1200);d['rows'].append(widget('Button','Send',x=550,y=20,op='AXPress'))
         prepare(d);self.assertIsNone(d['ui']['send'])
 
+
+class GeneralWidgets(unittest.TestCase):
+    def test_shuffled_sibling_grid(self):
+        cells=[widget('Button',str(y*3+x),x*90,y*80,container=11,w=70,h=60) for y in range(3) for x in range(3)]
+        ui=project('unknown',*reversed(cells))
+        self.assertEqual(ui['items'][0]['type'],'matrix')
+        self.assertEqual([r['key'] for line in ui['items'][0]['lines'] for r in line],[r['key'] for r in cells])
+        self.assertEqual(len(ui['controls']),9)
+    def test_unaligned_buttons_are_not_a_keypad(self):
+        cells=[widget('Button',str(i),i*20,50*i,container=9) for i in range(9)]
+        ui=project('unknown',*cells)
+        self.assertEqual(len(ui['items']),9)
+    def test_segmented_navigation(self):
+        controls=[widget('RadioButton',str(i),i*110,30,sub='AXSegment',region='AXToolbar',op='AXPress',value=str(int(i==2))) for i in range(4)]
+        ui=project('new',*controls)
+        self.assertEqual(len(ui['tabs']),4)
+        self.assertEqual([r['text'] for r in ui['tabs'] if r['selected']],['2'])
+        self.assertFalse(ui['tools'])
+    def test_nested_label(self):
+        button=widget('Button','')
+        label=widget('StaticText','Details',parent=button['key'])
+        ui=project('new',button,label)
+        self.assertEqual([(r['key'],r['text']) for r in ui['items']],[(button['key'],'Details')])
+    def test_empty_editor_searchable(self):
+        field=widget('TextField','',op='edit')
+        ui=project('new',field)
+        self.assertEqual(ui['controls'][0]['key'],field['key'])
+        self.assertEqual(ui['controls'][0]['value'],'')
+
 if __name__=='__main__':unittest.main()

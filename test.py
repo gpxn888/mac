@@ -25,6 +25,14 @@ with tempfile.TemporaryDirectory() as tmp:
   def find(k,v):return next(r['key'] for r in d['rows'] if r[k]==v)
   d=req(key=find('op','edit'),text='手机输入')
   assert find('value','手机输入')
+  def menu(path,**q):return req(cmd='menu',native=True,pid=fixture.pid,path=path,**q)
+  path=[next(r['key'] for r in menu([])['commands'] if r['text']=='操作示例')]
+  leaf=next(r for r in menu(path)['commands'] if r['text']=='测试回写')
+  assert 'error' in menu(path,execute=leaf['key'],title='错误标题')
+  assert menu(path,execute=leaf['key'],title=leaf['text']).get('executed')
+  time.sleep(.3);d=req(cmd='poll')
+  assert find('value','菜单已执行')
+  print('menu + stale title OK')
   for choice in ['拒绝','允许']:
    d=req(key=find('label','询问'));time.sleep(.5);d=req(cmd='poll')
    assert d['modal'],d

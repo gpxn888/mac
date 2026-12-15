@@ -2,6 +2,8 @@
 
 Mac 应用在电脑上运行，Android 客户端通过 USB 接收窗口控件和状态，在设备上重排并回传操作。项目包括 Swift 桌面桥接、Python 本地服务、原生 Android 客户端、浏览器客户端和测试。
 
+[0.6 设计参考与验证记录](native/RESEARCH.md) · [Android 安装包](https://github.com/gpxn888/mac/releases/latest)
+
 ## 原生版快速启动
 
 1. 在 Mac 安装 Xcode 命令行工具、Python 3、JDK 21、Android SDK Platform 35、Build Tools 35.0.0 与 platform-tools。将 adb 放入 PATH。

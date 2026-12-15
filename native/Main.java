@@ -192,7 +192,8 @@ public class Main extends Activity {
  String menuSig="",currentPage="",editorScope="",editorValue="",pendingPage="";
  AlertDialog sheet,macMenu;
  EditText filter;
- LinearLayout tabs,appList;
+ HorizontalScrollView tabs;
+ LinearLayout appList;
  TextView composeState;
  Button sendBtn;
  int accent(){return BLUE;}
@@ -478,40 +479,132 @@ public class Main extends Activity {
   if(!value.trim().equals(f.optString("value").trim())||!editorScope.equals(id+"#"+target.optString("title")+"#"+target.optString("conversation",""))){toast("会话或文字已变化，未发送");return;}
   request(obj("cmd","action","id",id,"key",s.optString("key"),"checkField",f.optString("key"),"before",f.optString("value"),"windowTitle",latest.optString("title"),"conversation",ui.optString("conversation")),d->{hideKeyboard();render(d);});
  }
- void record(JSONObject rec){
-  JSONArray cells=rec.optJSONArray("cells");if(cells==null||cells.length()==0)return;
-  ArrayList<String> values=new ArrayList<>();JSONArray options=new JSONArray();JSONObject check=null;
-  for(int i=0;i<cells.length();i++){
-   JSONObject c=cells.optJSONObject(i);String n=c.optString("text");
-   if(c.optString("role").equals("AXCheckBox"))check=c;
-   else if(!c.optString("op").isEmpty())options.put(c);
-   else values.add(n);
+ void record(JSONObject row){
+  JSONArray cells=row.optJSONArray("cells");
+  LinearLayout group=box(false);round(group,WHITE,14,0xffe5eaf3);pad(group,12,8);
+  boolean first=true;
+  for(int j=0;j<cells.length();j++){
+   JSONObject cell=cells.optJSONObject(j);String value=cell.optString("text");
+   if(!cell.optString("op").isEmpty()){
+    if(cell.optString("op").matches("edit|range")||cell.optString("role").matches("AXCheckBox|AXSwitch|AXRadioButton")){
+     group.addView(make(cell,false),-1,-2);
+    }else group.addView(listAction(value,v->perform(cell)),-1,-2);
+   }else if(!value.isEmpty()){
+    TextView line=txt(value,first?16:14,first?DARK:SECOND,first);
+    pad(line,5,5);line.setTextIsSelectable(true);group.addView(line,-1,-2);
+   }
+   first=false;
   }
-  if(values.isEmpty())return;
-  boolean head=values.get(0).equals("会话");
-  LinearLayout item=box(true);pad(item,10,10);round(item,WHITE,12,0xffeaedf4);
-  if(check!=null){
-   JSONObject box=check;
-   CheckBox c=new CheckBox(this);c.setContentDescription(box.optString("text"));c.setChecked(box.optInt("value")==1);
-   c.setOnClickListener(v->perform(box));add(item,c,dp(38),dp(44),0,4);
+  if(group.getChildCount()>0)add(content,group,-1,-2,0,8);
+ }
+ void recognizeWindow(){
+  if(latest==null)return;
+  String target=id;int pid=latest.optInt("pid");
+  new AlertDialog.Builder(this).setTitle("识别当前窗口文字？")
+   .setMessage("Mac 将在本机读取这个窗口的画面。识别出的文字可能包含私人内容，将发送到此设备。结果可能有误，点击前请核对。")
+   .setNegativeButton("取消",null).setPositiveButton("识别",(dialog,i)->{
+    if(!target.equals(id))return;
+    request(obj("cmd","visual","id",target,"pid",pid),d->{
+     if(!target.equals(id))return;
+     LinearLayout l=panel("窗口文字 · "+name);
+     JSONArray lines=d.optJSONArray("lines");if(lines==null)return;
+     TextView hint=txt(lines.length()==0?"没有识别到文字":"轻点文字可请求点击相应位置。结果有效期 45 秒。",14,SECOND,false);
+     pad(hint,12,8);l.addView(hint);
+     l.addView(listAction("重新识别",v->recognizeWindow()));
+     for(int j=0;j<lines.length();j++){
+      JSONObject r=lines.optJSONObject(j);String text=r.optString("text");
+      Button b=listAction(text,v->new AlertDialog.Builder(this).setTitle("点击这段文字的中心？")
+       .setMessage(text+"\n\n文字识别无法判断实际按钮功能，请确认操作目标。")
+       .setNegativeButton("取消",null).setPositiveButton("点击",(di,k)->{
+        if(!target.equals(id))return;
+        dismiss();
+        request(obj("cmd","visual","id",target,"pid",pid,"visualKey",r.optString("key")),result->{last="";sync();});
+       }).show());
+      b.setMaxLines(20);l.addView(b,-1,-2);
+     }
+     showPanel(l);
+    });
+   }).show();
+ }
+ void commands(ArrayList<String> path, ArrayList<String> labels){
+  if(latest==null)return;
+  String target=id;int pid=latest.optInt("pid");
+  request(obj("cmd","menu","id",target,"pid",pid,"path",new JSONArray(path)),data->{
+   if(!target.equals(id))return;
+   LinearLayout l=panel(labels.isEmpty()?name+" · Mac 菜单":TextUtils.join(" › ",labels));
+   if(!path.isEmpty()){
+    l.addView(listAction("‹  上一级",v->commands(new ArrayList<>(path.subList(0,path.size()-1)),new ArrayList<>(labels.subList(0,labels.size()-1)))));
+    rule(l);
+   }
+   JSONArray entries=data.optJSONArray("commands");if(entries==null)return;
+   if(entries.length()==0)l.addView(txt("当前没有可读取的菜单项",15,SECOND,false));
+   for(int i=0;i<entries.length();i++){
+    JSONObject c=entries.optJSONObject(i);String label=c.optString("text"),key=c.optString("key");
+    Button b=listAction((c.optBoolean("marked")?"✓  ":"")+label+(c.optBoolean("nested")?"  ›":""),v->{
+     if(c.optBoolean("nested")){
+      ArrayList<String> next=new ArrayList<>(path),crumbs=new ArrayList<>(labels);
+      next.add(key);crumbs.add(label);commands(next,crumbs);return;
+     }
+     new AlertDialog.Builder(this).setTitle("在 "+name+" 执行菜单操作？").setMessage(TextUtils.join(" › ",labels)+" › "+label)
+       .setNegativeButton("取消",null).setPositiveButton("执行",(dialog,k)->{
+        if(!target.equals(id)||latest==null||latest.optInt("pid")!=pid)return;
+        request(obj("cmd","menu","id",target,"pid",pid,"path",new JSONArray(path),"execute",key,"title",label),
+          result->{dismiss();last="";sync();});
+       }).show();
+    });
+    if(!c.optBoolean("enabled")){b.setEnabled(false);b.setAlpha(.45f);}
+    l.addView(b,-1,-2);
+   }
+   showPanel(l);
+  });
+ }
+ String keySymbol(String label){
+  switch(label){
+   case "删除":case "Delete":return "⌫";
+   case "全部清除":case "All Clear":return "AC";
+   case "清除":case "Clear":return "C";
+   case "加":case "Add":return "+";
+   case "减":case "Subtract":return "−";
+   case "乘":case "Multiply":return "×";
+   case "除":case "Divide":return "÷";
+   case "等于":case "Equals":return "=";
+   case "百分比":case "Percent":return "%";
+   case "更改正负号":return "±";
+   case "点":case "Decimal":return ".";
+   default:return label;
   }
-  LinearLayout info=box(false);
-  TextView title=txt(head?"全选会话":values.get(0),15,DARK,true);cut(title,2);info.addView(title);
-  if(!head&&values.size()>2){
-   TextView meta=txt(TextUtils.join("  ·  ",values.subList(2,Math.min(5,values.size()))),12,SECOND,false);
-   pad(meta,0,5);cut(meta,2);info.addView(meta);
+ }
+ void matrix(JSONObject block,boolean large){
+  JSONArray lines=block.optJSONArray("lines");int cols=lines.optJSONArray(0).length();
+  int digits=0;
+  for(int i=0;i<lines.length();i++)for(int j=0;j<cols;j++)
+   if(lines.optJSONArray(i).optJSONObject(j).optString("text").matches("[0-9]"))digits++;
+  boolean numeric=digits>=9;
+  Configuration config=getResources().getConfiguration();
+  int available=(config.screenHeightDp-285)/lines.length()-10;
+  int keyHeight=large?Math.max(56,Math.min(150,Math.min(available,(config.screenWidthDp-40)/cols))):56;
+  LinearLayout keys=box(false);pad(keys,3,4);
+  for(int i=0;i<lines.length();i++){
+   LinearLayout row=box(true);JSONArray cells=lines.optJSONArray(i);
+   for(int j=0;j<cells.length();j++){
+    JSONObject c=cells.optJSONObject(j);String name=c.optString("text");
+    String symbol=numeric?keySymbol(name):name;
+    boolean accent=numeric&&symbol.matches("[+−×÷=]");
+    int bg=accent?(symbol.equals("=")?BLUE:0xffdce8ff):numeric&&!symbol.matches("[0-9.]")?0xffe2e7ef:WHITE;
+    Button b=pill(symbol,bg,symbol.equals("=")?WHITE:accent?BLUE:DARK,v->perform(c));
+    b.setContentDescription(name);b.setTooltipText(name);b.setTextSize(symbol.length()<=2?(keyHeight>=92?29:22):14);
+    b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));pad(b,2,6);
+    if(symbol.length()>2){b.setSingleLine(false);b.setMaxLines(2);}
+    b.setEnabled(!c.optString("op").isEmpty());if(!b.isEnabled())b.setAlpha(.45f);
+    b.setMinimumHeight(dp(keyHeight));b.setMinHeight(dp(keyHeight));
+    add(row,b,0,-1,1,j==cols-1?0:9);
+   }
+   add(keys,row,-1,-2,0,i==lines.length()-1?0:9);
   }
-  add(item,info,0,-2,1,3);
-  if(!head){
-   Button dots=pill("⋯",GRAY,DARK,v->{});pad(dots,0,0);dots.setTextSize(21);dots.setContentDescription("会话详情与操作");
-   View.OnClickListener see=v->{
-    LinearLayout l=panel(values.get(0));
-    for(int i=1;i<values.size();i++){TextView t=txt(values.get(i),14,SECOND,false);t.setTextIsSelectable(true);pad(t,14,7);l.addView(t);}
-    rule(l);appendControls(l,options);showPanel(l);
-   };
-   item.setOnClickListener(see);dots.setOnClickListener(see);add(item,dots,dp(40),dp(40),0,0);
-  }
-  add(content,item,-1,-2,0,6);
+  if(cols>5){
+   HorizontalScrollView sc=new HorizontalScrollView(this);sc.setFillViewport(true);
+   sc.addView(keys,dp(cols*68),-2);add(content,sc,-1,-2,0,12);
+  }else add(content,keys,-1,-2,0,12);
  }
  void finishRemote(){
   if(latest==null||id.isEmpty())return;
@@ -559,7 +652,9 @@ public class Main extends Activity {
     showPanel(panel);
    }));
   }
+  l.addView(listAction("Mac 菜单栏",v->commands(new ArrayList<>(),new ArrayList<>())));
   l.addView(listAction("搜索窗口控件",v->controlFinder()));
+  l.addView(listAction("识别窗口文字",v->recognizeWindow()));
   JSONObject panes=ui.optJSONObject("panes");
   for(String pane:new String[]{"nav","main"})if(panes!=null&&panes.has(pane)){
    LinearLayout line=box(true);String part=pane.equals("nav")?"侧栏":"正文";
@@ -602,19 +697,25 @@ public class Main extends Activity {
   LinearLayout group=null;int previous=-10000;
   for(int i=0;i<rows.length();i++){
    JSONObject r=rows.optJSONObject(i);String role=r.optString("role"),s=r.optString("text"),op=r.optString("op");
+   if(r.optString("type").equals("matrix")){matrix(r,rows.length()<=2);group=null;continue;}
+   if(i+1<rows.length()&&rows.optJSONObject(i+1).optString("type").equals("matrix")&&role.equals("AXStaticText")&&op.isEmpty()){
+    TextView number=txt(s,s.length()<=10?50:30,DARK,false);number.setGravity(Gravity.END|Gravity.BOTTOM);
+    number.setMinHeight(dp(Math.max(86,Math.min(200,getResources().getConfiguration().screenHeightDp/5))));
+    number.setTextIsSelectable(true);number.setPadding(dp(14),dp(10),dp(54),dp(24));add(content,number,-1,-2,0,8);continue;
+   }
    if(r.optString("type").equals("record")){record(r);group=null;continue;}
-   if(role.equals("AXHeading")){
+   if(role.equals("AXHeading")&&op.isEmpty()){
     TextView head=txt(s,21,DARK,true);pad(head,4,9);add(content,head,-1,-2,0,4);group=null;continue;
    }
    int yy=r.optInt("y"),height=r.optInt("h");
    boolean separate=group==null||yy-previous>35||yy-previous< -120;
    if(separate){group=box(false);round(group,WHITE,15,0xffe7ebf3);pad(group,8,6);add(content,group,-1,-2,0,12);}
    previous=yy+height;
-   if(role.equals("AXStaticText")||role.equals("AXValueIndicator")||role.equals("AXProgressIndicator")){
+   if(op.isEmpty()&&(role.equals("AXStaticText")||role.equals("AXValueIndicator")||role.equals("AXProgressIndicator"))){
     TextView t=txt(s,s.length()>70?16:15,s.length()>35?SECOND:DARK,false);t.setTextIsSelectable(true);pad(t,9,8);
     if(i+1<rows.length()){
      JSONObject p=rows.optJSONObject(i+1);
-     if(p.optString("role").equals("AXStaticText")&&p.optInt("x")>r.optInt("x")+r.optInt("w")-2&&Math.abs(p.optInt("y")-yy)<6&&s.length()<20){
+     if(p.optString("role").equals("AXStaticText")&&p.optString("op").isEmpty()&&p.optInt("x")>r.optInt("x")+r.optInt("w")-2&&Math.abs(p.optInt("y")-yy)<6&&s.length()<20){
       LinearLayout line=box(true);TextView val=txt(p.optString("text"),14,SECOND,false);val.setTextIsSelectable(true);val.setGravity(Gravity.END);pad(val,8,9);
       add(line,t,0,-2,1,4);add(line,val,0,-2,1.3f,0);group.addView(line,-1,-2);i++;continue;
      }
@@ -635,7 +736,11 @@ public class Main extends Activity {
    item.addView(txt(role.equals("AXLink")?"↗":role.equals("AXPopUpButton")?"⌄":"›",18,SECOND,false));
    group.addView(item,-1,-2);
   }
-  if(rows.length()==0)add(content,txt("当前窗口没有可读取的正文，可从右上角切换窗口或搜索控件。",16,SECOND,false),-1,-2,0,10);
+  if(rows.length()==0){
+   add(content,txt("当前窗口没有公开正文，可浏览 Mac 菜单或在 Mac 本机识别窗口文字。",16,SECOND,false),-1,-2,0,12);
+   add(content,listAction("Mac 菜单栏",v->commands(new ArrayList<>(),new ArrayList<>() )),-1,-2,0,10);
+   add(content,listAction("识别窗口文字",v->recognizeWindow()),-1,-2,0,10);
+  }
  }
  void chatItems(JSONArray items){
   for(int i=0;i<items.length();i++){
@@ -693,10 +798,16 @@ public class Main extends Activity {
   mobileLayout();stage.setBackgroundColor(manager?GRAY:WHITE);
   if(tabs!=null)stage.removeView(tabs);tabs=null;
   JSONArray ts=model.optJSONArray("tabs");if(ts.length()>0){
-   tabs=box(true);pad(tabs,12,4);stage.addView(tabs,0,new LinearLayout.LayoutParams(-1,-2));
+   tabs=new HorizontalScrollView(this);tabs.setFillViewport(true);tabs.setHorizontalScrollBarEnabled(false);
+   LinearLayout track=box(true);pad(track,10,5);tabs.addView(track,-2,-2);
+   stage.addView(tabs,0,new LinearLayout.LayoutParams(-1,-2));
    for(int i=0;i<ts.length();i++){
     JSONObject t=ts.optJSONObject(i);boolean active=t.optBoolean("selected");
-    add(tabs,pill(t.optString("text"),active?TINT:0,active?BLUE:SECOND,v->perform(t)),-2,dp(40),0,5);
+    Button chip=pill(t.optString("text"),active?TINT:0,active?BLUE:SECOND,v->perform(t));pad(chip,11,6);
+    chip.setSelected(active);chip.setSingleLine(true);chip.setEnabled(!t.optString("op").isEmpty());
+    add(track,chip,-2,dp(46),1,3);
+    HorizontalScrollView holder=tabs;
+    if(active)chip.post(()->holder.scrollTo(Math.max(0,chip.getLeft()-(holder.getWidth()-chip.getWidth())/2),0));
    }
   }
   browser(model);mobileComposer(model);

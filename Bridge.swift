@@ -156,12 +156,51 @@ func pressLocated(_ a:NSRunningApplication,_ x:AX,_ kind:String="tap",_ delta:In
  return interact(a,win,["kind":kind,"x":Double((p.x-win.rect.minX)/win.rect.width),"y":Double((p.y-win.rect.minY)/win.rect.height),"dy":delta],nativePoint:true)
 }
 
+// Enumerate only one level per user request. Never invoke a menu by title alone.
+func menuPage(_ q:Row,_ a:NSRunningApplication)->Row{
+ guard q["pid"] as? Int32==a.processIdentifier,let path=q["path"] as? [String],path.count<=9 else{return fail("应用已切换，请重新打开菜单")}
+ let app=AXUIElementCreateApplication(a.processIdentifier)
+ guard let ref=get(app,"AXMenuBar"),CFGetTypeID(ref as CFTypeRef)==AXUIElementGetTypeID() else{return fail("应用未公开菜单栏")}
+ var root=ref as! AX
+ func entries(_ node:AX)->[(String,AX)]{
+  let top=role(node)=="AXMenuBar"
+  return child(node).prefix(240).enumerated().compactMap{idx,item in
+   // The first menu belongs to macOS rather than the selected app.
+   if top && idx==0{return nil}
+   let title=str(item,"AXTitle")
+   guard !title.isEmpty,role(item)==(top ? "AXMenuBarItem":"AXMenuItem"),get(item,"AXHidden") as? Bool != true else{return nil}
+   return ("\(idx)-\(CFHash(item))-\(title.hashValue)",item)
+  }
+ }
+ func submenu(_ item:AX)->AX?{child(item).first{role($0)=="AXMenu"}}
+ for k in path{
+  guard let (_,item)=entries(root).first(where:{$0.0==k}),let next=submenu(item) else{return fail("菜单已更新，请重新打开")}
+  root=next
+ }
+ let options=entries(root)
+ if let key=q["execute"] as? String{
+  guard !path.isEmpty,ws.frontmostApplication?.processIdentifier==a.processIdentifier,
+   let (_,item)=options.first(where:{$0.0==key}),str(item,"AXTitle")==q["title"] as? String,
+   submenu(item)==nil,get(item,"AXEnabled") as? Bool==true,names(item).contains("AXPress") else{return fail("菜单或前台窗口已变化，未执行")}
+  guard AXUIElementPerformAction(item,"AXPress" as CFString) == .success else{return fail("应用未接受此菜单操作")}
+  return ["executed":true]
+ }
+ let rows:[Row]=options.map{k,item in
+  let nested=submenu(item) != nil
+  return ["key":k,"text":str(item,"AXTitle"),"nested":nested,"marked":!str(item,"AXMenuItemMarkChar").isEmpty,
+   "enabled":get(item,"AXEnabled") as? Bool != false && (nested || (!path.isEmpty && names(item).contains("AXPress")))]
+ }
+ return ["commands":rows]
+}
+
 func screen(_ q:Row)->Row{
  guard AXIsProcessTrusted() else{return fail("请在 Mac 系统设置 → 隐私与安全性 → 辅助功能中允许启动程序，再重新启动掌桌")}
  guard let a=current,!a.isTerminated,a.bundleIdentifier==q["id"] as? String else{return fail("应用已退出或切换，请返回重新打开")}
  let app=AXUIElementCreateApplication(a.processIdentifier)
  AXUIElementSetMessagingTimeout(app,0.6)
  let native=q["native"] as? Bool == true
+ if native && q["cmd"] as? String=="visual"{return visualPage(q,a)}
+ if native && q["cmd"] as? String=="menu"{return menuPage(q,a)}
  if native && q["escape"] as? Bool==true && menuOpen && ws.frontmostApplication?.processIdentifier==a.processIdentifier{
  for down in [true,false]{CGEvent(keyboardEventSource:nil,virtualKey:53,keyDown:down)?.postToPid(a.processIdentifier)}
  usleep(110000)
@@ -331,7 +370,7 @@ func screen(_ q:Row)->Row{
  item["x"]=Int(box.minX-frame.minX);item["y"]=Int(box.minY-frame.minY)
  item["w"]=Int(box.width);item["h"]=Int(box.height)
  }
- if !label.isEmpty && !op.isEmpty{nextParent=k}
+ if !op.isEmpty && (!label.isEmpty || ["AXButton","AXLink","AXMenuButton"].contains(r)){nextParent=k}
  }
  rows.append(item)
  }
@@ -376,14 +415,13 @@ var priorJPEG=Data()
 var seq=0
 var lastFrame:String=""
 var lastTime=Date.distantPast
-func windowFrame(_ w:AppWindow,_ a:NSRunningApplication,_ q:Row,_ count:Int)->Row{
- guard CGPreflightScreenCaptureAccess() else{return fail("请在 Mac 系统设置的屏幕与系统音频录制中授权启动程序，然后重新启动")}
+func captureWindow(_ w:AppWindow,_ a:NSRunningApplication,_ pixels:Int)->CGImage?{
  if capturedID != w.number || activeFilter==nil{
  let window:SCWindow?=waitResult{done in
  SCShareableContent.getExcludingDesktopWindows(true,onScreenWindowsOnly:true){content,_ in
  done(content?.windows.first{$0.windowID==w.number && $0.owningApplication?.processID==a.processIdentifier})
  }}
- guard let window=window else{return fail("窗口正在切换，请稍候")}
+ guard let window=window else{return nil}
  activeFilter=SCContentFilter(desktopIndependentWindow:window)
  capturedID=w.number
  }
@@ -392,12 +430,64 @@ func windowFrame(_ w:AppWindow,_ a:NSRunningApplication,_ q:Row,_ count:Int)->Ro
  cfg.ignoreShadowsSingleWindow=true
  cfg.scalesToFit=true
  let r=w.rect
- let scale=min(2.0,CGFloat(max(720,min(2400,q["pixels"] as? Int ?? 1920)))/max(r.width,r.height))
+ let scale=min(2.0,CGFloat(max(720,min(2400,pixels)))/max(r.width,r.height))
  cfg.width=Int((r.width*scale).rounded())
  cfg.height=Int((r.height*scale).rounded())
  let image:CGImage?=waitResult{done in
  SCScreenshotManager.captureImage(contentFilter:activeFilter!,configuration:cfg){im,_ in done(im)}
  }
+ return image
+}
+import Vision
+
+// Explicit, local-only fallback for text drawn outside the AX hierarchy.
+struct VisualText{
+ let text:String
+ let box:CGRect
+ let stamp:String
+ let pid:pid_t
+ let created:Date
+}
+var visualTargets=[String:VisualText]()
+func visualPage(_ q:Row,_ a:NSRunningApplication)->Row{
+ let pid=a.processIdentifier
+ guard q["pid"] as? Int32==pid,ws.frontmostApplication?.processIdentifier==pid,
+ let w=windowsFor(pid).first else{return fail("请先把目标窗口切到 Mac 前台")}
+ guard CGPreflightScreenCaptureAccess() else{return fail("识别自绘文字需要 Mac 屏幕录制权限，普通控件模式仍可使用")}
+ let old=(q["visualKey"] as? String).flatMap{visualTargets[$0]}
+ visualTargets.removeAll()
+ if q["visualKey"] != nil{
+  guard let old=old,old.stamp==w.stamp,old.pid==pid,Date().timeIntervalSince(old.created)<45 else{return fail("窗口或文字已变化，请重新识别")}
+ }
+ guard let image=captureWindow(w,a,2400) else{return fail("未能读取当前窗口")}
+ let req=VNRecognizeTextRequest()
+ req.recognitionLevel = .accurate
+ req.recognitionLanguages=["zh-Hans","en-US"]
+ req.usesLanguageCorrection=false
+ do{try VNImageRequestHandler(cgImage:image,options:[:]).perform([req])}catch{return fail("本机文字识别不可用")}
+ guard ws.frontmostApplication?.processIdentifier==pid,windowsFor(pid).first?.stamp==w.stamp else{return fail("窗口已切换，请重新识别")}
+ var lines=[VisualText]()
+ for item in (req.results ?? []).prefix(200){
+  guard let r=item.topCandidates(1).first,r.confidence>=0.5,!r.string.isEmpty else{continue}
+  let box=item.boundingBox
+  lines.append(VisualText(text:r.string,box:box,stamp:w.stamp,pid:pid,created:Date()))
+ }
+ if let old=old{
+  let hits=lines.filter{$0.text==old.text && $0.box.contains(CGPoint(x:old.box.midX,y:old.box.midY)) && old.box.contains(CGPoint(x:$0.box.midX,y:$0.box.midY))}
+  guard hits.count==1,let hit=hits.first else{return fail("文字内容或位置已变化，未点击")}
+  return interact(a,w,["kind":"tap","x":Double(hit.box.midX),"y":Double(1-hit.box.midY)],nativePoint:true)
+ }
+ let rows:[Row]=lines.map{t in
+  let key=UUID().uuidString;visualTargets[key]=t
+  return ["key":key,"text":t.text]
+ }
+ return ["lines":rows]
+}
+
+func windowFrame(_ w:AppWindow,_ a:NSRunningApplication,_ q:Row,_ count:Int)->Row{
+ guard CGPreflightScreenCaptureAccess() else{return fail("请在 Mac 系统设置的屏幕与系统音频录制中授权启动程序，然后重新启动")}
+ let r=w.rect
+ let image=captureWindow(w,a,q["pixels"] as? Int ?? 1920)
  guard let image=image,let jpg=NSBitmapImageRep(cgImage:image).representation(using:.jpeg,properties:[.compressionFactor:0.84]) else{activeFilter=nil;return fail("未能读取窗口，请检查屏幕录制权限")}
  lastFrame=w.stamp;lastTime=Date()
  if jpg != priorJPEG{seq+=1;priorJPEG=jpg}
@@ -525,7 +615,7 @@ func run(_ q:Row)->Row{
  if q["cmd"] as? String=="apps"{return apps(q["native"] as? Bool == true)}
  if q["cmd"] as? String=="open"{
  guard let id=q["id"] as? String,let u=catalog[id] else{return fail("请刷新应用列表")}
- lastFrame="";activeFilter=nil
+ lastFrame="";activeFilter=nil;visualTargets.removeAll()
  refs.removeAll()
  if let a=NSRunningApplication.runningApplications(withBundleIdentifier:id).first{
  current=a;a.unhide();a.activate(options:[])

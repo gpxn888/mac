@@ -55,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
     last=now
     if q.get('cmd')=='bye':token=None;return self.reply({})
     if native:
-     if q.get('cmd') not in ('nativeSync','apps','open','action','alerts','quit'):return self.reply({},400)
+     if q.get('cmd') not in ('nativeSync','apps','open','action','alerts','quit','menu','visual'):return self.reply({},400)
      q['native']=True
      q.pop('mirror',None)
     res=rpc(q)

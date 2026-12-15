@@ -32,6 +32,37 @@ def split(snapshot,rows):
         return max(r['x']+r['w'] for r in candidates)
     return 0
 
+def spatial_groups(items):
+    """Promote dense, aligned siblings to two-dimensional controls in visual order."""
+    def cell(r):
+        return (r.get('role') in ('AXButton','AXRadioButton','AXToggleButton')
+                and r.get('w',0)>10 and r.get('h',0)>10)
+    out=[]
+    i=0
+    while i<len(items):
+        first=items[i]
+        if not cell(first):
+            out.append(first);i+=1;continue
+        j=i+1
+        while j<len(items) and cell(items[j]) and items[j].get('container')==first.get('container'):
+            j+=1
+        run=items[i:j]
+        lines=[]
+        for r in sorted(run,key=lambda c:c['y']+c['h']/2):
+            if not lines or abs(r['y']-lines[-1][0]['y'])>min(r['h'],lines[-1][0]['h'])*.3:
+                lines.append([])
+            lines[-1].append(r)
+        for line in lines:line.sort(key=lambda c:c['x'])
+        cols=len(lines[0])
+        if (2<=cols<=12 and 2<=len(lines) and len(run)>=6
+            and all(len(line)==cols and all(abs(a['x']-b['x'])<max(5,b['w']*.15)
+                    for a,b in zip(line,lines[0])) for line in lines)):
+            out.append(dict(type='matrix',lines=lines,text='',y=lines[0][0]['y']))
+        else:
+            out.extend(run)
+        i=j
+    return out
+
 def prepare(snapshot, app=None):
     # app is accepted for compatibility only. Layout is derived on every changed tree.
     rows=snapshot['rows']
@@ -40,6 +71,11 @@ def prepare(snapshot, app=None):
     for r in rows:
         r['text']=((r.get('value') if r['role']=='AXStaticText' else '') or r.get('label') or r.get('value') or '').strip()
         if r.get('parent'):groups[r['parent']].append(r)
+    # Custom buttons and rows often expose a name only through their descendants.
+    for r in rows:
+        if not r['text'] and r['op'] and r['role'] in ('AXButton','AXLink','AXRow','AXMenuButton','AXGroup'):
+            texts=[child['text'] for child in groups[r['key']] if child['role'] in TEXT and child['text']]
+            if texts:r['label']=r['text']=' · '.join(dict.fromkeys(texts))[:300]
     zone=0 if snapshot.get('modal') else split(snapshot,rows)
     def left(r):
         x,y,b,t=bounds(r)
@@ -83,7 +119,9 @@ def prepare(snapshot, app=None):
     for i,r in enumerate(rows):
         s=r['text'];role=r['role'];x,y,b,t=bounds(r);region=r.get('region','')
         if r.get('sub') in CHROME or id(r) in consumed:continue
-        if (not s and r['op'] not in ('edit','range')):continue
+        if not s and r['op'] in ('edit','range'):
+            r['text']=s='输入框' if r['op']=='edit' else '滑块'
+        if not s:continue
         if r['op'] and s:
             allops.append({k:r[k] for k in ('text','role','key','op','value','label','min','max','selected') if k in r})
         if region.startswith('AXMenu') or role.startswith('AXMenuItem'):
@@ -92,12 +130,15 @@ def prepare(snapshot, app=None):
         if r is field or r is address:continue
         if role=='AXHeading' and chat and b<=4 and s.endswith(('：',':')):
             quote=s.lower().startswith(('你','you'));continue
-        if role=='AXStaticText' and (r.get('parent') or r.get('block') in headings):continue
+        if role=='AXStaticText' and not r['op'] and (r.get('parent') or r.get('block') in headings):continue
         if role=='AXImage' and r.get('parent'):continue
         if s.startswith(('跳转到用户消息','加载并跳转到第')):jumps.append(r);continue
         if not visible(r) and (not chat or role not in TEXT and region!='AXList'):continue
         if (x,y,s) in seen and t>3:continue
         if t>3:seen.add((x,y,s))
+        if role=='AXRadioButton' and (toolbar(r) or r.get('sub')=='AXSegment') or role=='AXTab':
+            r['selected']=r.get('selected',False) or str(r.get('value'))=='1'
+            tabs.append(r);continue
         if toolbar(r):
             if r['op'] or role in FIELDS:tools.append(r)
             continue
@@ -165,6 +206,7 @@ def prepare(snapshot, app=None):
         elif role=='AXLink' and content and s in content[-1].get('text',''):
             content[-1].setdefault('links',[]).append(r);continue
         content.append(r)
+    if not chat:content=spatial_groups(content)
     panes={}
     for c in snapshot.get('containers',[]):
         if c['role'] not in SCROLL or c['h']<h*.26 or c['w']<w*.1:continue
