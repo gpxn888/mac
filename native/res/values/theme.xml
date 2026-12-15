@@ -1,0 +1,5 @@
+<resources><style name="Palm" parent="android:style/Theme.Material.Light.NoActionBar">
+<item name="android:colorAccent">#087767</item><item name="android:navigationBarColor">#f4f7f6</item>
+<item name="android:windowLightNavigationBar">true</item><item name="android:windowLightStatusBar">true</item>
+<item name="android:statusBarColor">#f4f7f6</item><item name="android:windowBackground">#f4f7f6</item>
+</style></resources>

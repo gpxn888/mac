@@ -1,0 +1,144 @@
+import socket, socketserver, hashlib, os, json, ssl, secrets, subprocess as sp, time, threading, ipaddress, tempfile, base64, sys
+from pathlib import Path
+from native_view import prepare
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+os.chdir(Path(__file__).resolve().parent)
+os.umask(0o077)
+native='--native' in sys.argv
+usb='--usb' in sys.argv or native
+local='--test' in sys.argv or usb
+def out(*cmd): return sp.check_output(cmd,text=True).strip()
+ip='127.0.0.1' if local else out('ipconfig','getifaddr',out('route','get','default').split('interface: ')[1].split()[0])
+if not ipaddress.ip_address(ip).is_private: raise SystemExit('请连接私人局域网')
+port=18995 if native else 18994 if usb else 18993 if local else 18992
+origin=f'http://{ip}:{port}' if usb else f'https://{ip}:{port}'
+code=secrets.token_urlsafe(32)
+until=time.monotonic()+300
+token=None
+last=0
+lock=threading.Lock()
+def rpc(q):
+ global worker
+ if worker.poll()!=None: raise RuntimeError('请重启掌桌')
+ worker.stdin.write(json.dumps(q)+'\n');worker.stdin.flush()
+ return json.loads(worker.stdout.readline())
+class Handler(BaseHTTPRequestHandler):
+ def log_message(self,*a): pass
+ def reply(self,data,status=200):
+  page=isinstance(data,bytes)
+  if not page:data=json.dumps(data,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()
+  self.send_response(status)
+  self.send_header('Content-Type',('text/html' if page else 'application/json')+'; charset=utf-8')
+  self.send_header('Cache-Control','no-store')
+  self.send_header('Content-Security-Policy',"default-src 'none'; connect-src 'self'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+  self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+ def do_GET(self):
+  if self.path=='/':
+   html=Path('phone.html').read_text().replace('/*VIEWER_CSS*/',Path('viewer.css').read_text()).replace('/*VIEWER_JS*/',Path('viewer.js').read_text())
+   return self.reply(html.encode())
+  self.reply({},404)
+ def do_POST(self):
+  global code,token,last
+  if self.path!='/api' or self.headers.get('Origin')!=origin or self.headers.get('Content-Type')!='application/json':return self.reply({},403)
+  try:
+   n=int(self.headers.get('Content-Length',0))
+   if not 0<n<180000:raise ValueError()
+   q=json.loads(self.rfile.read(n))
+   with lock:
+    now=time.monotonic()
+    if code and now<until and q.get('code')==code:
+     token=secrets.token_urlsafe(32);code=None;last=now
+     print('已配对',self.client_address[0],flush=True)
+     return self.reply({'token':token})
+    if "code" in q:return self.reply({"error":"配对码已失效"},401)
+    if not token or now-last>1800 or self.headers.get('Authorization')!='Bearer '+token:return self.reply({'error':'请重新启动掌桌并扫码'},401)
+    last=now
+    if q.get('cmd')=='bye':token=None;return self.reply({})
+    if native:
+     if q.get('cmd') not in ('nativeSync','apps','open','action','alerts','quit'):return self.reply({},400)
+     q['native']=True
+     q.pop('mirror',None)
+    res=rpc(q)
+    if native and "rows" in res:
+     digest=hashlib.sha256(json.dumps(res,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+     if q.get("known")==digest:res={"unchanged":True}
+     else:
+      res["digest"]=digest
+      prepare(res)
+      if res.get("ui"):
+       res.pop("containers",None)
+       res.pop("rows",None)
+       res["rows"]=[]
+   self.reply(res)
+  except Exception:self.reply({'error':'请求失败，请刷新或重启掌桌'},400)
+def pair_native():
+ global token,code,until,adb
+ ids=[x.split()[0] for x in out('adb','devices').splitlines() if x.endswith('\tdevice') and not x.startswith('emulator-') and ':' not in x]
+ if len(ids)!=1:raise RuntimeError("请只连接一台已授权 USB 调试的 Android 设备")
+ adb=['adb','-s',ids[0]]
+ if not out(*adb,'shell','pm','path','local.palmdesk.client').startswith('package:'):
+  raise RuntimeError("请先在平板上安装 native/PalmDesk.apk")
+ sp.run(adb+['reverse',f'tcp:{port}',f'tcp:{port}'],check=True)
+ with lock:
+  token=None
+  code=secrets.token_urlsafe(32)
+  until=time.monotonic()+300
+  sp.run(adb+['shell','am','start','-n','local.palmdesk.client/.Main','--es','pair',code],stdout=sp.DEVNULL,check=True)
+
+if native:
+ state=Path.home()/'.local/share/palmdesk'
+ state.mkdir(mode=0o700,parents=True,exist_ok=True)
+ control=str(state/'reconnect.sock')
+ if os.path.exists(control):
+  try:
+   with socket.socket(socket.AF_UNIX) as client:
+    client.settimeout(10);client.connect(control);client.sendall(b'pair')
+    print(client.recv(512).decode())
+   sys.exit(0)
+  except ConnectionRefusedError:os.unlink(control)
+ class Reconnect(socketserver.BaseRequestHandler):
+  def handle(self):
+   self.request.settimeout(2)
+   if self.request.recv(4)!=b'pair':return
+   try:
+    pair_native();self.request.sendall('已重新连接掌桌原生'.encode())
+   except Exception as e:self.request.sendall(('无法配对，请检查 USB 设备和安装状态').encode())
+with tempfile.TemporaryDirectory() as tmp:
+ d=Path(tmp)
+ cfg=d/'conf'
+ cfg.write_text(f'[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN={ip}\n[ext]\nsubjectAltName=IP:{ip}\nbasicConstraints=CA:FALSE\n')
+ sp.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509','-days','2','-config',cfg,'-keyout',d/'key','-out',d/'cert'],stderr=sp.DEVNULL,check=True)
+ ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(d/'cert',d/'key')
+ srv=ThreadingHTTPServer((ip,port),Handler)
+ if not usb:srv.socket=ctx.wrap_socket(srv.socket,server_side=True)
+ worker=sp.Popen(['./bridge'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+ url=origin+'/#'+code
+ if native:
+  pair_native()
+  ctrl=socketserver.UnixStreamServer(control,Reconnect)
+  threading.Thread(target=ctrl.serve_forever,daemon=True).start()
+  print("掌桌原生已启动，按 Control+C 停止",flush=True)
+ elif usb:
+  dev=out('adb','devices').splitlines()
+  ids=[x.split()[0] for x in dev if x.endswith('\tdevice') and not x.startswith('emulator-') and ':' not in x]
+  if len(ids)!=1:raise SystemExit('请只连接一台已授权的 USB 设备')
+  adb=['adb','-s',ids[0]]
+  sp.run(adb+['reverse',f'tcp:{port}',f'tcp:{port}'],check=True)
+  sp.run(adb+['shell','am','start','-a','android.intent.action.VIEW','-d',url],stdout=sp.DEVNULL,check=True)
+  print('掌桌 USB 已启动，Control+C 停止',flush=True)
+ elif local: print(url,flush=True)
+ else:
+  sp.run(['./bridge',d/'qr.png'],input=url+'\n',text=True,check=True)
+  qr=base64.b64encode((d/'qr.png').read_bytes()).decode()
+  fp=out('openssl','x509','-in',d/'cert','-noout','-fingerprint','-sha256').split('=')[-1]
+  page=d/'pair.html'
+  page.write_text(f"""<meta charset=utf-8><title>掌桌 · 连接手机</title><body style="background:#102e31;color:white;text-align:center;font:17px system-ui;padding:5vh"><h1>掌桌 · PalmDesk</h1>手机连接同一私人 Wi-Fi，5 分钟内扫码<br><p><img width=310 style="border:24px solid white;border-radius:24px" src="data:image/png;base64,{qr}"></p>{origin}<p>仅供本人扫码，持码者可控制本机应用。首次连接请核对自签证书 SHA-256 指纹。</p><code>{fp}</code><p>保持终端运行 · 按 Control + C 断开</p>""")
+  print(origin,'请保持窗口运行，按 Control + C 停止。',flush=True)
+  sp.run(['open',page])
+ try:srv.serve_forever()
+ except KeyboardInterrupt:pass
+ finally:
+  worker.terminate();srv.server_close()
+  if native:
+   ctrl.shutdown();ctrl.server_close();os.unlink(control)
+  if usb:sp.run(adb+['reverse','--remove',f'tcp:{port}'])

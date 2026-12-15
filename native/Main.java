@@ -1,0 +1,789 @@
+package local.palmdesk.client;
+
+import android.app.*;
+import android.os.*;
+import android.content.*;
+import android.content.res.Configuration;
+import android.graphics.*;
+import android.graphics.drawable.*;
+import android.view.*;
+import android.widget.*;
+import android.text.*;
+import android.util.TypedValue;
+import java.util.*;
+import java.util.concurrent.*;
+import java.net.*;
+import java.io.*;
+import org.json.*;
+
+public class Main extends Activity {
+ static final int BG=0xfff1f5f4,INK=0xff132d32,MUTED=0xff52696b,GREEN=0xff006954,SOFT=0xffd9f1e8,WHITE=0xffffffff,LINE=0xffe3ecea;
+ static final String[] IDS={"com.deepseek.dsh","com.openai.codex","io.github.lee-xeo.claude-cage","com.tencent.xinWeChat","com.apple.systempreferences","com.citrolabs.ego.lite"};
+ static final String[] NAMES={"DeepSeek","ChatGPT","Cage","微信","系统设置","ego lite"};
+ Handler handler=new Handler(Looper.getMainLooper());
+ ExecutorService worker=Executors.newSingleThreadExecutor();
+ LinearLayout base,bar,body,nav,content,foot,stage;
+ String selected="";
+ ScrollView left,right;
+ TextView title,status,tab;
+ String token="",id="",name="",last="",dialogID="",skip="",fieldKey="",before="",pendingCode="";
+ boolean running,waiting,showLeft,dirty,blocking;
+ int epoch;
+ JSONObject latest,field;
+ EditText editor;
+ AlertDialog alert;
+ JSONArray apps;
+ int dp(int n){return Math.round(getResources().getDisplayMetrics().density*n);}
+ boolean wide(){return getResources().getConfiguration().screenWidthDp>=680;}
+ LinearLayout box(boolean horizontal){
+  LinearLayout l=new LinearLayout(this);l.setOrientation(horizontal?0:1);l.setGravity(horizontal?Gravity.CENTER_VERTICAL:Gravity.TOP);return l;
+ }
+ void pad(View v,int h,int y){v.setPadding(dp(h),dp(y),dp(h),dp(y));}
+ void paint(View v,int c,int radius){
+  GradientDrawable g=new GradientDrawable();g.setColor(c);g.setCornerRadius(dp(radius));v.setBackground(g);
+ }
+ void add(LinearLayout l,View v,int width,int height,float weight,int gap){
+  LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(width,height,weight);
+  if(l.getOrientation()==0)p.rightMargin=dp(gap);else p.bottomMargin=dp(gap);
+  l.addView(v,p);
+ }
+ TextView label(String s,int sp,int color,boolean bold){
+  TextView t=new TextView(this);t.setText(s);t.setTextSize(sp);t.setTextColor(color);t.setLineSpacing(dp(2),1.06f);
+  if(bold)t.setTypeface(Typeface.DEFAULT_BOLD);return t;
+ }
+ Button button(String s,boolean active,View.OnClickListener listener){
+  Button v=new Button(this);v.setAllCaps(false);v.setText(s);v.setTextSize(15);v.setTextColor(active?WHITE:INK);
+  v.setMinWidth(0);v.setMinimumWidth(0);v.setMinHeight(dp(46));v.setMinimumHeight(dp(46));v.setStateListAnimator(null);
+  GradientDrawable g=new GradientDrawable();g.setCornerRadius(dp(12));g.setColor(active?GREEN:WHITE);
+  v.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x33008070),g,null));
+  pad(v,13,9);v.setOnClickListener(listener);return v;
+ }
+ void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+ void setup(){
+  base=box(false);base.setBackgroundColor(BG);setContentView(base);
+  base.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
+  bar=box(true);pad(bar,12,9);base.addView(bar,-1,-2);
+  title=label("掌桌",20,INK,true);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);
+  status=label("连接中",12,GREEN,true);
+  tab=button("应用",false,v->home());
+  add(bar,tab,-2,-2,0,10);add(bar,title,0,-2,1,6);add(bar,status,-2,-2,0,9);
+  bar.addView(button("刷新",false,v->{last="";skip="";if(id.isEmpty()){apps=null;home();}else sync();}));
+  body=box(true);add(base,body,-1,0,1,0);
+  stage=box(false);left=new ScrollView(this);right=new ScrollView(this);
+  nav=box(false);content=box(false);left.addView(nav);right.addView(content);
+  pad(nav,10,6);pad(content,14,8);
+  add(body,left,dp(244),-1,0,0);add(body,stage,0,-1,1,0);
+  add(stage,right,-1,0,1,0);foot=box(false);stage.addView(foot,-1,-2);
+  left.setVisibility(View.GONE);tab.setVisibility(View.GONE);
+ }
+ @Override protected void onCreate(Bundle b){
+  super.onCreate(b);setup();connect(getIntent());
+ }
+ @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);connect(i);}
+ void connect(Intent i){
+  String code=i.getStringExtra("pair");i.removeExtra("pair");
+  if(code!=null&&code.matches("[a-zA-Z0-9_-]{40,50}")){
+   ++epoch;token="";pendingCode=code;waiting=false;blocking=false;
+   request(obj("code",code),d->{token=d.optString("token");pendingCode="";home();});
+  }else if(token.isEmpty()){status.setText("等待配对");offline();}
+ }
+ void offline(){
+  content.removeAllViews();left.setVisibility(View.GONE);stage.setVisibility(View.VISIBLE);foot.removeAllViews();
+  content.addView(label("连接你的 Mac",26,INK,true));
+  content.addView(label("用 USB 连接这台设备，在 Mac 桌面双击「掌桌原生」。",17,MUTED,false));
+ }
+ @Override protected void onResume(){super.onResume();running=true;handler.post(tick);}
+ @Override protected void onPause(){running=false;handler.removeCallbacks(tick);super.onPause();}
+ @Override protected void onDestroy(){epoch++;worker.shutdownNow();super.onDestroy();}
+ @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);navSignature="";bodySignature="";if(ui!=null)mobileLayout();else layoutPanes();if(latest!=null)last="";else if(apps!=null)gridApps("");}
+ @Override public void onBackPressed(){backNative();}
+ final Runnable tick=new Runnable(){public void run(){if(!running)return;sync();handler.postDelayed(this,850);}};
+ static JSONObject obj(Object... pairs){
+  JSONObject o=new JSONObject();try{for(int i=0;i<pairs.length;i+=2)o.put((String)pairs[i],pairs[i+1]);}catch(Exception e){throw new IllegalArgumentException(e);}return o;
+ }
+ interface Result{void accept(JSONObject d);}
+ JSONObject post(JSONObject q,String auth)throws Exception{
+  HttpURLConnection h=(HttpURLConnection)new URL("http://127.0.0.1:18995/api").openConnection(java.net.Proxy.NO_PROXY);
+  h.setConnectTimeout(2200);h.setReadTimeout(12000);h.setInstanceFollowRedirects(false);
+  h.setRequestMethod("POST");h.setDoOutput(true);
+  h.setRequestProperty("Origin","http://127.0.0.1:18995");h.setRequestProperty("Content-Type","application/json");h.setRequestProperty("Authorization","Bearer "+auth);
+  try{
+   try(OutputStream out=h.getOutputStream()){out.write(q.toString().getBytes("UTF-8"));}
+   int rc=h.getResponseCode();
+   try(InputStream in=rc>=400?h.getErrorStream():h.getInputStream()){
+    ByteArrayOutputStream bytes=new ByteArrayOutputStream();byte[] buf=new byte[16384];int n;
+    while((n=in.read(buf))!=-1)bytes.write(buf,0,n);
+    return new JSONObject(bytes.toString("UTF-8"));
+   }
+  }finally{h.disconnect();}
+ }
+ void request(JSONObject q,Result cb){
+  boolean poll=q.optString("cmd").equals("nativeSync");
+  if(poll&&waiting)return;
+  if(!poll&&blocking)return;
+  if(!poll)blocking=true;
+  waiting=true;final int ver=epoch;String auth=token;
+  worker.execute(()->{
+   JSONObject r;
+   try{r=post(q,auth);}catch(Exception e){r=obj("error","连接中断，请检查 USB 和 Mac 服务");}
+   final JSONObject d=r;
+   handler.post(()->{
+    if(ver!=epoch||isDestroyed())return;
+    if(!poll)blocking=false;
+    waiting=blocking;
+    if(d.optBoolean("closed")&&!id.isEmpty()){toast(name+" 已退出");home();return;}
+    if(d.has("error")){
+     status.setText("未同步");status.setTextColor(0xffa6442a);
+     if(!poll)toast(d.optString("error"));last="";bodySignature="";navSignature="";
+     if(token.isEmpty())offline();
+     return;
+    }
+    status.setText("●");status.setTextColor(GREEN);cb.accept(d);
+   });
+  });
+ }
+ void sync(){
+  if(token.isEmpty()||waiting||!running)return;
+  request(obj("cmd","nativeSync","id",id,"known",last),d->{
+   popup(d.optJSONObject("popup"));
+   if(d.has("rows")&&!id.isEmpty()&&!blocking)render(d);
+  });
+ }
+ void popup(JSONObject p){
+  if(!running)return;
+  if(p==null||!p.has("source")){
+   if(alert!=null)alert.dismiss();alert=null;skip="";dialogID="";return;
+  }
+  String signature=p.toString();
+  if(signature.equals(skip)||signature.equals(dialogID))return;
+  if(alert!=null)alert.dismiss();
+  dialogID=signature;
+  LinearLayout l=box(false);pad(l,22,14);
+  JSONArray lines=p.optJSONArray("lines"),buttons=p.optJSONArray("buttons");
+  for(int i=0;i<lines.length();i++)add(l,label(lines.optString(i),17,INK,false),-1,-2,0,10);
+  for(int i=0;i<buttons.length();i++){
+   JSONObject b=buttons.optJSONObject(i);
+   add(l,button(b.optString("title"),true,v->request(obj("cmd","alerts","alert",b.optString("key")),this::popup)),-1,-2,0,8);
+  }
+  ScrollView wrap=new ScrollView(this);wrap.addView(l);
+  alert=new AlertDialog.Builder(this).setTitle(p.optString("source")+(p.optString("title").isEmpty()?"":"  ·  "+p.optString("title"))).setView(wrap).setNegativeButton("稍后处理",null).create();
+  alert.setOnDismissListener(x->{if(signature.equals(dialogID)){skip=signature;dialogID="";}});
+  alert.show();
+ }
+ void home(){
+  if(token.isEmpty()){offline();return;}
+  if(blocking)return;
+  if(browserBar!=null){stage.removeView(browserBar);browserBar=null;}
+  rememberDraft();editorScope="";history.clear();currentPage="";pendingPage="";navSignature="";traySignature="";compactNav=false;
+  dismiss();handleMenu(null);ui=null;if(tabs!=null)stage.removeView(tabs);tabs=null;
+  id="";name="";dirty=false;last="";latest=null;fieldKey="";showLeft=false;
+  title.setText("掌桌");tab.setVisibility(View.GONE);foot.removeAllViews();editor=null;
+  left.setVisibility(View.GONE);stage.setVisibility(View.VISIBLE);content.removeAllViews();
+  if(apps!=null){drawApps();return;}
+  add(content,label("正在读取 Mac 应用…",17,SECOND,false),-1,-2,0,14);
+  request(obj("cmd","apps"),d->{apps=d.optJSONArray("apps");drawApps();});
+ }
+ static final int BLUE=0xff245de4,GRAY=0xfff2f4f8,TINT=0xffe7efff,DARK=0xff172333,SECOND=0xff627084;
+ final Map<String,Bitmap> icons=new HashMap<>();
+ final ArrayDeque<String> history=new ArrayDeque<>();
+ final Map<String,String> drafts=new HashMap<>();
+ JSONObject ui;
+ boolean compactNav=false;
+ String menuSig="",currentPage="",editorScope="",editorValue="",pendingPage="";
+ AlertDialog sheet,macMenu;
+ EditText filter;
+ LinearLayout tabs,appList;
+ TextView composeState;
+ Button sendBtn;
+ int accent(){return BLUE;}
+ int padX(){return getResources().getConfiguration().screenWidthDp>940?26:15;}
+ void round(View v,int color,int radius,int stroke){
+  GradientDrawable bg=new GradientDrawable();bg.setColor(color);bg.setCornerRadius(dp(radius));
+  if(stroke!=0)bg.setStroke(Math.max(1,dp(1)),stroke);
+  if(v.isClickable())v.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x1e4c6ac0),bg,null));else v.setBackground(bg);
+ }
+ TextView txt(String str,int sz,int color,boolean bold){TextView v=label(str,sz,color,bold);v.setIncludeFontPadding(false);return v;}
+ void cut(TextView v,int lines){v.setMaxLines(lines);v.setEllipsize(TextUtils.TruncateAt.END);}
+ Button pill(String text,int bg,int fg,View.OnClickListener f){
+  Button b=button(text,false,f);round(b,bg,12,0);b.setTextColor(fg);b.setTextSize(14);b.setTypeface(Typeface.DEFAULT_BOLD);pad(b,12,8);b.setMinimumHeight(dp(42));b.setMinHeight(dp(42));b.setSingleLine();b.setEllipsize(TextUtils.TruncateAt.END);return b;
+ }
+ ImageView icon(String key,int size){
+  ImageView im=new ImageView(this);im.setImageBitmap(icons.get(key));im.setScaleType(ImageView.ScaleType.FIT_CENTER);
+  im.setLayoutParams(new LinearLayout.LayoutParams(dp(size),dp(size)));return im;
+ }
+ void rule(LinearLayout l){View v=new View(this);v.setBackgroundColor(0xffe7eaf0);add(l,v,-1,Math.max(1,dp(1)),0,0);}
+ View spacer(int h){View v=new View(this);v.setMinimumHeight(dp(h));return v;}
+ void header(String text,boolean menu){
+  bar.removeAllViews();bar.setBackgroundColor(WHITE);pad(bar,9,7);
+  if(!id.isEmpty()){
+   Button back=pill("‹",0,DARK,v->home());back.setTextSize(27);back.setContentDescription("全部应用");add(bar,back,dp(44),dp(46),0,0);
+   if(menu){
+    Button side=pill("☰",0,DARK,v->{if(wide())compactNav=!compactNav;else showLeft=!showLeft;mobileLayout();});
+    side.setContentDescription("切换导航");side.setTextSize(18);add(bar,side,dp(44),dp(46),0,3);
+   }
+   add(bar,icon(id,33),dp(33),dp(33),0,7);
+  }
+  title=txt(text,id.isEmpty()?23:17,DARK,true);cut(title,1);add(bar,title,0,-2,1,8);
+  status=txt("●",13,GREEN,true);status.setContentDescription("已连接");add(bar,status,-2,-2,0,9);
+  Button more=pill("⋯",GRAY,DARK,v->options());more.setTextSize(22);pad(more,0,0);more.setContentDescription("更多操作");add(bar,more,dp(48),dp(40),0,2);
+ }
+ void options(){
+  LinearLayout l=panel("更多操作");toolOptions(l);
+  if(ui!=null){
+   appendControls(l,ui.optJSONArray("tools"));
+   JSONArray jumps=ui.optJSONArray("jumps");
+   if(jumps!=null&&jumps.length()>0)l.addView(listAction("跳转到对话轮次",v->choose("对话轮次",jumps)));
+  }
+  l.addView(listAction("重新同步",v->{dismiss();last="";skip="";if(id.isEmpty()){apps=null;home();}else sync();}));
+  if(!id.isEmpty())l.addView(listAction("返回全部应用",v->{dismiss();home();}));
+  showPanel(l);
+ }
+ Button listAction(String s,View.OnClickListener f){Button b=pill(s,WHITE,DARK,f);b.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);b.setSingleLine(false);b.setMaxLines(3);pad(b,16,14);return b;}
+ LinearLayout panel(String s){
+  LinearLayout l=box(false);pad(l,14,14);TextView h=txt(s,18,DARK,true);pad(h,14,12);l.addView(h);rule(l);return l;
+ }
+ AlertDialog display(LinearLayout l){
+  ScrollView sw=new ScrollView(this);sw.addView(l);
+  AlertDialog dlg=new AlertDialog.Builder(this).setView(sw).create();
+  dlg.show();Window window=dlg.getWindow();window.setBackgroundDrawable(new ColorDrawable(WHITE));
+  window.setGravity(Gravity.BOTTOM);window.setLayout(Math.min(getResources().getDisplayMetrics().widthPixels,dp(560)),-2);
+  return dlg;
+ }
+ void dismiss(){if(sheet!=null)sheet.dismiss();sheet=null;}
+ void showPanel(LinearLayout l){dismiss();sheet=display(l);}
+ void choose(String title,JSONArray a){LinearLayout l=panel(title);appendControls(l,a);showPanel(l);}
+ void appendControls(LinearLayout l,JSONArray a){
+  if(a==null)return;
+  for(int i=0;i<a.length();i++){
+   JSONObject r=a.optJSONObject(i);String n=r.optString("text");
+   if(n.isEmpty())continue;
+   Button b=listAction((r.optBoolean("selected")?"✓  ":"")+n,v->{dismiss();perform(r);});
+   b.setEnabled(!r.optString("op").isEmpty());l.addView(b,-1,-2);
+  }
+ }
+ void handleMenu(JSONArray items){
+  String key=items==null||items.length()==0?"":items.toString();
+  if(menuSig.equals(key))return;
+  menuSig=key;
+  if(macMenu!=null){macMenu.setOnDismissListener(null);macMenu.dismiss();macMenu=null;}
+  if(key.isEmpty()||!running)return;
+  LinearLayout l=panel("选择");
+  for(int i=0;i<items.length();i++){
+   JSONObject r=items.optJSONObject(i);
+   Button b=listAction((r.optBoolean("selected")?"✓  ":"")+r.optString("text"),v->perform(r));b.setEnabled(!r.optString("op").isEmpty());l.addView(b,-1,-2);
+  }
+  l.addView(listAction("取消",v->macMenu.dismiss()));
+  macMenu=display(l);macMenu.setOnDismissListener(x->{if(menuSig.equals(key)){menuSig="";request(obj("cmd","action","id",id,"escape",true),this::render);}});
+ }
+ void perform(JSONObject r){
+  if(r==null||blocking)return;
+  String n=r.optString("text");
+  if(r.optString("op").isEmpty()){toast("此控件当前不可用");return;}
+  if(r.optString("op").matches("edit|range")){LinearLayout form=panel("编辑");form.addView(make(r,false));showPanel(form);return;}
+  if(n.matches(".*(发送|Send|退出|删除|清空|批准|允许|归档|运行|支付|Delete|Approve|移除|重置|回退|完全权限).*")&&!r.optBoolean("session")){
+   new AlertDialog.Builder(this).setTitle("在 Mac 上执行？").setMessage(n).setPositiveButton("确认",(d,x)->act(r)).setNegativeButton("取消",null).show();
+  }else act(r);
+ }
+ void rememberDraft(){
+  if(editor!=null&&dirty&&!editorScope.isEmpty())drafts.put(editorScope,editor.getText().toString());
+ }
+ void backNative(){
+  if(showLeft){showLeft=false;mobileLayout();return;}
+  if(id.isEmpty()){moveTaskToBack(true);return;}
+  if(ui!=null&&!history.isEmpty()){
+   String where=history.pop();JSONArray navs=ui.optJSONArray("nav");
+   for(int i=0;i<navs.length();i++){
+    JSONObject r=navs.optJSONObject(i);
+    if(where.equals(r.optString("text"))&&!r.optString("op").isEmpty()){pendingPage=where;act(r);return;}
+   }
+  }
+  home();
+ }
+ void drawApps(){
+  ui=null;header("  我的 Mac",false);bar.setBackgroundColor(GRAY);
+  nav.removeAllViews();stage.setBackgroundColor(GRAY);pad(content,18,10);content.removeAllViews();
+  for(int i=0;i<apps.length();i++){
+   JSONObject a=apps.optJSONObject(i);String k=a.optString("id");
+   if(!icons.containsKey(k)){byte[] data=android.util.Base64.decode(a.optString("icon"),0);icons.put(k,BitmapFactory.decodeByteArray(data,0,data.length));}
+  }
+  EditText e=new EditText(this);filter=e;e.setHint("搜索应用");e.setTextColor(DARK);e.setTextSize(16);e.setSingleLine();round(e,WHITE,16,0);pad(e,18,10);add(content,e,-1,dp(50),0,12);
+  appList=box(false);content.addView(appList,-1,-2);
+  e.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int b,int c){}public void onTextChanged(CharSequence s,int a,int b,int c){gridApps(s.toString().trim().toLowerCase());}public void afterTextChanged(Editable e){}});
+  gridApps("");right.scrollTo(0,0);content.setFocusableInTouchMode(true);content.requestFocus();
+ }
+ void gridApps(String query){
+  appList.removeAllViews();int n=Math.max(3,Math.min(9,(getResources().getConfiguration().screenWidthDp-30)/104));
+  for(int set=0;set<2;set++){n=set==0?(getResources().getConfiguration().screenWidthDp>=650?6:3):Math.max(3,Math.min(9,(getResources().getConfiguration().screenWidthDp-30)/104));
+   if(!query.isEmpty()&&set==0)continue;
+   TextView heading=txt(set==0?"常用应用":query.isEmpty()?"全部应用":"搜索结果",16,DARK,true);pad(heading,6,12);appList.addView(heading);
+   LinearLayout row=null;int j=0;
+   for(int i=0;i<(set==0?IDS.length:apps.length());i++){
+    String key=set==0?IDS[i]:apps.optJSONObject(i).optString("id");
+    String s=set==0?NAMES[i]:apps.optJSONObject(i).optString("name");
+    if(!icons.containsKey(key)||(!query.isEmpty()&&!s.toLowerCase().contains(query)&&!key.contains(query)))continue;
+    if(j%n==0){row=box(true);add(appList,row,-1,-2,0,8);}
+    LinearLayout item=box(false);item.setGravity(Gravity.CENTER);item.setOnClickListener(v->{hideKeyboard();open(key,s);});item.setContentDescription(s);
+    round(item,set==0?WHITE:0,17,0);item.addView(icon(key,60));TextView title=txt(s,13,DARK,set==0);cut(title,1);title.setGravity(Gravity.CENTER);pad(title,4,5);
+    item.addView(title,-1,-2);add(row,item,0,dp(106),1,4);j++;
+   }
+   while(j%n!=0){add(row,new View(this),0,1,1,4);j++;}
+  }
+ }
+ void hideKeyboard(){((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(base.getWindowToken(),0);}
+ void mobileLayout(){
+  if(ui==null){layoutPanes();return;}
+  boolean visible=nav.getChildCount()>0&&(wide()?!compactNav:showLeft);
+  left.setVisibility(visible?View.VISIBLE:View.GONE);left.getLayoutParams().width=wide()?dp(getResources().getConfiguration().screenWidthDp<800?218:264):-1;
+  stage.setVisibility(visible&&!wide()?View.GONE:View.VISIBLE);left.requestLayout();
+ }
+ String symbol(String s){
+  switch(s){
+   case "概览":return "▦";case "供应商":return "⇄";case "会话管理":return "◷";case "技能和MCP":return "⊞";case "指令提示词":return "✧";case "TOML":return "‹›";case "设置":return "⚙";case "关于":return "ⓘ";case "插件":return "⊞";case "自动化任务":return "◴";case "新建会话":case "新聊天":return "＋";
+   case "复制":case "复制消息":return "⧉";case "编辑消息":return "✎";case "更多操作":return "•••";case "好的回答":return "赞";case "有问题的回答":return "踩";case "在新对话中分支":return "⑂";default:return "";
+  }
+ }
+ void navigation(JSONObject model){
+  JSONArray rows=model.optJSONArray("nav");
+  nav.removeAllViews();if(rows.length()==0)return;
+  boolean manager=!model.optString("mode").equals("chat");left.setBackgroundColor(manager?WHITE:0xfff5f6f8);pad(nav,11,12);
+  LinearLayout brand=box(true);pad(brand,5,9);
+  add(brand,icon(id,38),dp(38),dp(38),0,7);
+  LinearLayout brandName=box(false);brandName.addView(txt(name,16,DARK,true));
+
+  add(brand,brandName,0,-2,1,0);add(nav,brand,-1,-2,0,11);
+  if(!manager){
+   EditText search=new EditText(this);search.setHint("筛选会话");search.setTextSize(14);search.setSingleLine();round(search,WHITE,11,0);pad(search,12,6);add(nav,search,-1,dp(42),0,9);
+   search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence a,int b,int c,int d){} public void onTextChanged(CharSequence a,int b,int c,int d){
+     for(int i=0;i<nav.getChildCount();i++){View v=nav.getChildAt(i);if(v.getTag() instanceof String)v.setVisibility(v.getTag().toString().toLowerCase().contains(a.toString().toLowerCase())?View.VISIBLE:View.GONE);}
+   }public void afterTextChanged(Editable e){}});
+  }
+  for(int i=0;i<rows.length();i++){
+   JSONObject r=rows.optJSONObject(i);String n=r.optString("text");
+   if(r.optString("op").matches("edit|range")||r.optString("role").matches("AXCheckBox|AXRadioButton|AXSwitch")){add(nav,make(r,true),-1,-2,0,5);continue;}
+   if(r.optString("op").isEmpty()){
+    TextView t=txt(n,13,SECOND,false);pad(t,11,6);nav.addView(t);continue;
+   }
+   boolean active=r.optBoolean("selected")||n.equals(currentPage);
+   boolean newChat=n.matches("新建会话|新聊天");
+   LinearLayout line=box(true);line.setGravity(Gravity.CENTER_VERTICAL);
+   line.setOnClickListener(v->{hideKeyboard();perform(r);});
+   round(line,active?(manager?TINT:0xffe3e8ef):newChat?WHITE:0,11,newChat?0xffe2e5e9:0);pad(line,10,9);
+   if(!symbol(n).isEmpty()){TextView ic=txt(symbol(n),19,active?BLUE:SECOND,false);add(line,ic,dp(26),-2,0,3);}
+   LinearLayout stack=box(false);
+   TextView t=txt(n,14,active&&manager?BLUE:DARK,active||newChat);cut(t,1);stack.addView(t);
+   String meta=r.optString("meta");if(!meta.isEmpty()){TextView sub=txt(meta,11,SECOND,false);cut(sub,1);stack.addView(sub);}
+   add(line,stack,0,-2,1,0);
+   JSONArray context=r.optJSONArray("context");
+   if(context!=null){line.setOnLongClickListener(v->{choose(n,context);return true;});Button dots=pill("⋯",0,SECOND,v->choose(n,context));pad(dots,0,0);add(line,dots,dp(30),dp(32),0,0);}
+   if(r.optBoolean("session"))line.setTag(n);
+   line.setMinimumHeight(dp(45));add(nav,line,-1,-2,0,3);
+  }
+ }
+ String navSignature="",traySignature="",bodySignature="";
+ LinearLayout toolrow;
+
+ boolean syncing=false;
+ void mobileComposer(JSONObject m){
+  JSONObject r=m.optJSONObject("field");JSONArray tray=m.optJSONArray("tray");
+  if(r==null){rememberDraft();foot.removeAllViews();editor=null;field=null;dirty=false;fieldKey="";return;}
+  String k=r.optString("key"),raw=r.optString("value"),value=raw.trim().isEmpty()?"":raw;
+  String scope=id+"#"+m.optString("title")+"#"+m.optString("conversation","");
+  if(editor==null||!scope.equals(editorScope)){
+   if(browserBar!=null){stage.removeView(browserBar);browserBar=null;}
+  rememberDraft();editorScope=scope;
+   String stored=drafts.get(scope);
+   field=r;fieldKey=k;before=raw;dirty=stored!=null&&!stored.equals(value);
+   foot.removeAllViews();pad(foot,padX(),10);foot.setBackgroundColor(WHITE);
+   LinearLayout frame=box(false);round(frame,WHITE,20,0xffd4dae3);pad(frame,11,8);foot.addView(frame,-1,-2);
+   editor=new EditText(this);editor.setTextColor(DARK);editor.setHintTextColor(SECOND);editor.setHint(r.optString("label"));editor.setTextSize(16);editor.setBackground(null);editor.setMaxLines(5);editor.setMinLines(1);editor.setMinHeight(dp(48));pad(editor,7,7);
+   editor.setText(dirty?stored:value);editor.setSelection(editor.length());editor.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+   editor.setSingleLine(true);editor.setHorizontallyScrolling(false);editor.setMaxLines(5);
+   frame.addView(editor,-1,-2);
+   toolrow=box(true);frame.addView(toolrow,-1,-2);
+   composeState=txt("",12,SECOND,false);pad(composeState,8,3);foot.addView(composeState);composeState.setVisibility(View.GONE);
+   editor.addTextChangedListener(new TextWatcher(){
+    public void beforeTextChanged(CharSequence a,int b,int c,int d){}
+    public void onTextChanged(CharSequence a,int b,int c,int d){}
+    public void afterTextChanged(Editable e){
+     if(syncing)return;
+     dirty=!e.toString().equals(before.trim().isEmpty()?"":before);
+     if(dirty)drafts.put(editorScope,e.toString());else drafts.remove(editorScope);
+     updateSend();
+    }
+   });
+   traySignature="";
+  }else if(!dirty){
+   before=raw;fieldKey=k;field=r;
+   if(!value.equals(editor.getText().toString())){
+    syncing=true;editor.setText(value);editor.setSelection(editor.length());syncing=false;
+   }
+  }
+  String signature=tray.toString()+m.optString("send");
+  if(!traySignature.equals(signature)){
+   traySignature=signature;toolrow.removeAllViews();
+   JSONArray others=new JSONArray();JSONObject model=null,plus=null,mic=null;
+   for(int i=0;i<tray.length();i++){
+    JSONObject t=tray.optJSONObject(i);String n=t.optString("text");
+    if(n.startsWith("添加文件"))plus=t;
+    else if(n.startsWith("选择模型")||n.startsWith("GPT-")||n.startsWith("Claude")||n.contains("推理等级"))model=t;
+    else if(n.equals("听写")||n.equals("语音对话"))mic=t;
+    else others.put(t);
+   }
+   if(plus!=null){
+    final JSONObject p=plus;Button b=pill("＋",GRAY,DARK,v->perform(p));b.setContentDescription(p.optString("text"));b.setTextSize(21);pad(b,1,0);add(toolrow,b,dp(42),dp(42),0,4);
+   }
+   if(model!=null){
+    final JSONObject f=model;String ss=f.optString("text").replace("选择模型，当前 ","").replace("，推理等级 "," · ");
+    Button b=pill(ss+"  ▾",0,DARK,v->perform(f));b.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);pad(b,6,4);add(toolrow,b,0,-2,1,3);
+   }else add(toolrow,spacer(2),0,2,1,0);
+   if(mic!=null)others.put(mic);
+   Button more=pill("⋯",0,SECOND,v->choose("输入选项",others));more.setTextSize(22);pad(more,0,0);more.setContentDescription("输入选项");add(toolrow,more,dp(50),dp(42),0,3);
+   sendBtn=pill("↑",accent(),WHITE,v->submit(true));sendBtn.setTextSize(22);pad(sendBtn,0,0);sendBtn.setContentDescription("发送消息");add(toolrow,sendBtn,dp(42),dp(42),0,0);
+   sendBtn.setOnLongClickListener(v->{submit(false);return true;});
+   editor.setOnEditorActionListener((v,action,event)->{if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){submit(false);hideKeyboard();return true;}return false;});
+  }
+  updateSend();
+ }
+ void updateSend(){
+  if(sendBtn==null||editor==null||ui==null)return;
+  boolean enabled=editor.length()>0||dirty;
+  sendBtn.setEnabled(enabled);sendBtn.setAlpha(enabled?1f:.35f);
+  sendBtn.setText(editor.length()==0&&dirty?"✓":"↑");
+  if(dirty){
+   composeState.setVisibility(View.VISIBLE);
+   composeState.setText("草稿保存在本机  ·  长按箭头仅同步草稿");
+  }else composeState.setVisibility(View.GONE);
+ }
+ void submit(boolean deliver){
+  if(editor==null||field==null||blocking)return;
+  JSONObject live=ui.optJSONObject("field");
+  if(live==null||!fieldKey.equals(live.optString("key"))||!before.equals(live.optString("value"))){
+   toast("电脑上的输入框已变化，草稿已保留");return;
+  }
+  String value=editor.getText().toString();
+  if(value.trim().isEmpty())deliver=false;
+  if(!dirty&&!deliver)return;
+  if(!dirty){sendNow(ui,value);return;}
+  boolean send=deliver;String scope=editorScope;
+  request(obj("cmd","action","id",id,"key",fieldKey,"text",value,"before",before,"windowTitle",latest.optString("title"),"conversation",ui.optString("conversation")),d->{
+   if(!editorScope.equals(scope)||editor==null||!editor.getText().toString().equals(value)){last="";return;}
+   dirty=false;drafts.remove(scope);last="";render(d);
+   if(send&&running)sendNow(d.optJSONObject("ui"),value);
+   else toast("草稿已同步");
+  });
+ }
+ void sendNow(JSONObject target,String value){
+  if(target==null||target.optJSONObject("field")==null||target.optJSONObject("send")==null){toast("Mac 未提供发送按钮，已保留草稿");return;}
+  JSONObject f=target.optJSONObject("field"),s=target.optJSONObject("send");
+  if(!value.trim().equals(f.optString("value").trim())||!editorScope.equals(id+"#"+target.optString("title")+"#"+target.optString("conversation",""))){toast("会话或文字已变化，未发送");return;}
+  request(obj("cmd","action","id",id,"key",s.optString("key"),"checkField",f.optString("key"),"before",f.optString("value"),"windowTitle",latest.optString("title"),"conversation",ui.optString("conversation")),d->{hideKeyboard();render(d);});
+ }
+ void record(JSONObject rec){
+  JSONArray cells=rec.optJSONArray("cells");if(cells==null||cells.length()==0)return;
+  ArrayList<String> values=new ArrayList<>();JSONArray options=new JSONArray();JSONObject check=null;
+  for(int i=0;i<cells.length();i++){
+   JSONObject c=cells.optJSONObject(i);String n=c.optString("text");
+   if(c.optString("role").equals("AXCheckBox"))check=c;
+   else if(!c.optString("op").isEmpty())options.put(c);
+   else values.add(n);
+  }
+  if(values.isEmpty())return;
+  boolean head=values.get(0).equals("会话");
+  LinearLayout item=box(true);pad(item,10,10);round(item,WHITE,12,0xffeaedf4);
+  if(check!=null){
+   JSONObject box=check;
+   CheckBox c=new CheckBox(this);c.setContentDescription(box.optString("text"));c.setChecked(box.optInt("value")==1);
+   c.setOnClickListener(v->perform(box));add(item,c,dp(38),dp(44),0,4);
+  }
+  LinearLayout info=box(false);
+  TextView title=txt(head?"全选会话":values.get(0),15,DARK,true);cut(title,2);info.addView(title);
+  if(!head&&values.size()>2){
+   TextView meta=txt(TextUtils.join("  ·  ",values.subList(2,Math.min(5,values.size()))),12,SECOND,false);
+   pad(meta,0,5);cut(meta,2);info.addView(meta);
+  }
+  add(item,info,0,-2,1,3);
+  if(!head){
+   Button dots=pill("⋯",GRAY,DARK,v->{});pad(dots,0,0);dots.setTextSize(21);dots.setContentDescription("会话详情与操作");
+   View.OnClickListener see=v->{
+    LinearLayout l=panel(values.get(0));
+    for(int i=1;i<values.size();i++){TextView t=txt(values.get(i),14,SECOND,false);t.setTextIsSelectable(true);pad(t,14,7);l.addView(t);}
+    rule(l);appendControls(l,options);showPanel(l);
+   };
+   item.setOnClickListener(see);dots.setOnClickListener(see);add(item,dots,dp(40),dp(40),0,0);
+  }
+  add(content,item,-1,-2,0,6);
+ }
+ void finishRemote(){
+  if(latest==null||id.isEmpty())return;
+  int pid=latest.optInt("pid");
+  String target=id;
+  new AlertDialog.Builder(this).setTitle("退出 "+name+"？")
+   .setMessage("将请求 Mac 退出这个应用的所有窗口。未保存的内容由应用提示处理。")
+   .setNegativeButton("取消",null).setPositiveButton("退出应用",(di,k)->{
+    if(!target.equals(id)||latest==null||latest.optInt("pid")!=pid)return;
+    request(obj("cmd","quit","id",target,"pid",pid),r->{
+     if(r.optBoolean("closed")){toast("已退出 "+name);home();}
+     else{toast("已请求退出，请留意保存提示");last="";sync();}
+    });
+   }).show();
+ }
+ void controlFinder(){
+  JSONArray all=ui.optJSONArray("controls");LinearLayout l=panel("窗口控件");
+  EditText e=new EditText(this);e.setHint("搜索操作或输入框");e.setSingleLine();l.addView(e);
+  LinearLayout result=box(false);l.addView(result,-1,-2);
+  e.addTextChangedListener(new TextWatcher(){
+   public void beforeTextChanged(CharSequence a,int b,int c,int d){}
+   public void onTextChanged(CharSequence a,int b,int c,int d){}
+   public void afterTextChanged(Editable a){
+    result.removeAllViews();String q=a.toString().trim().toLowerCase(Locale.ROOT);
+    for(int i=0;i<all.length()&&result.getChildCount()<100;i++){
+     JSONObject r=all.optJSONObject(i);String n=r.optString("text");
+     if(!n.toLowerCase(Locale.ROOT).contains(q))continue;
+     if(r.optString("op").equals("edit")||r.optString("op").equals("range")){
+      if(!r.optString("key").equals(fieldKey))result.addView(make(r,false));
+     }else result.addView(listAction(n,v->{dismiss();perform(r);}),-1,-2);
+    }
+   }
+  });e.setText("");showPanel(l);
+ }
+ void toolOptions(LinearLayout l){
+  if(ui==null||latest==null)return;
+  JSONArray windows=latest.optJSONArray("windows");
+  if(windows!=null&&windows.length()>1){
+   l.addView(listAction("切换窗口   ·   "+windows.length(),v->{
+    LinearLayout panel=panel("窗口");
+    for(int i=0;i<windows.length();i++){
+     JSONObject w=windows.optJSONObject(i);String t=w.optString("title");
+     panel.addView(listAction((w.optBoolean("active")?"✓  ":"")+(t.isEmpty()?"窗口 "+(i+1):t),x->{dismiss();request(obj("cmd","action","id",id,"window",w.optString("key")),this::render);}));
+    }
+    showPanel(panel);
+   }));
+  }
+  l.addView(listAction("搜索窗口控件",v->controlFinder()));
+  JSONObject panes=ui.optJSONObject("panes");
+  for(String pane:new String[]{"nav","main"})if(panes!=null&&panes.has(pane)){
+   LinearLayout line=box(true);String part=pane.equals("nav")?"侧栏":"正文";
+   for(boolean up:new boolean[]{true,false}){
+    Button scroll=pill(part+(up?" 上一页":" 下一页"),GRAY,DARK,v->{
+     dismiss();request(obj("cmd","action","id",id,"scroll",panes.optString(pane),"up",up),this::render);
+    });add(line,scroll,0,-2,1,4);
+   }
+   add(l,line,-1,-2,0,8);
+  }
+  Button exit=listAction("退出 "+name,v->{dismiss();finishRemote();});exit.setTextColor(0xffb0232b);l.addView(exit,-1,-2);
+  rule(l);
+ }
+ void address(JSONObject r){
+  EditText url=new EditText(this);url.setText(r.optString("value"));url.setSingleLine();url.setSelectAllOnFocus(true);
+  url.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
+  LinearLayout form=box(false);pad(form,18,12);form.addView(url);
+  new AlertDialog.Builder(this).setTitle("网址").setView(form).setNegativeButton("取消",null).setPositiveButton("前往",(d,i)->{
+   String loc=url.getText().toString().trim();
+   if(!loc.matches("(?i)^https?://[^ ]+$")){toast("请输入 http 或 https 网址");return;}
+   act(r,"text",loc,"before",r.optString("value"),"go",true);
+  }).show();
+ }
+ LinearLayout browserBar;
+ void browser(JSONObject model){
+  if(browserBar!=null){stage.removeView(browserBar);browserBar=null;}
+  JSONObject r=model.optJSONObject("address");if(r==null)return;
+  browserBar=box(true);pad(browserBar,8,6);stage.addView(browserBar,0,new LinearLayout.LayoutParams(-1,-2));
+  JSONArray tools=model.optJSONArray("tools");
+  for(int i=0;i<tools.length();i++){
+   JSONObject b=tools.optJSONObject(i);String n=b.optString("text");
+   if(!n.matches("返回|前进|重新加载|后退|Back|Forward|Reload"))continue;
+   Button k=pill(n.matches("返回|后退|Back")?"‹":n.matches("前进|Forward")?"›":"↻",0,DARK,v->perform(b));
+   k.setTextSize(22);k.setContentDescription(n);k.setEnabled(!b.optString("op").isEmpty());if(!k.isEnabled())k.setAlpha(.3f);pad(k,0,0);add(browserBar,k,dp(40),dp(44),0,0);
+  }
+  String val=r.optString("value");Button location=pill(val.isEmpty()?r.optString("label"):val,GRAY,DARK,v->address(r));
+  location.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);add(browserBar,location,0,dp(44),1,2);
+ }
+ void sections(JSONArray rows){
+  LinearLayout group=null;int previous=-10000;
+  for(int i=0;i<rows.length();i++){
+   JSONObject r=rows.optJSONObject(i);String role=r.optString("role"),s=r.optString("text"),op=r.optString("op");
+   if(r.optString("type").equals("record")){record(r);group=null;continue;}
+   if(role.equals("AXHeading")){
+    TextView head=txt(s,21,DARK,true);pad(head,4,9);add(content,head,-1,-2,0,4);group=null;continue;
+   }
+   int yy=r.optInt("y"),height=r.optInt("h");
+   boolean separate=group==null||yy-previous>35||yy-previous< -120;
+   if(separate){group=box(false);round(group,WHITE,15,0xffe7ebf3);pad(group,8,6);add(content,group,-1,-2,0,12);}
+   previous=yy+height;
+   if(role.equals("AXStaticText")||role.equals("AXValueIndicator")||role.equals("AXProgressIndicator")){
+    TextView t=txt(s,s.length()>70?16:15,s.length()>35?SECOND:DARK,false);t.setTextIsSelectable(true);pad(t,9,8);
+    if(i+1<rows.length()){
+     JSONObject p=rows.optJSONObject(i+1);
+     if(p.optString("role").equals("AXStaticText")&&p.optInt("x")>r.optInt("x")+r.optInt("w")-2&&Math.abs(p.optInt("y")-yy)<6&&s.length()<20){
+      LinearLayout line=box(true);TextView val=txt(p.optString("text"),14,SECOND,false);val.setTextIsSelectable(true);val.setGravity(Gravity.END);pad(val,8,9);
+      add(line,t,0,-2,1,4);add(line,val,0,-2,1.3f,0);group.addView(line,-1,-2);i++;continue;
+     }
+    }
+    group.addView(t,-1,-2);continue;
+   }
+   if(group.getChildCount()>0)rule(group);
+   if(role.matches("AXCheckBox|AXRadioButton|AXSwitch")||op.matches("edit|range")){
+    View v=make(r,false);pad(v,10,9);add(group,v,-1,-2,0,1);continue;
+   }
+   if(op.isEmpty()){
+    TextView off=txt(s,15,SECOND,false);off.setAlpha(.68f);pad(off,9,12);group.addView(off);continue;
+   }
+   LinearLayout item=box(true);item.setMinimumHeight(dp(50));pad(item,10,9);
+   item.setOnClickListener(v->perform(r));round(item,WHITE,9,0);
+   TextView n=txt(s,15,role.equals("AXLink")?BLUE:DARK,false);add(item,n,0,-2,1,10);
+   String val=r.optString("value");if(!val.isEmpty()&&!val.equals(s)){TextView t=txt(val,14,SECOND,false);cut(t,2);t.setMaxWidth(dp(122));add(item,t,-2,-2,0,8);}
+   item.addView(txt(role.equals("AXLink")?"↗":role.equals("AXPopUpButton")?"⌄":"›",18,SECOND,false));
+   group.addView(item,-1,-2);
+  }
+  if(rows.length()==0)add(content,txt("当前窗口没有可读取的正文，可从右上角切换窗口或搜索控件。",16,SECOND,false),-1,-2,0,10);
+ }
+ void chatItems(JSONArray items){
+  for(int i=0;i<items.length();i++){
+   JSONObject r=items.optJSONObject(i);String type=r.optString("type"),s=r.optString("text");
+   if(type.equals("table")){
+    HorizontalScrollView hs=new HorizontalScrollView(this);LinearLayout cells=box(false);hs.addView(cells);JSONArray data=r.optJSONArray("cells");
+    for(int j=0;j<data.length();j++){
+     LinearLayout tr=box(true);JSONArray row=data.optJSONArray(j);tr.setBackgroundColor(j%2==0?GRAY:WHITE);
+     for(int k=0;k<row.length();k++){TextView v=txt(row.optString(k),14,DARK,j==0);v.setTextIsSelectable(true);pad(v,10,8);add(tr,v,dp(152),-2,0,0);}cells.addView(tr);
+    }
+    add(content,hs,-1,-2,0,14);
+   }else if(type.equals("reactions")){
+    HorizontalScrollView h=new HorizontalScrollView(this);LinearLayout buttons=box(true);h.addView(buttons);JSONArray arr=r.optJSONArray("buttons");
+    for(int j=0;j<arr.length();j++){
+     JSONObject b=arr.optJSONObject(j);String n=b.optString("text");String ic=symbol(n);
+     Button btn=pill(ic.isEmpty()?n:ic,0,SECOND,v->perform(b));btn.setContentDescription(n);btn.setTooltipText(n);
+     if(!ic.isEmpty())btn.setTextSize(17);
+     add(buttons,btn,-2,dp(42),0,1);
+    }
+    add(content,h,-1,-2,0,14);
+   }else if(type.equals("heading")){
+    TextView head=txt(s,19,DARK,true);head.setTextIsSelectable(true);pad(head,0,7);add(content,head,-1,-2,0,6);
+   }else if(type.equals("prose")||type.equals("time")){
+    boolean user=r.optBoolean("user"),time=type.equals("time");
+    TextView text=txt((r.optBoolean("bullet")?"•  ":"")+s,time?12:16,time?SECOND:DARK,false);
+    text.setTextIsSelectable(true);text.setLineSpacing(dp(4),1.07f);text.setMaxWidth(dp(490));
+    if(user&&!time){round(text,0xffe9f1ff,19,0);pad(text,16,12);}
+    if(user||time){
+     LinearLayout h=box(true);h.setGravity(Gravity.END);pad(h,0,time?0:7);h.addView(text,-2,-2);add(content,h,-1,-2,0,6);
+    }else add(content,text,-1,-2,0,11);
+    JSONArray links=r.optJSONArray("links");if(links!=null)for(int j=0;j<links.length();j++){JSONObject link=links.optJSONObject(j);add(content,pill("打开链接 ↗",GRAY,BLUE,v->perform(link)),-2,-2,0,6);}
+   }else if(!s.isEmpty()){
+    View v=make(r,false);
+    if(v instanceof Button){round(v,GRAY,12,0);((Button)v).setTextColor(SECOND);}
+    add(content,v,-2,-2,0,7);
+   }
+  }
+ }
+ void mobile(JSONObject d,JSONObject model){
+  boolean chat=model.optString("mode").equals("chat"),manager=!chat;
+  String page=model.optString("title");boolean same=ui!=null&&page.equals(ui.optString("title"));
+  int sy=right.getScrollY(),sx=left.getScrollY();boolean follow=content.getHeight()-sy-right.getHeight()<dp(64);
+  ui=model;latest=d;JSONArray rows=ui.optJSONArray("items"),ns=ui.optJSONArray("nav");
+  handleMenu(ui.optJSONArray("menu"));
+  if(manager){
+   String heading="";for(int i=0;i<rows.length();i++)if(rows.optJSONObject(i).optString("role").equals("AXHeading")){heading=rows.optJSONObject(i).optString("text");break;}
+   for(int i=0;i<ns.length();i++){String n=ns.optJSONObject(i).optString("text");if(!n.isEmpty()&&heading.startsWith(n))currentPage=n;}
+
+  }
+  for(int i=0;i<ns.length();i++){JSONObject n=ns.optJSONObject(i);if(n.optBoolean("selected"))currentPage=n.optString("text");}
+  header(chat&&!page.isEmpty()?page:name,ns.length()>0);
+  title.setOnClickListener(v->{if(!page.isEmpty())new AlertDialog.Builder(this).setTitle(name).setMessage(page).setPositiveButton("关闭",null).show();});
+  String sig=model.optString("navID")+currentPage;
+  if(!sig.equals(navSignature)){navSignature=sig;navigation(model);left.post(()->left.scrollTo(0,sx));}
+  mobileLayout();stage.setBackgroundColor(manager?GRAY:WHITE);
+  if(tabs!=null)stage.removeView(tabs);tabs=null;
+  JSONArray ts=model.optJSONArray("tabs");if(ts.length()>0){
+   tabs=box(true);pad(tabs,12,4);stage.addView(tabs,0,new LinearLayout.LayoutParams(-1,-2));
+   for(int i=0;i<ts.length();i++){
+    JSONObject t=ts.optJSONObject(i);boolean active=t.optBoolean("selected");
+    add(tabs,pill(t.optString("text"),active?TINT:0,active?BLUE:SECOND,v->perform(t)),-2,dp(40),0,5);
+   }
+  }
+  browser(model);mobileComposer(model);
+  String bodyID=model.optString("bodyID")+currentPage;
+  if(same&&bodySignature.equals(bodyID))return;
+  bodySignature=bodyID;
+  content.removeAllViews();pad(content,padX(),manager?24:14);
+  if(chat)chatItems(rows);else sections(rows);
+  if(d.optBoolean("limited"))content.addView(txt("桌面尚有内容未加载",13,SECOND,false));
+  right.post(()->right.scrollTo(0,chat&&(!same||follow)?content.getHeight():same?sy:0));
+ }
+ void open(String key,String text){
+  if(blocking)return;
+  request(obj("cmd","open","id",key),d->{selected="";id=key;header(text,false);right.scrollTo(0,0);name=text;title.setText(name);tab.setVisibility(View.VISIBLE);last="";render(d);});
+ }
+ void layoutPanes(){
+  boolean has=!id.isEmpty()&&nav.getChildCount()>0;
+  left.setVisibility(has&&(wide()||showLeft)?View.VISIBLE:View.GONE);
+  left.getLayoutParams().width=wide()?dp(244):-1;
+  stage.setVisibility(has&&!wide()&&showLeft?View.GONE:View.VISIBLE);
+  left.requestLayout();
+ }
+ void act(JSONObject r,Object... extra){
+  if(blocking)return;
+  if(ui!=null){
+   JSONArray ns=ui.optJSONArray("nav");
+   for(int i=0;i<ns.length();i++)if(ns.optJSONObject(i)==r){
+    if(!currentPage.isEmpty()&&!currentPage.equals(r.optString("text"))&&pendingPage.isEmpty())history.push(currentPage);
+    pendingPage="";
+    currentPage=r.optString("text");
+   }
+  }
+  JSONObject payload=obj("cmd","action","id",id,"key",r.optString("key"));
+  try{for(int i=0;i<extra.length;i+=2)payload.put((String)extra[i],extra[i+1]);}catch(Exception ex){return;}
+  request(payload,d->{
+   if(r.optString("key").equals(fieldKey)){dirty=false;fieldKey="";toast("已写回 Mac");}
+   if(r.optBoolean("side")||r.optString("role").equals("AXRow"))selected=text(r);
+   showLeft=false;if(ui!=null)mobileLayout();last="";render(d);
+  });
+ }
+ String text(JSONObject r){
+  String label=r.optString("label"),value=r.optString("value");
+  if(r.optString("role").equals("AXStaticText"))return value.isEmpty()?label:value;
+  return label.isEmpty()?value:label;
+ }
+ View make(JSONObject r,boolean side){
+  String s=text(r),role=r.optString("role"),op=r.optString("op"),value=r.optString("value");
+  boolean selected=r.optBoolean("selected")||(side&&s.equals(this.selected));
+  if(op.equals("edit")){
+   LinearLayout l=box(false);
+   if(!r.optString("label").isEmpty())l.addView(label(r.optString("label"),13,MUTED,false));
+   Button b=button(value.isEmpty()?"点击输入":value,false,v->{
+    EditText e=new EditText(this);e.setText(value);e.setSelection(value.length());
+    new AlertDialog.Builder(this).setTitle(r.optString("label")).setView(e).setNegativeButton("取消",null).setPositiveButton("写回 Mac",(di,x)->act(r,"before",value,"text",e.getText().toString())).show();
+   });
+   b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);l.addView(b,-1,-2);return l;
+  }
+  if(op.equals("range")){
+   LinearLayout l=box(false);l.addView(label(s,14,INK,false));SeekBar seek=new SeekBar(this);
+   double lo=r.optDouble("min",0),hi=r.optDouble("max",1);
+   seek.setMax(1000);seek.setProgress((int)(1000*(r.optDouble("value",lo)-lo)/Math.max(.001,hi-lo)));
+   seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar v,int i,boolean u){}public void onStartTrackingTouch(SeekBar v){}public void onStopTrackingTouch(SeekBar v){act(r,"number",lo+(hi-lo)*v.getProgress()/1000.);}});
+   l.addView(seek,-1,dp(46));return l;
+  }
+  if(role.equals("AXCheckBox")||role.equals("AXRadioButton")||role.equals("AXSwitch")){
+   CompoundButton b=role.equals("AXRadioButton")?new RadioButton(this):new Switch(this);
+   b.setText(s);b.setChecked("1".equals(value)||selected);b.setEnabled(!op.isEmpty());b.setTextColor(INK);b.setMinHeight(dp(46));b.setOnClickListener(v->{b.setChecked("1".equals(value)||selected);perform(r);});return b;
+  }
+  if(!op.isEmpty()){
+   Button b=button(s,selected||s.matches("新聊天|新建会话|发送消息|发送|Send|开始使用"),v->{
+    if(dirty&&s.matches("发送消息|发送|Send")){toast("请先写回草稿");return;}
+    if(s.matches(".*(删除|清空|发送|批准|允许|归档|运行|支付|Send|Delete|Approve).*")){
+     new AlertDialog.Builder(this).setTitle("确认在 Mac 执行？").setMessage(s).setPositiveButton("确认",(di,x)->act(r)).setNegativeButton("取消",null).show();
+    }else act(r);
+   });
+   b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);b.setMaxLines(side?2:5);b.setEllipsize(TextUtils.TruncateAt.END);return b;
+  }
+  boolean heading=role.equals("AXHeading");
+  TextView t=label(s,heading?21:side?14:16,heading?INK:side?MUTED:INK,heading);
+  pad(t,11,heading?11:6);if(!side){t.setTextIsSelectable(true);if(!heading&&s.length()>45){paint(t,WHITE,12);pad(t,14,13);}}
+  return t;
+ }
+ void render(JSONObject d){
+  JSONArray arr=d.optJSONArray("rows");if(arr==null)return;
+  String sig=d.optString("digest");if(sig.isEmpty())sig=arr.toString()+d.optString("title");
+  if(sig.equals(last))return;last=sig;
+  if(d.has("ui")){mobile(d,d.optJSONObject("ui"));return;}
+  if(d.optBoolean("modal")){sync();return;}
+ }
+}

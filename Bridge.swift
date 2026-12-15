@@ -1,0 +1,557 @@
+import Cocoa
+import CoreImage
+typealias AX = AXUIElement
+typealias Row = [String:Any]
+let ws=NSWorkspace.shared
+func send(_ obj:Row){
+ let data=try! JSONSerialization.data(withJSONObject:obj)
+ print(String(decoding:data,as:UTF8.self)); fflush(stdout)
+}
+if CommandLine.arguments.count>1 {
+ let f=CIFilter(name:"CIQRCodeGenerator")!
+ f.setValue(readLine()!.data(using:.utf8),forKey:"inputMessage")
+ let im=f.outputImage!.transformed(by:.init(scaleX:9,y:9))
+ let b=NSBitmapImageRep(cgImage:CIContext().createCGImage(im,from:im.extent)!)
+ try! b.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:CommandLine.arguments[1]))
+ exit(0)
+}
+func get(_ x:AX,_ key:String)->Any? {
+ var v:CFTypeRef?
+ AXUIElementCopyAttributeValue(x,key as CFString,&v)
+ return v
+}
+func str(_ x:AX,_ key:String)->String {get(x,key) as? String ?? ""}
+func child(_ x:AX)->[AX]{get(x,"AXChildren") as? [AX] ?? []}
+func role(_ x:AX)->String{str(x,"AXRole")}
+func names(_ x:AX)->[String] {
+ var a:CFArray?
+ AXUIElementCopyActionNames(x,&a)
+ return a as? [String] ?? []
+}
+var catalog=[String:URL]()
+var iconCache=[String:String]()
+func appIcon(_ url:URL)->String{
+ if let cached=iconCache[url.path]{return cached}
+ let im=ws.icon(forFile:url.path)
+ guard let rep=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:112,pixelsHigh:112,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0),let ctx=NSGraphicsContext(bitmapImageRep:rep) else{return ""}
+ NSGraphicsContext.saveGraphicsState()
+ NSGraphicsContext.current=ctx
+ ctx.imageInterpolation = .high
+ im.draw(in:NSRect(x:0,y:0,width:112,height:112))
+ NSGraphicsContext.restoreGraphicsState()
+ let b=rep.representation(using:.png,properties:[:])?.base64EncodedString() ?? ""
+ iconCache[url.path]=b
+ return b
+}
+func apps(_ icons:Bool=false)->Row{
+ RunLoop.current.run(until:Date(timeIntervalSinceNow:0.025))
+ var rows=[Row](), seen=Set<String>()
+ func add(_ u:URL){
+ guard seen.insert(u.path).inserted,let b=Bundle(url:u),b.infoDictionary?["LSUIElement"] as? Bool != true else{return}
+ let id=b.bundleIdentifier ?? u.path
+ guard catalog[id]==nil else{return}
+ catalog[id]=u
+ rows.append(["id":id,"icon":icons ? appIcon(u):"","name":(FileManager.default.displayName(atPath:u.path) as NSString).deletingPathExtension,"running":NSRunningApplication.runningApplications(withBundleIdentifier:id).count>0])
+ }
+ catalog.removeAll()
+ for a in ws.runningApplications where a.activationPolicy == .regular {if let u=a.bundleURL{add(u)}}
+ for dir in ["/Applications","/System/Applications",NSHomeDirectory()+"/Applications"] {
+ if let e=FileManager.default.enumerator(at:URL(fileURLWithPath:dir),includingPropertiesForKeys:nil,options:[.skipsHiddenFiles,.skipsPackageDescendants]){
+ for case let u as URL in e where u.pathExtension=="app"{add(u)}
+ }}
+ return ["apps":rows,"trusted":AXIsProcessTrusted()]
+}
+var watched=[pid_t:NSRunningApplication]()
+var current:NSRunningApplication?
+func dialog(_ app:AX)->AX?{
+ var budget=2200
+ func find(_ x:AX,_ depth:Int)->AX?{
+ if depth>54 || budget<=0{return nil};budget-=1
+ let sub=str(x,"AXSubrole")
+ if ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSystemDialog","AXAlertDialog"].contains(sub) || (get(x,"AXModal") as? Bool == true){return x}
+ if ["AXStaticText","AXButton","AXTextArea","AXTextField","AXImage","AXLink"].contains(role(x)){return nil}
+ for c in child(x){if let hit=find(c,depth+1){return hit}}
+ return nil
+ }
+ for w in get(app,"AXWindows") as? [AX] ?? []{
+ if let sheet=child(w).first(where:{role($0)=="AXSheet"}){return sheet}
+ if get(w,"AXModal") as? Bool==true || str(w,"AXSubrole").contains("Dialog"){return w}
+ if let web=find(w,0){return web}
+ }
+ return nil
+}
+var initialized=Set<pid_t>()
+var alertKeys=[String:(AX,AX,AX,String)]()
+func alerts(_ q:Row)->Row{
+ if let key=q["alert"] as? String{
+ guard let (app,w,x,label)=alertKeys[key],let live=dialog(app),CFEqual(w,live),str(x,"AXTitle")==label else{return fail("弹窗已变化，请重新确认")}
+ let outcome=AXUIElementPerformAction(x,"AXPress" as CFString)
+ if outcome != .success{
+ usleep(250000)
+ if let visible=dialog(app),CFEqual(visible,w){return fail("未能确认操作结果，请查看 Mac")}
+ }
+ usleep(240000)
+ }
+ alertKeys.removeAll()
+ watched=watched.filter{!$0.value.isTerminated}
+ var targets=Array(watched.values).filter{$0.processIdentifier != current?.processIdentifier}
+ if let a=current,!a.isTerminated{targets.insert(a,at:0)}
+ for a in targets{
+ let app=AXUIElementCreateApplication(a.processIdentifier)
+ AXUIElementSetMessagingTimeout(app,0.35)
+ if !initialized.contains(a.processIdentifier){
+ AXUIElementSetAttributeValue(app,"AXManualAccessibility" as CFString,kCFBooleanTrue)
+ initialized.insert(a.processIdentifier)
+ }
+ if a.processIdentifier != current?.processIdentifier && !a.isActive {
+ let ws=get(app,"AXWindows") as? [AX] ?? []
+ if !ws.contains(where:{get($0,"AXModal") as? Bool==true || str($0,"AXSubrole").contains("Dialog") || child($0).contains(where:{role($0)=="AXSheet"})}){continue}
+ }
+ guard let w=dialog(app) else{continue}
+ var lines=[String](), buttons=[Row](),n=0
+ func visit(_ x:AX,_ d:Int){
+ if d>14 || n>200{return};n+=1
+ let title=str(x,"AXTitle")
+ if role(x)=="AXStaticText"{let v=str(x,"AXValue");lines.append(String((v.isEmpty ? title:v).prefix(1200)))}
+ if role(x)=="AXButton" && !title.isEmpty && get(x,"AXEnabled") as? Bool != false && names(x).contains("AXPress"){
+ let key=String(CFHash(w))+"-"+String(CFHash(x))+"-"+String(title.hashValue)
+ alertKeys[key]=(app,w,x,title);buttons.append(["key":key,"title":title])
+ }
+ for c in child(x){visit(c,d+1)}
+ }
+ visit(w,0)
+ return ["source":a.localizedName ?? "Mac","lines":lines,"buttons":buttons,"title":str(w,"AXTitle")]
+ }
+ return [:]
+}
+func axBox(_ x:AX)->CGRect?{
+ guard let v=get(x,"AXPosition"),let s=get(x,"AXSize"),CFGetTypeID(v as CFTypeRef)==AXValueGetTypeID(),CFGetTypeID(s as CFTypeRef)==AXValueGetTypeID() else{return nil}
+ var o=CGPoint.zero,z=CGSize.zero
+ guard AXValueGetValue(v as! AXValue,.cgPoint,&o),AXValueGetValue(s as! AXValue,.cgSize,&z),o.x.isFinite,o.y.isFinite,z.width.isFinite,z.height.isFinite else{return nil}
+ return CGRect(origin:o,size:z)
+}
+var refs=[String:(AX,String,String)]()
+func fail(_ s:String)->Row {["error":s]}
+var contextRefs=[String:(AX,String)]()
+var menuOpen=false
+var webEditors=Set<String>()
+var webLocations=Set<String>()
+var suggestedTargets=[String:AX]()
+var windowRefs=[String:AX]()
+func pressLocated(_ a:NSRunningApplication,_ x:AX,_ kind:String="tap",_ delta:Int=0)->Row{
+ guard let rect=axBox(x),let win=windowsFor(a.processIdentifier).first,rect.height>3,rect.width>3 else{return fail("目标控件当前不可见")}
+ let clipped=rect.intersection(win.rect)
+ guard !clipped.isNull,clipped.height>3,clipped.width>3 else{return fail("请滚动到控件所在位置")}
+ let p=CGPoint(x:clipped.midX,y:clipped.midY)
+ var item:AX?
+ guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(p.x),Float(p.y),&item) == .success else{return fail("控件被遮挡，请重新打开应用")}
+ var found=false
+ for _ in 0..<14{
+ guard let el=item else{break}
+ if CFEqual(el,x){found=true;break}
+ guard let up=get(el,"AXParent"),CFGetTypeID(up as CFTypeRef)==AXUIElementGetTypeID() else{break}
+ item=(up as! AX)
+ }
+ guard found else{return fail("目标控件已改变，请刷新")}
+ return interact(a,win,["kind":kind,"x":Double((p.x-win.rect.minX)/win.rect.width),"y":Double((p.y-win.rect.minY)/win.rect.height),"dy":delta],nativePoint:true)
+}
+
+func screen(_ q:Row)->Row{
+ guard AXIsProcessTrusted() else{return fail("请在 Mac 系统设置 → 隐私与安全性 → 辅助功能中允许启动程序，再重新启动掌桌")}
+ guard let a=current,!a.isTerminated,a.bundleIdentifier==q["id"] as? String else{return fail("应用已退出或切换，请返回重新打开")}
+ let app=AXUIElementCreateApplication(a.processIdentifier)
+ AXUIElementSetMessagingTimeout(app,0.6)
+ let native=q["native"] as? Bool == true
+ if native && q["escape"] as? Bool==true && menuOpen && ws.frontmostApplication?.processIdentifier==a.processIdentifier{
+ for down in [true,false]{CGEvent(keyboardEventSource:nil,virtualKey:53,keyDown:down)?.postToPid(a.processIdentifier)}
+ usleep(110000)
+ }
+ if let expected=q["windowTitle"] as? String,let focused=get(app,"AXFocusedWindow"),CFGetTypeID(focused as CFTypeRef)==AXUIElementGetTypeID(),str(focused as! AX,"AXTitle") != expected{return fail("窗口已切换，请核对会话")}
+ if let check=q["conversation"] as? String,!check.isEmpty{
+ guard let (x,old)=contextRefs[check],str(x,"AXValue")+str(x,"AXTitle")==old else{return fail("会话已经切换，请核对后再试")}
+ }
+ if let k=q["checkField"] as? String{
+ guard let (input,kind,_)=refs[k],kind=="edit",str(input,"AXValue")==q["before"] as? String else{return fail("草稿发生变化，未发送")}
+ }
+ if native,let k=q["window"] as? String{
+ guard let target=windowRefs[k] else{return fail("窗口已变化")}
+ a.activate(options:[])
+ guard AXUIElementPerformAction(target,"AXRaise" as CFString) == .success else{return fail("无法切换窗口")}
+ RunLoop.current.run(until:Date(timeIntervalSinceNow:0.2))
+ }
+ if native,let k=q["scroll"] as? String{
+ guard let target=suggestedTargets[k],let rect=axBox(target) else{return fail("列表已变化")}
+ let delta=Int(min(rect.height*0.78,900))*(q["up"] as? Bool==true ? 1:-1)
+ let out=pressLocated(a,target,"scroll",delta)
+ if !out.isEmpty{return out}
+ usleep(220000)
+ }
+ if let key=q["key"] as? String {
+ guard let (x,op,label)=refs[key], (get(x,"AXEnabled") as? Bool) != false, str(x,"AXTitle")==label else{return fail("控件已变化，请刷新")}
+ let result:AXError
+ if op=="edit" {
+ guard let t=q["text"] as? String,t.count<=12000 else{return fail("文本过长")}
+ if let oldValue=q["before"] as? String,oldValue != str(x,"AXValue"){return fail("Mac 上的文本已变化，请刷新后再试")}
+ if webEditors.contains(key) && role(x)=="AXTextArea"{
+ let old=str(x,"AXValue")
+ guard (q["before"] as? String)==old else{return fail("桌面草稿已改变，请刷新后重试")}
+ a.activate(options:[.activateIgnoringOtherApps])
+ AXUIElementPerformAction(x,"AXPress" as CFString)
+ AXUIElementSetAttributeValue(x,"AXFocused" as CFString,kCFBooleanTrue)
+ RunLoop.current.run(until:Date(timeIntervalSinceNow:0.3))
+ guard ws.frontmostApplication?.processIdentifier==a.processIdentifier, let foc=get(app,"AXFocusedUIElement"),CFEqual(foc as CFTypeRef,x) else{return fail("未能聚焦桌面输入框")}
+ var range=CFRange(location:0,length:old.utf16.count)
+ let sel=AXValueCreate(.cfRange,&range)!
+ guard AXUIElementSetAttributeValue(x,"AXSelectedTextRange" as CFString,sel) == .success else{return fail("无法选中原草稿")}
+ guard !t.contains("\n"),!t.contains("\r"),!t.contains("\t"),t.utf16.count<=1800 else{return fail("当前编辑器只支持单行草稿，最长 1800 字符")}
+ guard let focus=get(app,"AXFocusedUIElement"),CFEqual(focus as CFTypeRef,x),ws.frontmostApplication?.processIdentifier==a.processIdentifier else{return fail("输入焦点已改变")}
+ if !t.isEmpty || !old.isEmpty{
+ let units=Array(t.utf16)
+ for down in [true,false]{
+ let ev=CGEvent(keyboardEventSource:nil,virtualKey:t.isEmpty ? 51:0,keyDown:down)!
+ ev.flags=[]
+ if !units.isEmpty{ev.keyboardSetUnicodeString(stringLength:units.count,unicodeString:units)}
+ ev.postToPid(a.processIdentifier)
+ }
+ }
+ result = .success
+ usleep(260000)
+ if str(x,"AXValue").trimmingCharacters(in:.newlines) != t.trimmingCharacters(in:.newlines){return fail("应用未保留输入，草稿仍保留在平板上")}
+ }else{
+ if native{a.activate(options:[]);AXUIElementSetAttributeValue(x,"AXFocused" as CFString,kCFBooleanTrue)}
+ result=AXUIElementSetAttributeValue(x,"AXValue" as CFString,t as CFString)
+ if native && role(x)=="AXTextArea"{
+ usleep(110000)
+ if str(x,"AXValue").trimmingCharacters(in:.newlines) != t.trimmingCharacters(in:.newlines){return fail("无法确认输入，未发送")}
+ }
+ if native && q["go"] as? Bool==true && webLocations.contains(key) && result == .success{
+ RunLoop.current.run(until:Date(timeIntervalSinceNow:0.15))
+ guard ws.frontmostApplication?.processIdentifier==a.processIdentifier,let focus=get(app,"AXFocusedUIElement"),CFEqual(focus as CFTypeRef,x),str(x,"AXValue")==t,let url=URL(string:t),["https","http"].contains(url.scheme?.lowercased() ?? ""),url.host != nil else{return fail("地址栏未确认，请输入完整的网页网址")}
+ for down in [true,false]{CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:down)?.postToPid(a.processIdentifier)}
+ }
+ }
+ }else if op=="range"{
+ guard let v=q["number"] as? Double,let lo=get(x,"AXMinValue") as? Double, let hi=get(x,"AXMaxValue") as? Double,v>=lo,v<=hi else{return fail("数值超出范围")}
+ result=AXUIElementSetAttributeValue(x,"AXValue" as CFString,NSNumber(value:v))
+ }else if op=="select"{result=AXUIElementSetAttributeValue(x,"AXSelected" as CFString,kCFBooleanTrue)}
+ else if op=="point"{
+ let response=pressLocated(a,x)
+ if !response.isEmpty{return response}
+ result = .success
+ }
+ else if native && ["AXPopUpButton","AXMenuItem"].contains(role(x)),let rect=axBox(x),let win=windowsFor(a.processIdentifier).first,win.rect.contains(CGPoint(x:rect.midX,y:rect.midY)),rect.height>4{
+ let response=interact(a,win,["kind":"tap","x":Double((rect.midX-win.rect.minX)/win.rect.width),"y":Double((rect.midY-win.rect.minY)/win.rect.height)],nativePoint:true)
+ if response["error"] != nil{return response}
+ result = .success
+ }
+ else{result=AXUIElementPerformAction(x,op as CFString)}
+ refs.removeAll()
+ if result != .success{return fail("应用未接受此操作，请刷新查看")}
+ usleep(160000)
+ }
+ let windows=get(app,"AXWindows") as? [AX] ?? []
+ var root=windows.first
+ if let w=get(app,"AXFocusedWindow"),CFGetTypeID(w as CFTypeRef)==AXUIElementGetTypeID(){root=(w as! AX)}
+ var modal=false
+ for w in windows {
+ if let sheet=child(w).first(where:{role($0)=="AXSheet"}){root=sheet;modal=true;break}
+ if get(w,"AXModal") as? Bool==true || str(w,"AXSubrole").contains("Dialog"){root=w;modal=true;break}
+ }
+ var containers=[Row](),windowList=[Row]()
+ contextRefs.removeAll();windowRefs.removeAll();webLocations.removeAll();webEditors.removeAll();suggestedTargets.removeAll()
+ if native{
+ for w in windows where get(w,"AXMinimized") as? Bool != true{
+ let k=String(CFHash(w));windowRefs[k]=w
+ windowList.append(["key":k,"title":str(w,"AXTitle"),"active":root.map{CFEqual(w,$0)} ?? false])
+ }
+ }
+ var rows=[Row](), next=[String:(AX,String,String)](),count=0
+ let frame=root.flatMap(axBox) ?? .zero
+ func walk(_ x:AX,_ depth:Int,_ parent:String="",_ sidebar:Bool=false,_ block:Int=0,_ region:String="",_ groupID:Int=0,_ parentBox:Int=0,_ web:Bool=false){
+ if depth>62 || count>=3200 || rows.count>=1400{return}
+ count+=1
+ let r=role(x)
+ if r.isEmpty || str(x,"AXSubrole").contains("Secure") || get(x,"AXProtectedContent") as? Bool==true{return}
+ var boxID=parentBox
+ let isWeb=web || r=="AXWebArea"
+ let sub=str(x,"AXSubrole")
+ let title=str(x,"AXTitle"), desc=str(x,"AXDescription")
+ if native && ["AXGroup","AXScrollArea","AXWebArea","AXTabGroup","AXToolbar","AXList","AXOutline","AXSplitGroup","AXTable","AXMenu","AXRow","AXCell","AXSplitView","AXRadioGroup"].contains(r),let box=axBox(x),box.width>3,box.height>3{
+ boxID=count
+ let k=String(CFHash(x))
+ if ["AXList","AXScrollArea","AXTable","AXOutline","AXWebArea"].contains(r){suggestedTargets[k]=x}
+ containers.append(["node":count,"parent":parentBox,"role":r,"sub":sub,"x":Int(box.minX-frame.minX),"y":Int(box.minY-frame.minY),"w":Int(box.width),"h":Int(box.height),"key":k])
+ }
+ let field=["AXTextField","AXTextArea","AXComboBox"].contains(r)
+ let value=field || ["AXStaticText","AXCheckBox","AXRadioButton","AXSlider","AXPopUpButton","AXSwitch","AXValueIndicator","AXProgressIndicator","AXIncrementor"].contains(r) ? get(x,"AXValue") : nil
+ let val=(value as? String) ?? (value as? NSNumber)?.stringValue ?? ""
+ var label=[title,desc,str(x,"AXPlaceholderValue"),str(x,"AXHelp")].first(where:{!$0.isEmpty}) ?? ""
+ if native && label.isEmpty,let ref=get(x,"AXTitleUIElement"),CFGetTypeID(ref as CFTypeRef)==AXUIElementGetTypeID(){
+ let l=ref as! AX
+ label=[str(l,"AXTitle"),str(l,"AXValue")].first(where:{!$0.isEmpty}) ?? ""
+ }
+ var op="",settable=DarwinBoolean(false)
+ if field {
+ AXUIElementIsAttributeSettable(x,"AXValue" as CFString,&settable)
+ if settable.boolValue && val.count<=12000{op="edit"}
+ }else if r=="AXRow" || r=="AXCell" {
+ AXUIElementIsAttributeSettable(x,"AXSelected" as CFString,&settable)
+ if settable.boolValue{op="select"}
+ }
+ if native && r=="AXSlider"{
+ AXUIElementIsAttributeSettable(x,"AXValue" as CFString,&settable)
+ if settable.boolValue{op="range"}
+ }
+ if op.isEmpty && !field && ((native && ["AXButton","AXMenuItem","AXMenuItemCheckbox","AXLink","AXRow","AXCheckBox","AXRadioButton","AXPopUpButton"].contains(r)) || names(x).contains("AXPress")){op="AXPress"}
+ let region2 = ["AXMenu","AXList","AXTable","AXOutline","AXTabGroup","AXToolbar","AXMenuBar","AXMenuItem"].contains(r) ? r:region
+ let groupID2 = r=="AXGroup" || r=="AXRow" ? count:groupID
+ if native && !isWeb && !field && (op=="AXPress" || op.isEmpty) && ["AXButton","AXMenuButton","AXSwitch","AXDisclosureTriangle","AXCheckBox","AXRadioButton","AXLink","AXTab"].contains(r){
+ op=names(x).contains("AXPress") ? "AXPress":"point"
+ }
+ let group=native && ["AXParagraph","AXListItem","AXHeading","AXCell","AXRow"].contains(r) ? count : block
+ var nextParent=parent
+ let inSide=sidebar || (native && ["AXLandmarkNavigation","AXSourceList","AXNavigation"].contains(str(x,"AXSubrole")))
+ if (native && r=="AXSlider") || (native && !label.isEmpty && ["AXStaticText","AXValueIndicator","AXProgressIndicator","AXDisclosureTriangle"].contains(r)) || !op.isEmpty || field || !val.isEmpty || (!label.isEmpty && ["AXHeading","AXImage","AXButton","AXLink"].contains(r)){
+ let k=native ? "\(CFHash(x))-\(label.hashValue)-\(op)" : String(count)+"-"+String(CFHash(x))
+ let enabled=get(x,"AXEnabled") as? Bool != false
+ if enabled && !op.isEmpty{next[k]=(x,op,title)}
+ var item:Row=["key":k,"role":r,"label":String(label.prefix(300)),"value":String(val.prefix(12000)),"op":enabled ? op:""]
+ if native{
+ if op=="range"{item["min"]=get(x,"AXMinValue") as? Double ?? 0;item["max"]=get(x,"AXMaxValue") as? Double ?? 1}
+ if !isWeb && r=="AXStaticText"{contextRefs[k]=(x,val+title)}
+ if field && isWeb{webEditors.insert(k)}
+ if field && region2=="AXToolbar" && r=="AXTextField" && sub != "AXSearchField"{webLocations.insert(k)}
+ item["container"]=boxID;item["node"]=count;item["web"]=isWeb
+ if !isWeb && region2=="AXList" && r=="AXStaticText" && !label.isEmpty && enabled{
+ next[k]=(x,"point",title);item["canChoose"]=true
+ }
+ item["region"]=region2;item["group"]=groupID;item["block"]=group;item["sub"]=str(x,"AXSubrole");item["parent"]=parent;item["enabled"]=enabled;item["side"]=inSide
+ item["selected"]=get(x,"AXSelected") as? Bool ?? false
+ if let box=axBox(x){
+ item["x"]=Int(box.minX-frame.minX);item["y"]=Int(box.minY-frame.minY)
+ item["w"]=Int(box.width);item["h"]=Int(box.height)
+ }
+ if !label.isEmpty && !op.isEmpty{nextParent=k}
+ }
+ rows.append(item)
+ }
+ if !field {for c in child(x){walk(c,depth+1,nextParent,inSide,group,region2,groupID2,boxID,isWeb)}}
+ }
+ if let w=root{walk(w,0)}
+ menuOpen=rows.contains{ ($0["region"] as? String ?? "").hasPrefix("AXMenu") }
+ refs=next
+ return ["pid":a.processIdentifier,"windows":windowList,"containers":containers,"width":frame.width,"height":frame.height,"name":a.localizedName ?? "","title":root.map{str($0,"AXTitle")} ?? "","modal":modal,"rows":rows,"limited":count>=3200 || rows.count>=1400]
+}
+import ScreenCaptureKit
+
+struct AppWindow {
+ let number:CGWindowID
+ let rect:CGRect
+ var stamp:String{"\(number):\(Int(rect.minX)),\(Int(rect.minY)),\(Int(rect.width)),\(Int(rect.height))"}
+}
+func windowsFor(_ pid:pid_t)->[AppWindow]{
+ let info=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [Row] ?? []
+ return info.compactMap{w in
+ guard w["kCGWindowOwnerPID"] as? Int32==pid,w["kCGWindowLayer"] as? Int==0,
+ let id=w["kCGWindowNumber"] as? UInt32,let b=w["kCGWindowBounds"] as? Row,
+ let r=CGRect(dictionaryRepresentation:b as CFDictionary),r.width>90,r.height>60,
+ (w["kCGWindowAlpha"] as? Double ?? 1)>0 else{return nil}
+ return AppWindow(number:id,rect:r)
+ }
+}
+func waitResult<T>(_ work:(@escaping (T?)->Void)->Void)->T?{
+ let sem=DispatchSemaphore(value:0)
+ var result:T?
+ work {value in result=value;sem.signal()}
+ let until=Date().addingTimeInterval(2.5)
+ while sem.wait(timeout:.now()+0.004) == .timedOut {
+ if Date()>until{return nil}
+ RunLoop.current.run(until:Date(timeIntervalSinceNow:0.001))
+ }
+ return result
+}
+var activeFilter:SCContentFilter?
+var capturedID:CGWindowID=0
+var priorJPEG=Data()
+var seq=0
+var lastFrame:String=""
+var lastTime=Date.distantPast
+func windowFrame(_ w:AppWindow,_ a:NSRunningApplication,_ q:Row,_ count:Int)->Row{
+ guard CGPreflightScreenCaptureAccess() else{return fail("请在 Mac 系统设置的屏幕与系统音频录制中授权启动程序，然后重新启动")}
+ if capturedID != w.number || activeFilter==nil{
+ let window:SCWindow?=waitResult{done in
+ SCShareableContent.getExcludingDesktopWindows(true,onScreenWindowsOnly:true){content,_ in
+ done(content?.windows.first{$0.windowID==w.number && $0.owningApplication?.processID==a.processIdentifier})
+ }}
+ guard let window=window else{return fail("窗口正在切换，请稍候")}
+ activeFilter=SCContentFilter(desktopIndependentWindow:window)
+ capturedID=w.number
+ }
+ let cfg=SCStreamConfiguration()
+ cfg.showsCursor=false
+ cfg.ignoreShadowsSingleWindow=true
+ cfg.scalesToFit=true
+ let r=w.rect
+ let scale=min(2.0,CGFloat(max(720,min(2400,q["pixels"] as? Int ?? 1920)))/max(r.width,r.height))
+ cfg.width=Int((r.width*scale).rounded())
+ cfg.height=Int((r.height*scale).rounded())
+ let image:CGImage?=waitResult{done in
+ SCScreenshotManager.captureImage(contentFilter:activeFilter!,configuration:cfg){im,_ in done(im)}
+ }
+ guard let image=image,let jpg=NSBitmapImageRep(cgImage:image).representation(using:.jpeg,properties:[.compressionFactor:0.84]) else{activeFilter=nil;return fail("未能读取窗口，请检查屏幕录制权限")}
+ lastFrame=w.stamp;lastTime=Date()
+ if jpg != priorJPEG{seq+=1;priorJPEG=jpg}
+ var response:Row=["seq":seq,"stamp":w.stamp,"width":r.width,"height":r.height,"count":count]
+ if q["known"] as? Int != seq{response["jpeg"]=jpg.base64EncodedString()}
+ return response
+}
+func cycleWindow(_ a:NSRunningApplication,_ target:AppWindow)->Bool{
+ let ax=AXUIElementCreateApplication(a.processIdentifier)
+ for w in get(ax,"AXWindows") as? [AX] ?? []{
+ guard let v=get(w,"AXPosition"),let s=get(w,"AXSize") else{continue}
+ var origin=CGPoint.zero,size=CGSize.zero
+ AXValueGetValue(v as! AXValue,.cgPoint,&origin)
+ AXValueGetValue(s as! AXValue,.cgSize,&size)
+ if abs(origin.x-target.rect.minX)<3 && abs(origin.y-target.rect.minY)<3 && abs(size.width-target.rect.width)<3 && abs(size.height-target.rect.height)<3{
+ return AXUIElementPerformAction(w,"AXRaise" as CFString) == .success
+ }
+ }
+ return false
+}
+func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=false)->Row{
+ guard AXIsProcessTrusted() else{return fail("请先授予辅助功能权限")}
+ guard nativePoint || (lastFrame==w.stamp && q["stamp"] as? String==lastFrame && Date().timeIntervalSince(lastTime)<4) else{return fail("窗口位置已变，请再点一次")}
+ let pid=a.processIdentifier
+ if ws.frontmostApplication?.processIdentifier != pid{
+ a.activate(options:[])
+ RunLoop.current.run(until:Date(timeIntervalSinceNow:0.13))
+ }
+ guard ws.frontmostApplication?.processIdentifier==pid,windowsFor(pid).first?.stamp==w.stamp else{return fail("请等待目标窗口回到前台")}
+ let kind=q["kind"] as? String ?? ""
+ if kind=="type" || kind=="delete"{
+ let ax=AXUIElementCreateApplication(pid)
+ guard let item=get(ax,"AXFocusedUIElement"),CFGetTypeID(item as CFTypeRef)==AXUIElementGetTypeID() else{return fail("请先点击窗口内的输入框")}
+ let field=item as! AX
+ guard ["AXTextArea","AXTextField","AXComboBox"].contains(role(field)),!str(field,"AXSubrole").contains("Secure"),get(field,"AXProtectedContent") as? Bool != true else{return fail("请先点击普通输入框")}
+ let text=q["text"] as? String ?? ""
+ guard kind=="delete" || (!text.isEmpty && text.utf16.count<=1500 && !text.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)})) else{return fail("请输入 1500 字符以内的单行文字")}
+ for down in [true,false]{
+ guard let ev=CGEvent(keyboardEventSource:nil,virtualKey:kind=="delete" ? 51:0,keyDown:down) else{return fail("无法输入")}
+ ev.flags=[]
+ if kind=="type"{let units=Array(text.utf16);ev.keyboardSetUnicodeString(stringLength:units.count,unicodeString:units)}
+ ev.postToPid(pid)
+ }
+ return [:]
+ }
+ func point(_ p:Row)->CGPoint?{
+ guard let x=p["x"] as? Double,let y=p["y"] as? Double,(0...1).contains(x),(0...1).contains(y) else{return nil}
+ return CGPoint(x:w.rect.minX+min(w.rect.width-1,x*w.rect.width),y:w.rect.minY+min(w.rect.height-1,y*w.rect.height))
+ }
+ guard let start=point(q) else{return fail("坐标超出窗口")}
+ func hit(_ pt:CGPoint)->Bool{
+ let list=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [Row] ?? []
+ let top=list.first{entry in
+ guard let layer=entry["kCGWindowLayer"] as? Int,layer>=0,layer<20,let b=entry["kCGWindowBounds"] as? Row,let bounds=CGRect(dictionaryRepresentation:b as CFDictionary),bounds.contains(pt),(entry["kCGWindowAlpha"] as? Double ?? 1)>0 else{return false}
+ return true
+ }
+ guard top?["kCGWindowNumber"] as? UInt32==w.number else{return false}
+ var item:AX?,owner:pid_t=0
+ if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(pt.x),Float(pt.y),&item) == .success,let item=item{
+ AXUIElementGetPid(item,&owner)
+ return owner==pid
+ }
+ return false
+ }
+ guard hit(start) else{return fail("目标位置被其他窗口遮挡，请再试")}
+ let right=kind=="right"
+ func mouse(_ t:CGEventType,_ p:CGPoint,_ n:Int64=1){
+ let ev=CGEvent(mouseEventSource:nil,mouseType:t,mouseCursorPosition:p,mouseButton:right ? .right:.left)
+ ev?.flags=[]
+ ev?.setIntegerValueField(.mouseEventClickState,value:n)
+ ev?.setIntegerValueField(.mouseEventWindowUnderMousePointer,value:Int64(w.number))
+ ev?.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,value:Int64(w.number))
+ ev?.post(tap:.cghidEventTap)
+ }
+ if kind=="scroll"{
+ let dy=Int32(clamping:max(-1400,min(1400,q["dy"] as? Int ?? 0)))
+ let dx=Int32(clamping:max(-1400,min(1400,q["dx"] as? Int ?? 0)))
+ let e=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:2,wheel1:dy,wheel2:dx,wheel3:0)
+ e?.location=start;e?.flags=[];e?.post(tap:.cghidEventTap)
+ }else if ["tap","double","right","drag"].contains(kind){
+ mouse(.mouseMoved,start,0)
+ mouse(right ? .rightMouseDown:.leftMouseDown,start)
+ var end=start
+ if kind=="drag",let path=q["path"] as? [Row]{
+ for pair in path.prefix(48){if let p=point(pair){end=p;mouse(.leftMouseDragged,end);usleep(7000)}}
+ }
+ usleep(16000)
+ mouse(right ? .rightMouseUp:.leftMouseUp,end)
+ if kind=="double"{usleep(60000);mouse(.leftMouseDown,start,2);mouse(.leftMouseUp,start,2)}
+ }
+ return [:]
+}
+func mirror(_ q:Row)->Row{
+ guard let a=current,a.bundleIdentifier==q["id"] as? String,!a.isTerminated else{return fail("应用已关闭，请返回重开")}
+ RunLoop.current.run(until:Date(timeIntervalSinceNow:0.002))
+ let windows=windowsFor(a.processIdentifier)
+ guard let w=windows.first else{return fail("没有可见窗口，请在 Mac 展开窗口")}
+ if q["cmd"] as? String=="touch"{return interact(a,w,q)}
+ if q["cmd"] as? String=="cycle",let next=windows.last,windows.count>1{
+ a.activate(options:[])
+ if !cycleWindow(a,next){return fail("无法切换，请在 Mac 选择窗口")}
+ return [:]
+ }
+ return windowFrame(w,a,q,windows.count)
+}
+
+func run(_ q:Row)->Row{
+ if let cmd=q["cmd"] as? String,["frame","touch","cycle"].contains(cmd){return mirror(q)}
+ if q["cmd"] as? String=="quit"{
+ guard let a=current,let id=q["id"] as? String,!id.isEmpty,a.bundleIdentifier==id,let pid=q["pid"] as? Int32,pid==a.processIdentifier,a.activationPolicy == .regular,!a.isTerminated else{return fail("目标程序已经变化，未退出")}
+ guard a.terminate() else{return fail("应用未接受退出请求，请检查 Mac 提示")}
+ RunLoop.current.run(until:Date(timeIntervalSinceNow:0.45))
+ return ["quitting":true,"closed":a.isTerminated]
+ }
+ if q["cmd"] as? String=="nativeSync"{
+ RunLoop.current.run(until:Date(timeIntervalSinceNow:0.002))
+ if let a=current,a.isTerminated,a.bundleIdentifier==q["id"] as? String{return ["closed":true]}
+ let alert=alerts(q)
+ if let msg=alert["error"] as? String{return fail(msg)}
+ if !alert.isEmpty{return ["popup":alert]}
+ if q["id"] as? String==""{return [:]}
+ return screen(q)
+ }
+ if q["cmd"] as? String=="alerts"{return alerts(q)}
+ if q["cmd"] as? String=="apps"{return apps(q["native"] as? Bool == true)}
+ if q["cmd"] as? String=="open"{
+ guard let id=q["id"] as? String,let u=catalog[id] else{return fail("请刷新应用列表")}
+ lastFrame="";activeFilter=nil
+ refs.removeAll()
+ if let a=NSRunningApplication.runningApplications(withBundleIdentifier:id).first{
+ current=a;a.unhide();a.activate(options:[])
+ let host=AXUIElementCreateApplication(a.processIdentifier)
+ if let windows=get(host,"AXWindows") as? [AX],windows.isEmpty{
+ ws.openApplication(at:u,configuration:NSWorkspace.OpenConfiguration(),completionHandler:nil)
+ }else if let wins=get(host,"AXWindows") as? [AX],wins.allSatisfy({get($0,"AXMinimized") as? Bool==true}),let w=wins.first{
+ AXUIElementSetAttributeValue(w,"AXMinimized" as CFString,kCFBooleanFalse)
+ }
+
+ }else{
+ guard let a=try? ws.launchApplication(at:u,options:[],configuration:[:]) else{return fail("无法启动")}
+ current=a
+ }
+ if let a=current {
+ watched[a.processIdentifier]=a
+ let ax=AXUIElementCreateApplication(a.processIdentifier)
+ AXUIElementSetAttributeValue(ax,"AXManualAccessibility" as CFString,kCFBooleanTrue)
+ }
+ RunLoop.current.run(until:Date(timeIntervalSinceNow:0.42))
+ }
+ if q["mirror"] as? Bool == true{return ["name":current?.localizedName ?? "Mac"]}
+ return screen(q)
+}
+while let line=readLine(){
+ autoreleasepool{
+ if let q=try? JSONSerialization.jsonObject(with:Data(line.utf8)) as? Row{send(run(q))}
+ }
+}
