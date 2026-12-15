@@ -626,6 +626,18 @@ func mirror(_ q:Row)->Row{
  guard let w=windows.first else{return fail("没有可见窗口，请在 Mac 展开窗口")}
  if q["cmd"] as? String=="live"{
  guard CGPreflightScreenCaptureAccess() else{return fail("请授予 Mac 屏幕录制权限，或切换到控件模式")}
+ if q["dimensions"] as? Bool==true{
+  let ax=AXUIElementCreateApplication(a.processIdentifier)
+  var flag=DarwinBoolean(false)
+  if let win=(get(ax,"AXWindows") as? [AX] ?? []).first(where:{axBox($0)==w.rect}),
+     get(win,"AXFullScreen") as? Bool != true,get(win,"AXModal") as? Bool != true{
+   AXUIElementIsAttributeSettable(win,"AXSize" as CFString,&flag)
+  }
+  let main=CGDisplayBounds(CGMainDisplayID())
+  let point=CGPoint(x:w.rect.midX,y:main.maxY-w.rect.midY)
+  let space=NSScreen.screens.first(where:{$0.frame.contains(point)})?.visibleFrame ?? main
+  return ["stamp":w.stamp,"writable":flag.boolValue,"maxW":Int(space.width),"maxH":Int(space.height)]
+ }
  if q["regions"] as? Bool==true{return ["regions":regions(a,w),"stamp":w.stamp]}
  lastFrame=w.stamp;lastTime=Date()
  return ["stamp":w.stamp,"pid":a.processIdentifier,"window":w.number,"x":Int(w.rect.minX),"y":Int(w.rect.minY),"width":Int(w.rect.width),"height":Int(w.rect.height),"count":windows.count]

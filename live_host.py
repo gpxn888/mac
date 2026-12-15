@@ -45,9 +45,25 @@ class LiveHost:
             except sp.TimeoutExpired:pass
 
     def move(self,d,q):
+        size=[max(120,min(6000,int(q[k]))) for k in ('fitW','fitH')]
+        if self.display and self.display.poll() is None:
+            if (d['pid'],d['window'])!=self.target or self.layout!='local' or q.get('layout')!='local':
+                return False
+            p=self.display
+            try:
+                p.stdin.write(('%d %d\n'%tuple(size)).encode())
+                p.stdin.flush()
+                if select.select([p.stdout],[],[],3)[0] and p.stdout.readline().startswith(b'ready '):
+                    self.deadline=time.monotonic()+12
+                    return True
+            except OSError:
+                pass
+            self.stop()
+            return False
         self.stop()
+        self.target=(d['pid'],d['window'])
         args=[d[k] for k in ('pid','x','y','width','height')]
-        args.extend(max(390,min(1500,int(q[k]))) for k in ['fitW','fitH'])
+        args.extend(size)
         self.layout='local' if q.get('layout')=='local' else 'virtual'
         p=sp.Popen(['./display']+list(map(str,args))+[self.layout],stdin=sp.PIPE,stdout=sp.PIPE)
         self.display=p

@@ -67,6 +67,8 @@ class Handler(BaseHTTPRequestHandler):
      if q.get('cmd') not in ('nativeSync','apps','open','action','alerts','quit','menu','visual','live','touch','cycle'):return self.reply({},400)
      q['native']=True
      q['mirror']=q.get('cmd')=='open' and q.get('picture') is True
+     if q.get('cmd')=='live' and q.get('dimensions') is True:
+      return self.reply(rpc(dict(cmd='live',id=q.get('id'),dimensions=True)))
      if q.get('cmd')=='live' and q.get('regions') is True:
       return self.reply(rpc(dict(cmd='live',id=q.get('id'),regions=True)))
      if q.get('cmd')=='live':

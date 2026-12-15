@@ -225,14 +225,99 @@ public class Main extends Activity {
     showPanel(panel);
    });
   }),0,dp(46),1,4);
+  add(row,pill("尺寸",GRAY,DARK,v->sizePanel()),0,dp(46),1,4);
   add(row,pill("键盘",GRAY,DARK,v->inputText()),0,dp(46),1,4);
   add(row,pill("控件",TINT,BLUE,v->mode(false)),0,dp(46),1,0);
+  for(int i=0;i<row.getChildCount();i++)pad(row.getChildAt(i),1,5);
   refreshLive(obj("cmd","live","id",id,"alerts",true));
+ }
+ void sizePanel(){
+  WindowView owner=live;
+  if(owner==null||latest==null||owner.stamp.isEmpty())return;
+  request(obj("cmd","live","id",id,"dimensions",true),limits->{
+   if(live!=owner||!owner.stamp.equals(limits.optString("stamp")))return;
+   LinearLayout l=panel("窗口尺寸");
+   boolean experiment="virtual".equals(latest.optString("layout"));
+   boolean adjustable=limits.optBoolean("writable")&&!experiment;
+   int maxW=Math.max(160,limits.optInt("maxW")-24),maxH=Math.max(160,limits.optInt("maxH")-24);
+   int window=latest.optInt("window");
+   TextView actual=txt("Mac 窗口  "+owner.width+" × "+owner.height+" 点",16,DARK,true);pad(actual,10,12);l.addView(actual);
+   if(adjustable){
+    SeekBar width=new SeekBar(this),height=new SeekBar(this);
+    width.setMin(120);height.setMin(120);width.setMax(maxW);height.setMax(maxH);
+    width.setProgress(owner.width);height.setProgress(owner.height);
+    TextView wt=txt("",15,DARK,false),ht=txt("",15,DARK,false);
+    Switch lock=new Switch(this);lock.setText("锁定当前宽高比");lock.setTextColor(DARK);pad(lock,10,10);
+    LinearLayout presets=box(true);add(l,presets,-1,-2,0,12);
+    pad(wt,12,4);pad(ht,12,4);l.addView(wt);l.addView(width,-1,dp(44));l.addView(ht);l.addView(height,-1,dp(44));l.addView(lock);
+    Button apply=pill("调整 Mac 窗口",BLUE,WHITE,null);
+    class Dimensions implements SeekBar.OnSeekBarChangeListener {
+     float ratio;
+     void render(){
+      wt.setText("宽度   "+width.getProgress()+" 点");ht.setText("高度   "+height.getProgress()+" 点");
+      apply.setText("应用  "+width.getProgress()+" × "+height.getProgress());
+     }
+     void preset(float ratio){
+      lock.setChecked(false);
+      int w=Math.round(Math.min(maxW,maxH*ratio));
+      width.setProgress(w);height.setProgress(Math.round(w/ratio));render();
+     }
+     public void onProgressChanged(SeekBar b,int v,boolean user){
+      if(user&&lock.isChecked()){
+       if(b==width){
+        height.setProgress(Math.round(v/ratio));width.setProgress(Math.round(height.getProgress()*ratio));
+       }else{
+        width.setProgress(Math.round(v*ratio));height.setProgress(Math.round(width.getProgress()/ratio));
+       }
+      }
+      render();
+     }
+     public void onStartTrackingTouch(SeekBar b){}
+     public void onStopTrackingTouch(SeekBar b){}
+    }
+    Dimensions size=new Dimensions();width.setOnSeekBarChangeListener(size);height.setOnSeekBarChangeListener(size);
+    lock.setOnCheckedChangeListener((b,v)->size.ratio=width.getProgress()/(float)height.getProgress());
+    size.render();
+    String[] labels={"随屏","9∶16","1∶1","16∶9","最大"};
+    float[] ratios={owner.getWidth()/(float)Math.max(1,owner.getHeight()),9f/16,1,16f/9,maxW/(float)maxH};
+    for(int i=0;i<labels.length;i++){
+     float ratio=ratios[i];Button b=pill(labels[i],TINT,BLUE,v->size.preset(ratio));pad(b,1,3);b.setTextSize(13);
+     add(presets,b,0,dp(42),1,3);
+    }
+    apply.setOnClickListener(v->{
+     if(live!=owner||latest==null||latest.optInt("window")!=window){dismiss();toast("窗口已变化");return;}
+     int w=width.getProgress(),h=height.getProgress();
+     dismiss();
+     request(obj("cmd","live","id",id,"fit",true,"layout","local","stamp",owner.stamp,"fitW",w,"fitH",h),d->{
+      if(live!=owner||!d.has("stamp"))return;
+      latest=d;virtual=d.optBoolean("virtual");owner.update(d);
+      boolean limited=Math.abs(w-owner.width)>2||Math.abs(h-owner.height)>2;
+      toast((limited?"受应用或屏幕限制，实际为 ":"已调整至 ")+owner.width+" × "+owner.height);
+     });
+    });
+    add(l,apply,-1,dp(48),0,8);
+   }else{
+    TextView t=txt(experiment?"请先还原独立屏，再调整窗口尺寸。":"Mac 未开放此窗口的尺寸调整。小窗口可用控件模式阅读，或选择原像素显示。",15,SECOND,false);
+    pad(t,10,10);l.addView(t);
+   }
+   if(virtual)l.addView(listAction("恢复最初的窗口尺寸",v->{dismiss();refreshLive(obj("cmd","live","id",id,"fit",false));}));
+   rule(l);
+   TextView hint=txt("仅调整本机显示  ·  视频 "+owner.resolution,14,SECOND,false);pad(hint,10,12);l.addView(hint);
+   LinearLayout row=box(true);l.addView(row,-1,-2);
+   String[] choices={"原像素","适中","铺满一边"};
+   for(int i=0;i<3;i++){
+    int index=i;
+    Button b=pill(choices[i],GRAY,DARK,v->{dismiss();owner.viewSize(index);});pad(b,2,5);
+    add(row,b,0,dp(44),1,4);
+   }
+   showPanel(l);
+  });
  }
  void liveOptions(){
   LinearLayout l=panel(name+" · 实时窗口");
   l.addView(listAction("切换到原生控件",v->mode(false)));
   if(latest!=null){
+   l.addView(listAction("自定窗口尺寸和比例",v->{dismiss();sizePanel();}));
    if(!virtual)l.addView(listAction("按设备宽度调整 Mac 窗口",v->{
     dismiss();refreshLive(obj("cmd","live","id",id,"fit",true,"layout","local","stamp",live.stamp,
      "fitW",getResources().getConfiguration().screenWidthDp,"fitH",getResources().getConfiguration().screenHeightDp-130));

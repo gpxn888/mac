@@ -42,8 +42,16 @@ with tempfile.TemporaryDirectory() as tmp:
             vx,vy=map(int,proc.stdout.readline().split())
             assert abs(vx-d['width']*x)<3 and abs(vy-d['height']*y)<3
         print('tap + stale guard OK',flush=True)
-        assert host.move(d,dict(fitW=510,fitH=650,layout='local'))
-        assert state()['width']==510
+        host.observe(d);assert host.move(d,dict(fitW=510,fitH=650,layout='local'))
+        time.sleep(.7);assert (state()['width'],state()['height'])==(510,650),state()
+        assert call('live',id=bid,dimensions=True)['writable']
+        assert not host.move(dict(state(),window=-1),dict(fitW=800,fitH=400,layout='local'))
+        for w,h in [(740,420),(440,780),(660,660)]:
+            assert host.move(state(),dict(fitW=w,fitH=h,layout='local'))
+            after=state()
+            assert (after['width'],after['height'])==(w,h),after
+            print('resized',w,h)
+
         host.deadline=0
         time.sleep(2.5)
         assert state()['stamp']==d['stamp']

@@ -38,10 +38,9 @@ static CGRect frame(AXUIElementRef w){
 }
 static void place(AXUIElementRef w,CGRect r){
     AXValueRef p=AXValueCreate(kAXValueCGPointType,&r.origin),s=AXValueCreate(kAXValueCGSizeType,&r.size);
+    AXUIElementSetAttributeValue(w,kAXPositionAttribute,p);waitFor(.12);
     AXUIElementSetAttributeValue(w,kAXSizeAttribute,s);
-    AXUIElementSetAttributeValue(w,kAXPositionAttribute,p);
-    AXUIElementSetAttributeValue(w,kAXSizeAttribute,s);
-    CFRelease(p); CFRelease(s);waitFor(.25);
+    CFRelease(p); CFRelease(s);waitFor(.34);
 }
 int main(int argc,char **argv){ @autoreleasepool{
  if(argc!=9)return 2;
@@ -70,25 +69,42 @@ int main(int argc,char **argv){ @autoreleasepool{
     Boolean writable=false;
     AXUIElementIsAttributeSettable(target,kAXSizeAttribute,&writable);
     if(!writable)return 4;
-    CGRect r=CGDisplayBounds(original);
-    if(!CGRectContainsPoint(r,orig.origin))return 5;
-    height=MIN(height,r.size.height-100);width=MIN(width,r.size.width-30);
  }
  CGRect test=orig;test.size=CGSizeMake(width,height);
  __attribute__((objc_precise_lifetime)) id<PalmVirtual> screen=nil;
  @try{
+    if(local){
+     // Keep the same AX window and the initial geometry for the entire lease.
+     CGRect usable=CGDisplayBounds(original);
+     CGFloat top=CGRectGetMaxY(usable);
+     for(NSScreen *monitor in NSScreen.screens){
+      NSRect visible=monitor.visibleFrame;
+      CGRect candidate=CGRectMake(visible.origin.x,top-NSMaxY(visible),visible.size.width,visible.size.height);
+      if(CGRectContainsPoint(candidate,CGPointMake(CGRectGetMidX(orig),CGRectGetMidY(orig)))){usable=candidate;break;}
+     }
+     usable=CGRectInset(usable,12,12);
+     char line[64];
+     do{
+      test.size.width=MIN(width,usable.size.width);
+      test.size.height=MIN(height,usable.size.height);
+      test.origin.x=MAX(usable.origin.x,MIN(orig.origin.x,CGRectGetMaxX(usable)-test.size.width));
+      test.origin.y=MAX(usable.origin.y,MIN(orig.origin.y,CGRectGetMaxY(usable)-test.size.height));
+      place(target,test);
+      if(!CGRectEqualToRect(frame(target),test))place(target,test);
+      CGRect actual=frame(target);
+      if(actual.size.width<60||actual.size.height<40)return 4;
+      if(!CGRectContainsRect(usable,actual)){
+       actual.origin.x=MAX(usable.origin.x,MIN(actual.origin.x,CGRectGetMaxX(usable)-actual.size.width));
+       actual.origin.y=MAX(usable.origin.y,MIN(actual.origin.y,CGRectGetMaxY(usable)-actual.size.height));
+       place(target,actual);
+      }
+      printf("ready local\n");fflush(stdout);
+     }while(fgets(line,sizeof(line),stdin) && sscanf(line,"%d %d",&width,&height)==2 && width>0 && height>0);
+     return 0;
+    }
     place(target,test);
     CGRect fit=frame(target);
     if(fit.size.width<100 || fit.size.height<60)return 4;
-    if(local){
-     CGRect r=CGDisplayBounds(original);
-     fit.origin.x=MIN(fit.origin.x,CGRectGetMaxX(r)-fit.size.width);
-     fit.origin.y=MAX(32,MIN(fit.origin.y,CGRectGetMaxY(r)-fit.size.height-65));
-     place(target,fit);
-     printf("ready local\n");fflush(stdout);
-     char c;while(read(STDIN_FILENO,&c,1)>0){}
-     return 0;
-    }
     width=MAX(640,MAX(width,(int)ceil(fit.size.width)));
     height=MAX(720,MAX(height,(int)ceil(fit.size.height))+56);
     if(width>1920 || height>1800)return 5;

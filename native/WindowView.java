@@ -15,7 +15,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
  volatile int revision;
  volatile HttpURLConnection active;
  String stamp="",resolution="";
- int width,height;
+ int width,height,sourceWidth,sourceHeight;
  float left,top,zoom=1,scale;
  float downX,downY,oldLeft,oldTop,pinch,centerX,centerY;
  long since;
@@ -39,6 +39,13 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
   if(stamp.equals(d.optString("stamp")))return;
   stop();stamp=d.optString("stamp");width=d.optInt("width");height=d.optInt("height");
   zoom=1;retries=0;layoutImage();start();
+ }
+ void viewSize(int option){
+  if(width<=0||sourceWidth<=0||getWidth()<=0||getHeight()<=0)return;
+  float fit=Math.min(getWidth()/(float)width,getHeight()/(float)height);
+  float pixel=Math.min(sourceWidth/(float)width,sourceHeight/(float)height);
+  float target=option==0?pixel:option==1?Math.min(fit,pixel*2):fit;
+  zoom=target/fit;layoutImage();
  }
  void layoutImage(){
   if(width==0||getWidth()==0||getHeight()==0)return;
@@ -84,7 +91,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
    x-=dx/2;y-=dy/2;
    if(!multi||a==MotionEvent.ACTION_POINTER_DOWN){pinch=distance;centerX=x;centerY=y;multi=true;}
    else if(a==MotionEvent.ACTION_MOVE&&pinch>1){
-    float next=Math.max(1,Math.min(6,zoom*distance/pinch)),ratio=next/zoom;
+    float next=Math.max(.08f,Math.min(8,zoom*distance/pinch)),ratio=next/zoom;
     left=x-(centerX-left)*ratio;top=y-(centerY-top)*ratio;
     scale*=ratio;zoom=next;pinch=distance;centerX=x;centerY=y;transform();
    }
@@ -149,7 +156,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
     if(index>=0){
      decoder.releaseOutputBuffer(index,true);
      if(first){
-      first=false;post(()->{if(revision==ver){ready=true;retries=0;resolution=w+" × "+h;host.liveStatus(resolution);}});
+      first=false;post(()->{if(revision==ver){sourceWidth=w;sourceHeight=h;viewSize(1);ready=true;retries=0;resolution=w+" × "+h;host.liveStatus(resolution);}});
      }
     }
    }}catch(IllegalStateException ex){if(revision==ver&&active!=null)active.disconnect();}
