@@ -23,6 +23,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
  String downStamp;
  JSONArray path;
  int retries;
+ int sizeMode=1; // -1 for manual zoom or a focused region
  WindowView(Main h){
   super(h);host=h;setOpaque(false);setSurfaceTextureListener(this);
  }
@@ -38,18 +39,23 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
  void update(JSONObject d){
   if(stamp.equals(d.optString("stamp")))return;
   stop();stamp=d.optString("stamp");width=d.optInt("width");height=d.optInt("height");
-  zoom=1;retries=0;layoutImage();start();
+  if(sizeMode<0)sizeMode=1;
+  sourceWidth=sourceHeight=0;zoom=1;retries=0;layoutImage();start();
  }
  void viewSize(int option){
-  if(width<=0||sourceWidth<=0||getWidth()<=0||getHeight()<=0)return;
-  float fit=Math.min(getWidth()/(float)width,getHeight()/(float)height);
-  float pixel=Math.min(sourceWidth/(float)width,sourceHeight/(float)height);
-  float target=option==0?pixel:option==1?Math.min(fit,pixel*2):fit;
-  zoom=target/fit;layoutImage();
+  sizeMode=option;
+  layoutImage();
  }
  void layoutImage(){
-  if(width==0||getWidth()==0||getHeight()==0)return;
-  scale=Math.min(getWidth()/(float)width,getHeight()/(float)height)*zoom;
+  if(width<=0||height<=0||getWidth()==0||getHeight()==0)return;
+  float fit=Math.min(getWidth()/(float)width,getHeight()/(float)height);
+  // Recompute pixel scale from the current viewport after rotation or a relayout.
+  if(sizeMode>=0&&sourceWidth>0&&sourceHeight>0){
+   float pixel=Math.min(sourceWidth/(float)width,sourceHeight/(float)height);
+   float target=sizeMode==0?pixel:sizeMode==1?Math.min(fit,pixel*2):fit;
+   zoom=target/fit;
+  }
+  scale=fit*zoom;
   left=(getWidth()-width*scale)/2;top=(getHeight()-height*scale)/2;transform();
  }
  float bound(float x,float delta){return delta>=0?delta/2:Math.max(delta,Math.min(0,x));}
@@ -59,7 +65,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
  }
  void region(JSONObject box){
   if(getWidth()==0||width==0)return;
-  zoom=1;layoutImage();
+  sizeMode=-1;zoom=1;layoutImage();
   float fit=scale,portion=(float)box.optDouble("w",1);
   zoom=Math.max(1,Math.min(6,getWidth()/(width*portion*fit)));
   scale=fit*zoom;
@@ -69,8 +75,8 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
  }
  void focus(float fraction){
   if(width==0||getWidth()==0)return;
-  zoom=1;layoutImage();
-  if(fraction<0)return;
+  sizeMode=-1;zoom=1;layoutImage();
+  if(fraction<0){sizeMode=2;return;}
   float fit=scale;
   zoom=Math.max(1.5f,Math.min(5,Math.max(host.dp(1),getWidth()/(width*.60f))/fit));
   scale=fit*zoom;left=(getWidth()-width*scale)*fraction;top=0;transform();
@@ -91,6 +97,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
    x-=dx/2;y-=dy/2;
    if(!multi||a==MotionEvent.ACTION_POINTER_DOWN){pinch=distance;centerX=x;centerY=y;multi=true;}
    else if(a==MotionEvent.ACTION_MOVE&&pinch>1){
+    sizeMode=-1;
     float next=Math.max(.08f,Math.min(8,zoom*distance/pinch)),ratio=next/zoom;
     left=x-(centerX-left)*ratio;top=y-(centerY-top)*ratio;
     scale*=ratio;zoom=next;pinch=distance;centerX=x;centerY=y;transform();
@@ -156,7 +163,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
     if(index>=0){
      decoder.releaseOutputBuffer(index,true);
      if(first){
-      first=false;post(()->{if(revision==ver){sourceWidth=w;sourceHeight=h;viewSize(1);ready=true;retries=0;resolution=w+" × "+h;host.liveStatus(resolution);}});
+      first=false;post(()->{if(revision==ver){sourceWidth=w;sourceHeight=h;layoutImage();ready=true;retries=0;resolution=w+" × "+h;host.liveStatus(resolution);}});
      }
     }
    }}catch(IllegalStateException ex){if(revision==ver&&active!=null)active.disconnect();}

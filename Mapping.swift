@@ -17,7 +17,9 @@ class Pad:NSView{
  let p=convert(event.locationInWindow,from:nil)
  print(Int(p.x.rounded()),Int(p.y.rounded()));fflush(stdout)
  }
- override func scrollWheel(with event:NSEvent){print("scroll");fflush(stdout)}
+ override func scrollWheel(with event:NSEvent){
+ if !CommandLine.arguments.contains("--taps-only"){print("scroll");fflush(stdout)}
+ }
 }
 let w=NSWindow(contentRect:NSRect(x:120,y:130,width:800,height:500),styleMask:[.borderless],backing:.buffered,defer:false)
 w.contentView=Pad(frame:w.contentView!.bounds)

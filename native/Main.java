@@ -244,7 +244,7 @@ public class Main extends Activity {
    TextView actual=txt("Mac 窗口  "+owner.width+" × "+owner.height+" 点",16,DARK,true);pad(actual,10,12);l.addView(actual);
    if(adjustable){
     SeekBar width=new SeekBar(this),height=new SeekBar(this);
-    width.setMin(120);height.setMin(120);width.setMax(maxW);height.setMax(maxH);
+    width.setMax(maxW);height.setMax(maxH);width.setMin(120);height.setMin(120);
     width.setProgress(owner.width);height.setProgress(owner.height);
     TextView wt=txt("",15,DARK,false),ht=txt("",15,DARK,false);
     Switch lock=new Switch(this);lock.setText("锁定当前宽高比");lock.setTextColor(DARK);pad(lock,10,10);
@@ -361,6 +361,10 @@ public class Main extends Activity {
  }
  void popup(JSONObject p){
   if(!running)return;
+  // A borderless Mac window can be reported as a dialog with no content.
+  if(live!=null&&p!=null&&p.optString("title").trim().isEmpty()
+     &&p.optJSONArray("lines")!=null&&p.optJSONArray("lines").length()==0
+     &&p.optJSONArray("buttons")!=null&&p.optJSONArray("buttons").length()==0)p=null;
   if(p==null||!p.has("source")){
    if(alert!=null)alert.dismiss();alert=null;skip="";dialogID="";return;
   }

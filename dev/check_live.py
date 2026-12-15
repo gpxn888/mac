@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory() as tmp:
     src=Path(tmp)/'main.swift'
     src.write_text(Path('Mapping.swift').read_text().replace('[.borderless]','[.borderless,.resizable]'))
     sp.run(['swiftc',src,'-o',path],check=True)
-    proc=sp.Popen([path,'--text'],stdout=sp.PIPE,text=True)
+    proc=sp.Popen([path,'--text','--taps-only'],stdout=sp.PIPE,text=True)
     host=LiveHost(threading.Lock())
     try:
         for _ in range(20):
@@ -37,10 +37,15 @@ with tempfile.TemporaryDirectory() as tmp:
         def tap(stamp,x,y):return call('touch',id=bid,stamp=stamp,x=x,y=y,kind='tap')
         assert 'error' in tap('invalid',.5,.5)
         for x,y in [(.25,.25),(.5,.5),(.75,.75)]:
-            assert not tap(state()['stamp'],x,y)
+            # Only retry a pre-dispatch rejection. Never replay a delivered tap.
+            for attempt in range(5):
+                result=tap(state()['stamp'],x,y)
+                if result.get('error')!='目标位置被其他窗口遮挡，请再试':break
+                time.sleep(.2)
+            assert not result,(x,y,result)
             assert select.select([proc.stdout],[],[],2)[0]
             vx,vy=map(int,proc.stdout.readline().split())
-            assert abs(vx-d['width']*x)<3 and abs(vy-d['height']*y)<3
+            assert abs(vx-d['width']*x)<3 and abs(vy-d['height']*y)<3,(x,y,vx,vy)
         print('tap + stale guard OK',flush=True)
         host.observe(d);assert host.move(d,dict(fitW=510,fitH=650,layout='local'))
         time.sleep(.7);assert (state()['width'],state()['height'])==(510,650),state()
