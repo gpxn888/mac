@@ -18,7 +18,9 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
  int width,height,sourceWidth,sourceHeight;
  float left,top,zoom=1,scale;
  float downX,downY,oldLeft,oldTop,pinch,centerX,centerY;
- long since;
+ long since,lastScroll;
+ int sentX,sentY;
+ boolean scrolling;
  boolean multi,drag,reverseClick,ready;
  String downStamp;
  JSONArray path;
@@ -40,7 +42,8 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
   if(stamp.equals(d.optString("stamp")))return;
   stop();stamp=d.optString("stamp");width=d.optInt("width");height=d.optInt("height");
   if(sizeMode<0)sizeMode=1;
-  sourceWidth=sourceHeight=0;zoom=1;retries=0;layoutImage();start();
+  // Keep the previous frame's transform until the new decoder has a frame.
+  sourceWidth=sourceHeight=0;zoom=1;retries=0;start();
  }
  void viewSize(int option){
   sizeMode=option;
@@ -89,6 +92,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
   float x=e.getX(),y=e.getY();
   int a=e.getActionMasked();
   if(a==MotionEvent.ACTION_DOWN){
+   scrolling=false;sentX=sentY=0;lastScroll=0;
    multi=false;downStamp=stamp;downX=x;downY=y;oldLeft=left;oldTop=top;
    since=e.getEventTime();path=new JSONArray();
    if(x<left||x>left+width*scale||y<top||y>top+height*scale)downStamp=null;
@@ -104,6 +108,19 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
    }
   }else if(!multi&&stamp.equals(downStamp)){
    float dx=x-downX,dy=y-downY;
+   if(!drag&&zoom<=1.01&&(scrolling||Math.hypot(dx,dy)>=host.dp(8))&&
+      (a==MotionEvent.ACTION_MOVE||a==MotionEvent.ACTION_UP)){
+    scrolling=true;
+    if(a==MotionEvent.ACTION_UP||e.getEventTime()-lastScroll>=24){
+     int sx=Math.round(dx/scale),sy=Math.round(dy/scale);
+     if(sx!=sentX||sy!=sentY){
+      try{host.touch(point(downX,downY).put("kind","scroll").put("dx",sx-sentX).put("dy",sy-sentY));}
+      catch(JSONException ignored){}
+      sentX=sx;sentY=sy;lastScroll=e.getEventTime();
+     }
+    }
+    return true;
+   }
    if(a==MotionEvent.ACTION_MOVE){
     if(drag&&path.length()<46)path.put(point(x,y));
     else if(!drag&&zoom>1.01){left=oldLeft+dx;top=oldTop+dy;transform();}
@@ -112,8 +129,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
     try{
      if(Math.hypot(dx,dy)<host.dp(8))target.put("kind",e.getEventTime()-since>480?"right":reverseClick?"double":"tap");
      else if(drag)target.put("kind","drag").put("path",path.put(point(x,y)));
-     else if(zoom>1.01)return true;
-     else target.put("kind","scroll").put("dy",Math.round(dy/scale)).put("dx",Math.round(dx/scale));
+     else return true;
      host.touch(target);
     }catch(JSONException ignored){}
    }

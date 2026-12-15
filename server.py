@@ -83,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
        else:live.stop()
        d=rpc(dict(cmd='live',id=q.get('id')))
       if q.get('alerts'):
-       popup=rpc(dict(cmd='alerts',native=True))
+       popup=rpc(dict(cmd='alerts',native=True,quick=True))
        if popup:d['popup']=popup
       return self.reply(live.observe(d))
     res=rpc(q)

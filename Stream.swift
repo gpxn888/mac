@@ -42,12 +42,18 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
   cfg.pixelFormat=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
   cfg.minimumFrameInterval=CMTime(value:1,timescale:Int32(fps))
   cfg.queueDepth=3;cfg.showsCursor=false;cfg.ignoreShadowsSingleWindow=true
-  let spec=[kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder:true] as CFDictionary
-  guard VTCompressionSessionCreate(allocator:nil,width:Int32(cfg.width),height:Int32(cfg.height),codecType:kCMVideoCodecType_H264,encoderSpecification:spec,imageBufferAttributes:nil,compressedDataAllocator:nil,outputCallback:{_,_,status,_,sample in
+  let normal=[kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder:true]
+  var realtime=normal
+  if #available(macOS 12.0,*){realtime[kVTVideoEncoderSpecification_EnableLowLatencyRateControl]=true}
+  for spec in [realtime,normal]{
+  if VTCompressionSessionCreate(allocator:nil,width:Int32(cfg.width),height:Int32(cfg.height),codecType:kCMVideoCodecType_H264,encoderSpecification:spec as CFDictionary,imageBufferAttributes:nil,compressedDataAllocator:nil,outputCallback:{_,_,status,_,sample in
    if status==noErr,let sample=sample{packet(sample)}
-  },refcon:nil,compressionSessionOut:&encoder)==noErr,let enc=encoder else{exit(5)}
+  },refcon:nil,compressionSessionOut:&encoder)==noErr{break}
+  }
+  guard let enc=encoder else{exit(5)}
   let props:[CFString:Any]=[kVTCompressionPropertyKey_RealTime:true,kVTCompressionPropertyKey_AllowFrameReordering:false,kVTCompressionPropertyKey_ExpectedFrameRate:fps,kVTCompressionPropertyKey_MaxKeyFrameInterval:fps,kVTCompressionPropertyKey_AverageBitRate:rate]
   VTSessionSetProperties(enc,propertyDictionary:props as CFDictionary)
+  VTSessionSetProperty(enc,key:kVTCompressionPropertyKey_MaxFrameDelayCount,value:1 as NSNumber)
   VTCompressionSessionPrepareToEncodeFrames(enc)
   FileHandle.standardOutput.write(word(cfg.width)+word(cfg.height))
   let capture=SCStream(filter:filter,configuration:cfg,delegate:self)

@@ -63,7 +63,7 @@ func apps(_ icons:Bool=false)->Row{
 }
 var watched=[pid_t:NSRunningApplication]()
 var current:NSRunningApplication?
-func dialog(_ app:AX)->AX?{
+func dialog(_ app:AX,quick:Bool=false)->AX?{
  var budget=2200
  func find(_ x:AX,_ depth:Int)->AX?{
  if depth>54 || budget<=0{return nil};budget-=1
@@ -76,7 +76,7 @@ func dialog(_ app:AX)->AX?{
  for w in get(app,"AXWindows") as? [AX] ?? []{
  if let sheet=child(w).first(where:{role($0)=="AXSheet"}){return sheet}
  if get(w,"AXModal") as? Bool==true || str(w,"AXSubrole").contains("Dialog"){return w}
- if let web=find(w,0){return web}
+ if !quick,let web=find(w,0){return web}
  }
  return nil
 }
@@ -107,7 +107,7 @@ func alerts(_ q:Row)->Row{
  let ws=get(app,"AXWindows") as? [AX] ?? []
  if !ws.contains(where:{get($0,"AXModal") as? Bool==true || str($0,"AXSubrole").contains("Dialog") || child($0).contains(where:{role($0)=="AXSheet"})}){continue}
  }
- guard let w=dialog(app) else{continue}
+ guard let w=dialog(app,quick:q["quick"] as? Bool==true) else{continue}
  var lines=[String](), buttons=[Row](),n=0
  func visit(_ x:AX,_ d:Int){
  if d>14 || n>200{return};n+=1
@@ -526,6 +526,19 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  guard ["AXTextArea","AXTextField","AXComboBox"].contains(role(field)),!str(field,"AXSubrole").contains("Secure"),get(field,"AXProtectedContent") as? Bool != true else{return fail("请先点击普通输入框")}
  let text=q["text"] as? String ?? ""
  guard kind=="delete" || (!text.isEmpty && text.utf16.count<=1500 && !text.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)})) else{return fail("请输入 1500 字符以内的单行文字")}
+ guard let win=get(ax,"AXFocusedWindow"),CFGetTypeID(win as CFTypeRef)==AXUIElementGetTypeID(),
+       let bounds=axBox(win as! AX),abs(bounds.minX-w.rect.minX)<3,abs(bounds.minY-w.rect.minY)<3,
+       let focus=get(ax,"AXFocusedUIElement"),CFEqual(focus as CFTypeRef,field),
+       ws.frontmostApplication?.processIdentifier==pid else{return fail("焦点已改变，请重新点选输入框")}
+ if kind=="type"{
+    var writable=DarwinBoolean(false)
+    if AXUIElementIsAttributeSettable(field,kAXSelectedTextAttribute as CFString,&writable) == .success,writable.boolValue{
+        let rc=AXUIElementSetAttributeValue(field,kAXSelectedTextAttribute as CFString,text as CFString)
+        if rc == .success{return [:]}
+        // A timeout can mean the insertion already happened. Never replay it.
+        if rc != .attributeUnsupported && rc != .notImplemented{return fail("未能确认写入，请检查 Mac 输入框")}
+    }
+ }
  for down in [true,false]{
  guard let ev=CGEvent(keyboardEventSource:nil,virtualKey:kind=="delete" ? 51:0,keyDown:down) else{return fail("无法输入")}
  ev.flags=[]
@@ -575,7 +588,7 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  if kind=="drag",let path=q["path"] as? [Row]{
  for pair in path.prefix(48){if let p=point(pair){end=p;mouse(.leftMouseDragged,end);usleep(7000)}}
  }
- usleep(16000)
+ if kind != "tap"{usleep(16000)}
  mouse(right ? .rightMouseUp:.leftMouseUp,end)
  if kind=="double"{usleep(60000);mouse(.leftMouseDown,start,2);mouse(.leftMouseUp,start,2)}
  }

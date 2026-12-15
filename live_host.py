@@ -49,6 +49,7 @@ class LiveHost:
         if self.display and self.display.poll() is None:
             if (d['pid'],d['window'])!=self.target or self.layout!=q.get('layout','virtual'):
                 return False
+            self.end_video()
             p=self.display
             try:
                 p.stdin.write(('%d %d\n'%tuple(size)).encode())
@@ -65,7 +66,7 @@ class LiveHost:
         args=[d[k] for k in ('pid','x','y','width','height')]
         args.extend(size)
         self.layout='local' if q.get('layout')=='local' else 'virtual'
-        p=sp.Popen(['./display']+list(map(str,args))+[self.layout],stdin=sp.PIPE,stdout=sp.PIPE)
+        p=sp.Popen(['./display']+list(map(str,args))+[self.layout,str(d['window'])],stdin=sp.PIPE,stdout=sp.PIPE)
         self.display=p
         if select.select([p.stdout],[],[],6)[0] and p.stdout.readline().startswith(b'ready '):
             self.deadline=time.monotonic()+12

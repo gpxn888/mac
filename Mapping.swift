@@ -21,6 +21,16 @@ class Pad:NSView{
  if !CommandLine.arguments.contains("--taps-only"){print("scroll");fflush(stdout)}
  }
 }
-let w=NSWindow(contentRect:NSRect(x:120,y:130,width:800,height:500),styleMask:[.borderless],backing:.buffered,defer:false)
+class TestWindow:NSWindow{override var canBecomeKey:Bool{true}}
+let w=TestWindow(contentRect:NSRect(x:120,y:130,width:800,height:500),styleMask:[.borderless],backing:.buffered,defer:false)
 w.contentView=Pad(frame:w.contentView!.bounds)
+if CommandLine.arguments.contains("--input"){
+ let field=NSTextField(frame:NSRect(x:80,y:30,width:300,height:32))
+ w.contentView!.addSubview(field)
+ _ = NotificationCenter.default.addObserver(forName:NSControl.textDidChangeNotification,object:field,queue:.main){_ in
+  let value=field.stringValue
+  print(value=="掌桌 Test" ? "inserted" : value=="掌桌 Tes" ? "deleted" : "unexpected")
+  fflush(stdout)
+ }
+}
 w.makeKeyAndOrderFront(nil);app.activate(ignoringOtherApps:true);app.run()

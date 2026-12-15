@@ -85,7 +85,7 @@ public class Main extends Activity {
   if(code!=null&&live!=null)releaseWindow();
   if(code!=null&&code.matches("[a-zA-Z0-9_-]{40,50}")){
    ++epoch;token="";pendingCode=code;waiting=false;blocking=false;
-   request(obj("code",code),d->{token=d.optString("token");pendingCode="";home();});
+   request(obj("code",code),d->{token=d.optString("token");pendingCode="";apps=null;icons.clear();home();});
   }else if(token.isEmpty()){status.setText("等待配对");offline();}
  }
  void offline(){
@@ -163,11 +163,21 @@ public class Main extends Activity {
   int w=owner.getWidth(),h=owner.getHeight();
   float divisor=Math.max(2f,Math.max(w,h)/1440f);
   hdOrientation=getResources().getConfiguration().orientation;
+  owner.stop();owner.stamp="";
   liveStatus("正在切换高清屏…");
-  refreshLive(obj("cmd","live","id",id,"fit",true,"layout","virtual","stamp",owner.stamp,
+  refreshLive(obj("cmd","live","id",id,"fit",true,"layout","virtual","stamp",latest.optString("stamp"),
     "fitW",Math.round(w/divisor),"fitH",Math.round(h/divisor)));
  }
- void liveLayout(){if(live!=null)live.layoutImage();}
+ final Runnable rotateHD=()->{
+  if(!running||live==null||latest==null||!"virtual".equals(latest.optString("layout"))||
+     hdOrientation==0||hdOrientation==getResources().getConfiguration().orientation)return;
+  if(!blocking&&!waiting)enableHD();
+ };
+ void liveLayout(){
+  if(live==null)return;
+  live.layoutImage();
+  handler.removeCallbacks(rotateHD);handler.postDelayed(rotateHD,80);
+ }
  void liveStatus(String text){
   if(live==null)return;
   status.setTextSize(wide()?12:10);status.setText(text);status.setTextColor(live.ready?GREEN:SECOND);
@@ -182,26 +192,88 @@ public class Main extends Activity {
     owner.update(d);if(owner.ready)liveStatus(owner.resolution);
     if("virtual".equals(d.optString("layout"))&&hdOrientation!=0
        &&hdOrientation!=getResources().getConfiguration().orientation&&!blocking){
-     owner.postDelayed(()->{
-      if(running&&live==owner&&latest==d&&!blocking)enableHD();
-     },250);
+     handler.removeCallbacks(rotateHD);handler.postDelayed(rotateHD,80);
     }
    }
    if(q.optBoolean("alerts"))popup(d.optJSONObject("popup"));
   });
  }
- void touch(JSONObject values){
-  if(live==null||!live.ready||blocking)return;
-  try{values.put("cmd","touch").put("id",id).put("stamp",live.stamp);}catch(Exception e){return;}
-  request(values,d->{});
+ // One in-flight input, ordered independently of the navigation busy flag.
+ static class Input {
+  final WindowView view;
+  final int revision;
+  final JSONObject data;
+  final Result done;
+  Input(WindowView v,JSONObject q,Result cb){view=v;revision=v.revision;data=q;done=cb;}
+ }
+ final ArrayDeque<Input> inputs=new ArrayDeque<>();
+ boolean sending;
+ void touch(JSONObject values){enqueue(values,null);}
+ void enqueue(JSONObject values,Result cb){
+  if(!running||live==null||!live.ready||blocking||inputs.size()>=16){
+   if(cb!=null)cb.accept(obj("error","画面正在切换，请稍后重试"));
+   return;
+  }
+  try{
+   values.put("cmd","touch").put("id",id).put("stamp",live.stamp);
+   Input prev=inputs.peekLast();
+   if(prev!=null&&prev.view==live&&prev.revision==live.revision&&
+      "scroll".equals(values.optString("kind"))&&"scroll".equals(prev.data.optString("kind"))&&
+      values.optDouble("x")==prev.data.optDouble("x")&&values.optDouble("y")==prev.data.optDouble("y")){
+    for(String k:new String[]{"dx","dy"})prev.data.put(k,prev.data.optInt(k)+values.optInt(k));
+    return;
+   }
+  }catch(JSONException e){throw new IllegalArgumentException(e);}
+  inputs.add(new Input(live,values,cb));dispatchInput();
+ }
+ void dispatchInput(){
+  if(sending||inputs.isEmpty())return;
+  Input next=inputs.remove();
+  if(!running||live!=next.view||live.revision!=next.revision){
+   if(next.done!=null)next.done.accept(obj("error","画面已变化，请重新点选"));
+   dispatchInput();return;
+  }
+  sending=true;String auth=token;
+  worker.execute(()->{
+   JSONObject r;
+   try{r=post(next.data,auth);}catch(Exception e){r=obj("error","未能确认操作，请检查 Mac 窗口");}
+   final JSONObject result=r;
+   handler.post(()->{
+    sending=false;
+    if(next.done!=null)next.done.accept(result);
+    else if(running&&live==next.view&&result.has("error"))toast(result.optString("error"));
+    dispatchInput();
+   });
+  });
  }
  void inputText(){
+  WindowView owner=live;
   EditText edit=new EditText(this);edit.setSingleLine();edit.setHint("先点 Mac 窗口内的输入框");
-  new AlertDialog.Builder(this).setTitle("输入到 Mac").setView(edit)
-   .setNeutralButton("退格",(di,k)->touch(obj("kind","delete")))
-   .setNegativeButton("取消",null).setPositiveButton("输入",(di,k)->{
-    if(edit.length()>0)touch(obj("kind","type","text",edit.getText().toString()));
-   }).show();
+  edit.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("输入到 Mac").setView(edit)
+   .setNeutralButton("退格",null).setNegativeButton("取消",null).setPositiveButton("输入",null).create();
+  dialog.setOnShowListener(d->{
+   Button send=dialog.getButton(DialogInterface.BUTTON_POSITIVE),del=dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+   View.OnClickListener write=v->{
+    if(live!=owner||!send.isEnabled()||(v==send&&edit.length()==0))return;
+    send.setEnabled(false);del.setEnabled(false);edit.setEnabled(false);
+    enqueue(v==del?obj("kind","delete"):obj("kind","type","text",edit.getText().toString()),r->{
+     if(!dialog.isShowing())return;
+     if(!r.has("error")&&v==send){dialog.dismiss();return;}
+     send.setEnabled(true);del.setEnabled(true);edit.setEnabled(true);edit.requestFocus();
+     if(r.has("error"))edit.setError(r.optString("error"));
+    });
+   };
+   send.setOnClickListener(write);del.setOnClickListener(write);
+   edit.setOnEditorActionListener((v,action,event)->{
+    if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_DONE)return false;
+    send.performClick();return true;
+   });
+   edit.requestFocus();
+  });
+  dialog.setOnDismissListener(d->edit.setText(""));
+  dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+  dialog.show();
  }
  void releaseWindow(){
   if(live==null)return;

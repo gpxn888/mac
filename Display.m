@@ -36,6 +36,17 @@ static CGRect frame(AXUIElementRef w){
     if(s){AXValueGetValue(s,kAXValueCGSizeType,&r.size); CFRelease(s);}
     return r;
 }
+// AXSize reports its destination before WindowServer finishes animating.
+static CGRect displayedFrame(CGWindowID windowID){
+    @autoreleasepool{
+        NSArray *list=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow,windowID));
+        NSDictionary *info=list.firstObject;
+        CGRect rect=CGRectZero;
+        NSDictionary *bounds=info[(__bridge NSString *)kCGWindowBounds];
+        if(bounds)CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds,&rect);
+        return rect;
+    }
+}
 static void place(AXUIElementRef w,CGRect r){
     AXValueRef p=AXValueCreate(kAXValueCGPointType,&r.origin),s=AXValueCreate(kAXValueCGSizeType,&r.size);
     AXUIElementSetAttributeValue(w,kAXPositionAttribute,p);waitFor(.12);
@@ -43,7 +54,8 @@ static void place(AXUIElementRef w,CGRect r){
     CFRelease(p); CFRelease(s);waitFor(.34);
 }
 int main(int argc,char **argv){ @autoreleasepool{
- if(argc!=9)return 2;
+ if(argc!=10)return 2;
+ CGWindowID windowID=(CGWindowID)strtoul(argv[9],NULL,10);
  BOOL local=!strcmp(argv[8],"local");
  [NSApplication sharedApplication];
  AXUIElementRef a=AXUIElementCreateApplication(atoi(argv[1]));
@@ -56,7 +68,7 @@ int main(int argc,char **argv){ @autoreleasepool{
     AXUIElementRef t=(__bridge AXUIElementRef)obj;
     if(CGRectEqualToRect(frame(t),orig)){if(target)return 3;target=t;}
  }
- if(!target || orig.size.width<100)return 3;
+ if(!target || orig.size.width<100 || !CGRectEqualToRect(displayedFrame(windowID),orig))return 3;
  for(NSString *key in @[@"AXFullScreen",@"AXMinimized",@"AXModal"]){
     CFTypeRef flag=NULL;
     AXUIElementCopyAttributeValue(target,(__bridge CFStringRef)key,&flag);
@@ -118,27 +130,42 @@ int main(int argc,char **argv){ @autoreleasepool{
     char line[64];
     do{
         if(CGMainDisplayID()!=original||!CGRectEqualToRect(CGDisplayBounds(original),primary))return 7;
-        if(screen){
-            place(target,orig);
-            screen=nil;waitFor(.55);
-        }
         if(width>1920||height>1920||width<120||height<120)return 5;
-        // Allow for the menu bar and apps with a minimum window size.
-        int sw=MAX(640,MAX(width,MIN(1848,(int)ceil(orig.size.width)))+200);
-        int sh=MAX(720,MAX(height,MIN(1868,(int)ceil(orig.size.height)))+180);
-        if(sw>2048||sh>2048)return 5;
-        @autoreleasepool{screen=makeScreen(sw,sh,NO);}
-        if(!screen)return 6;
-        waitFor(.8);
+        // Both orientations share one desktop. Never move the window back through
+        // the user's main screen during a rotation.
+        int side=MAX(1440,MAX(width,height));
+        int sw=MIN(2048,MAX(side,(int)ceil(orig.size.width))+200);
+        int sh=MIN(2048,MAX(side,(int)ceil(orig.size.height))+180);
+        BOOL rotating=screen!=nil;
+        if(!rotating){
+            @autoreleasepool{screen=makeScreen(sw,sh,NO);}
+            if(!screen)return 6;
+            waitFor(.8);
+        }
         CGDirectDisplayID did=[screen displayID];
         CGRect r=CGDisplayBounds(did);
         if(CGMainDisplayID()!=original||!CGRectEqualToRect(CGDisplayBounds(original),primary)||
            !CGDisplayIsActive(did)||CGDisplayIsMain(did)||CGDisplayIsInMirrorSet(did)||
            r.size.width!=sw||r.size.height!=sh)return 7;
-        test=CGRectMake(r.origin.x+(sw-width)/2,r.origin.y+48,width,height);
-        place(target,test);
+        test=CGRectMake(r.origin.x+80,r.origin.y+48,width,height);
+        if(rotating){
+            AXValueRef size=AXValueCreate(kAXValueCGSizeType,&test.size);
+            AXUIElementSetAttributeValue(target,kAXSizeAttribute,size);
+            CFRelease(size);
+            // AppKit may animate AXSize. Resume capture only after the final frame.
+            CGSize previous=CGSizeZero;
+            int stable=0;
+            for(int i=0;i<32;i++){
+                waitFor(.016);
+                CGSize current=displayedFrame(windowID).size;
+                if(CGSizeEqualToSize(current,test.size))break;
+                stable=CGSizeEqualToSize(previous,current)?stable+1:0;
+                if(i>=8 && stable>=4)break;
+                previous=current;
+            }
+        }else place(target,test);
         CGRect actual=frame(target);
-        if(!CGRectEqualToRect(actual,test)){place(target,test);actual=frame(target);}
+        if(!rotating&&!CGRectEqualToRect(actual,test)){place(target,test);actual=frame(target);}
         if(!CGRectContainsRect(r,actual)){
             actual.origin=CGPointMake(r.origin.x,r.origin.y+36);
             place(target,actual);actual=frame(target);

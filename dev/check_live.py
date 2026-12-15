@@ -14,7 +14,9 @@ with tempfile.TemporaryDirectory() as tmp:
     src=Path(tmp)/'main.swift'
     src.write_text(Path('Mapping.swift').read_text().replace('[.borderless]','[.borderless,.resizable]'))
     sp.run(['swiftc',src,'-o',path],check=True)
-    proc=sp.Popen([path,'--text','--taps-only'],stdout=sp.PIPE,text=True)
+    args=[path,'--text','--taps-only']
+    if '--hd' in sys.argv:args.append('--input')
+    proc=sp.Popen(args,stdout=sp.PIPE,text=True)
     host=LiveHost(threading.Lock())
     try:
         for _ in range(20):
@@ -67,7 +69,6 @@ with tempfile.TemporaryDirectory() as tmp:
                 with host.lock:
                     host.observe(state())
                     assert host.move(state(),dict(fitW=w,fitH=h,layout='virtual'))
-                time.sleep(.6)
                 after=state()
                 assert (after['width'],after['height'])==(w,h),after
                 video=sp.Popen(['./stream',str(d['pid']),str(d['window']),*map(str,PROFILES['usb'])],stdout=sp.PIPE)
@@ -77,6 +78,16 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert (vw,vh)==(2*w,2*h) and n>4,(vw,vh,n)
                     assert video.stdout.read(n).startswith(bytes([0,0,0,1]))
                     print('HiDPI',vw,vh,flush=True)
+                    if w==900:
+                        assert not tap(after['stamp'],180/w,46/h)
+                        time.sleep(.2)
+                        for kind,text,expected in [('type','掌桌 Test','inserted'),('delete','','deleted')]:
+                            result=call('touch',id=bid,stamp=after['stamp'],kind=kind,text=text)
+                            assert not result,result
+                            assert select.select([proc.stdout],[],[],2)[0],kind
+                            event=proc.stdout.readline().strip()
+                            assert event==expected,(kind,event)
+                        print('HiDPI Unicode + delete OK',flush=True)
                 finally:
                     video.terminate();video.wait()
             with host.lock:host.deadline=0
