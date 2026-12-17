@@ -13,7 +13,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/classes"
 "$tools/aapt2" compile --dir res -o "$tmp/res.zip"
 "$tools/aapt2" link -o "$tmp/main.apk" -I "$jar" --manifest AndroidManifest.xml "$tmp/res.zip"
-javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$jar" -d "$tmp/classes" Main.java WindowView.java Transport.java Peer.java InputLink.java
+javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$jar" -d "$tmp/classes" Main.java WindowView.java Transport.java Peer.java InputLink.java Monitor.java WatchService.java Dashboard.java
 "$tools/d8" --min-api 26 --lib "$jar" --output "$tmp" "$tmp"/classes/local/palmdesk/client/*.class
 mkdir -p "$tmp/lib/arm64-v8a"
 ../peer/build.sh android "$tmp/lib/arm64-v8a/libpalmlink.so"

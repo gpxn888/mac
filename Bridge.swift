@@ -760,7 +760,7 @@ func run(_ q:Row)->Row{
  if q["cmd"] as? String=="nativeSync"{
  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.002))
  if let a=current,a.isTerminated,a.bundleIdentifier==q["id"] as? String{return ["closed":true]}
- let alert=alerts(q)
+ let alert=q["observer"] as? Bool==true ? [:]:alerts(q)
  if let msg=alert["error"] as? String{return fail(msg)}
  if !alert.isEmpty{return ["popup":alert]}
  if q["id"] as? String==""{return [:]}
@@ -769,7 +769,20 @@ func run(_ q:Row)->Row{
  if q["cmd"] as? String=="alerts"{return alerts(q)}
  if q["cmd"] as? String=="apps"{return apps(q["native"] as? Bool == true,q["compactIcons"] as? Bool == true,Set(q["cachedIcons"] as? [String] ?? []))}
  if q["cmd"] as? String=="open"{
- guard let id=q["id"] as? String,let u=catalog[id] else{return fail("请刷新应用列表")}
+ guard let id=q["id"] as? String else{return fail("请刷新应用列表")}
+ if q["native"] as? Bool==true,let pid=q["targetPid"] as? Int32{
+  guard let target=NSRunningApplication(processIdentifier:pid),target.bundleIdentifier==id,!target.isTerminated,target.activationPolicy == .regular else{return fail("目标应用已关闭")}
+  if let n=q["targetWindow"] as? UInt32,n>0 {
+   guard let window=windowsFor(pid).first(where:{$0.number==n}) else{return fail("关注窗口已关闭或最小化")}
+   target.activate(options:[])
+   if windowsFor(pid).first?.number != n && !cycleWindow(target,window){return fail("无法定位关注窗口")}
+   RunLoop.current.run(until:Date(timeIntervalSinceNow:0.16))
+   guard windowsFor(pid).first?.number==n else{return fail("请先在 Mac 切换到关注窗口")}
+  }else{target.unhide();target.activate(options:[])}
+  current=target;watched[pid]=target;lastFrame="";activeFilter=nil;visualTargets.removeAll();refs.removeAll()
+  return ["name":target.localizedName ?? id]
+ }
+ guard let u=catalog[id] else{return fail("请刷新应用列表")}
  lastFrame="";activeFilter=nil;visualTargets.removeAll()
  refs.removeAll()
  if let a=NSRunningApplication.runningApplications(withBundleIdentifier:id).first{

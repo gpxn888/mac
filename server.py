@@ -30,6 +30,17 @@ last=0
 lock=threading.Lock()
 from live_host import LiveHost
 live=LiveHost(lock) if native else None
+watch_lock=threading.Lock()
+observer=None
+def monitor(q):
+ global observer
+ with watch_lock:
+  with lock:
+   if not token or q.pop('_session',None)!='Bearer '+token:return {'error':'连接已改变'}
+  if observer is None or observer.poll() is not None:
+   observer=sp.Popen(['./watcher'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+  observer.stdin.write(json.dumps(q)+'\n');observer.stdin.flush()
+  return json.loads(observer.stdout.readline())
 def rpc(q):
  global worker
  if worker.poll()!=None: raise RuntimeError('请重启掌桌')
@@ -85,6 +96,13 @@ class Handler(BaseHTTPRequestHandler):
    if self.headers.get('Transfer-Encoding') or not 0<n<180000:raise ValueError()
    q=json.loads(self.rfile.read(n))
    if native:q['native']=True
+   if native and q.get('cmd')=='monitor':
+    with lock:
+     if not token or time.monotonic()-last>=1800 or self.headers.get('Authorization')!='Bearer '+token:
+      return self.reply({},401)
+     last=time.monotonic()
+     q['_session']=self.headers.get('Authorization')
+    return self.reply(monitor(q))
    if secure and q.get('cmd')=='peer' and peer:
     with lock:
      if not token or time.monotonic()-last>=1800 or self.headers.get('Authorization')!='Bearer '+token:
@@ -106,11 +124,11 @@ class Handler(BaseHTTPRequestHandler):
      elif not grant or now>=grant_end or not secrets.compare_digest(grant,supplied):return self.reply({},401)
      token=secrets.token_urlsafe(32);last=now
      live.stop();desktop=False
-     return self.reply({'token':token,'peer':bool(peer),'fastInput':True})
+     return self.reply({'token':token,'peer':bool(peer),'fastInput':True,'monitor':True})
     if not secure and code and now<until and q.get('code')==code:
      token=secrets.token_urlsafe(32);code=None;last=now
      print('已配对',self.client_address[0],flush=True)
-     response={'token':token,'fastInput':True}
+     response={'token':token,'fastInput':True,'monitor':True}
      if network:
       grant=pairing.issue() if pairing else secrets.token_urlsafe(32);grant_end=now+7*86400
       response['network']=dict(network,grant=grant)
@@ -285,6 +303,7 @@ with tempfile.TemporaryDirectory() as tmp:
    relay.close();public.shutdown();public.server_close()
   if net:net.shutdown();net.server_close()
   if native:live.stop()
+  if observer:observer.terminate()
   worker.terminate();srv.server_close()
   if native:
    ctrl.shutdown();ctrl.server_close();os.unlink(control)

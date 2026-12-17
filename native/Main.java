@@ -59,6 +59,7 @@ public class Main extends Activity {
   pad(v,13,9);v.setOnClickListener(listener);return v;
  }
  void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+ Monitor monitor;Dashboard dashboard;
  void setup(){
   base=box(false);base.setBackgroundColor(BG);setContentView(base);
   base.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
@@ -77,16 +78,16 @@ public class Main extends Activity {
   left.setVisibility(View.GONE);tab.setVisibility(View.GONE);
  }
  @Override protected void onCreate(Bundle b){
-  super.onCreate(b);network=Transport.load(this);setup();connect(getIntent());
+  super.onCreate(b);network=Transport.load(this);monitor=new Monitor(this);dashboard=new Dashboard(this);setup();connect(getIntent());
  }
- @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);connect(i);}
+ @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);if(!monitor.intent(i))connect(i);}
  void connect(Intent i){
   String code=i.getStringExtra("pair");i.removeExtra("pair");
   if(code!=null&&live!=null)releaseWindow();
   if(code!=null&&code.matches("[a-zA-Z0-9_-]{40,50}")){
    closeLink();retryLink=false;transport=new Transport();linkLabel="USB";profile="usb";
    ++epoch;token="";pendingCode=code;waiting=false;blocking=false;
-   request(obj("code",code),d->{fastInput=d.optBoolean("fastInput");token=d.optString("token");pendingCode="";apps=null;icons.clear();
+   request(obj("code",code),d->{fastInput=d.optBoolean("fastInput");token=d.optString("token");monitor.attach(d.optBoolean("monitor"));pendingCode="";apps=null;icons.clear();
     network=d.optJSONObject("network");
     getSharedPreferences("route",0).edit().clear().apply();
     try{Transport.save(this,network);}catch(Exception e){toast("设备未能保存配对，请保持掌桌开启");}
@@ -99,9 +100,12 @@ public class Main extends Activity {
   if(network!=null)content.addView(button("连接已配对的 Mac",true,v->connections()));
   content.addView(label("用 USB 连接这台设备，在 Mac 桌面双击「掌桌原生」。",17,MUTED,false));
  }
- @Override protected void onResume(){super.onResume();running=true;handler.post(tick);}
+ @Override protected void onResume(){super.onResume();running=true;handler.post(tick);monitor.resume();}
+ @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
+  super.onRequestPermissionsResult(code,permissions,results);if(code==77)monitor.resume();
+ }
  @Override protected void onPause(){if(live!=null){live.stop();live.stamp="";String auth=token;worker.execute(()->{try{post(obj("cmd","leave"),auth);}catch(Exception ignored){}});}running=false;handler.removeCallbacks(tick);super.onPause();}
- @Override protected void onDestroy(){epoch++;closeLink();worker.shutdownNow();inputWorker.shutdownNow();super.onDestroy();}
+ @Override protected void onDestroy(){epoch++;monitor.destroy();closeLink();worker.shutdownNow();inputWorker.shutdownNow();super.onDestroy();}
  @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);if(live!=null){live.post(()->liveLayout());return;}navSignature="";bodySignature="";if(ui!=null)mobileLayout();else layoutPanes();if(latest!=null)last="";else if(apps!=null)gridApps("");}
  @Override public void onBackPressed(){backNative();}
  final Runnable tick=new Runnable(){public void run(){if(!running)return;sync();handler.postDelayed(this,850);}};
@@ -138,7 +142,7 @@ public class Main extends Activity {
      String auth=token;Transport route=transport;
      worker.execute(()->{try{post(route,obj("cmd","bye"),auth);}catch(Exception ignored){}});
     }
-    closeLink();network=null;try{Transport.save(this,null);}catch(Exception ignored){}
+    monitor.attach(false);closeLink();network=null;try{Transport.save(this,null);}catch(Exception ignored){}
     getSharedPreferences("route",0).edit().clear().apply();
     ++epoch;blocking=waiting=false;token="";offline();
    }));
@@ -181,7 +185,7 @@ public class Main extends Activity {
       closeLink();peer=selectedPeer;fastInput=session.optBoolean("fastInput");
       transport=selectedRoute;linkLabel=peer!=null?"P2P 直连":remote?"异地中继":"局域网";profile=peer!=null?"direct":remote?"remote":"usb";
       retryLink=false;delay=2;
-      token=credential;blocking=waiting=false;apps=null;if(!remote)icons.clear();home();
+      token=credential;monitor.attach(session.optBoolean("monitor"));blocking=waiting=false;apps=null;if(!remote)icons.clear();home();
      });
      return;
     }catch(Exception ignored){}
@@ -248,6 +252,7 @@ public class Main extends Activity {
    try{r=post(q,auth);}catch(Exception e){r=obj("lost",true,"error","连接中断，请检查 Mac 服务");}
    final JSONObject d=r;
    handler.post(()->{
+    if(q.has("press"))monitor.acting=false;
     if(ver!=epoch||isDestroyed())return;
     if(!poll)blocking=false;
     waiting=blocking;
@@ -300,6 +305,7 @@ public class Main extends Activity {
   status.setTextSize(wide()?12:10);status.setText(text);status.setTextColor(live.ready?GREEN:SECOND);
  }
  void refreshLive(JSONObject q){
+  if(monitor.enabled)q.remove("alerts");
   if(live==null)return;
   WindowView owner=live;
   request(q,d->{
@@ -316,7 +322,7 @@ public class Main extends Activity {
     autoHD=false;
     owner.post(()->{if(running&&live==owner&&!virtual)enableHD();});
    }
-   if(q.optBoolean("alerts"))popup(d.optJSONObject("popup"));
+   if(!monitor.enabled&&q.optBoolean("alerts"))popup(d.optJSONObject("popup"));
   });
  }
  final ExecutorService inputWorker=Executors.newSingleThreadExecutor();
@@ -640,17 +646,19 @@ public class Main extends Activity {
   if(token.isEmpty()||waiting||!running)return;
   if(live!=null){refreshLive(obj("cmd","live","id",id,"alerts",!isDesktop()&&++livePoll%2==0,
     "videoStamp",live.stamp,"videoDelay",live.feedback()));return;}
-  request(obj("cmd","nativeSync","id",id,"known",last),d->{
-   popup(d.optJSONObject("popup"));
+  request(obj("cmd","nativeSync","id",id,"known",last,"observer",monitor.enabled),d->{
+   if(!monitor.enabled)popup(d.optJSONObject("popup"));
    if(d.has("rows")&&!id.isEmpty()&&!blocking)render(d);
   });
  }
- void popup(JSONObject p){
+ void popup(JSONObject eventData){
+  JSONObject raw=eventData;
   if(!running)return;
   // A borderless Mac window can be reported as a dialog with no content.
-  if(live!=null&&p!=null&&p.optString("title").trim().isEmpty()
-     &&p.optJSONArray("lines")!=null&&p.optJSONArray("lines").length()==0
-     &&p.optJSONArray("buttons")!=null&&p.optJSONArray("buttons").length()==0)p=null;
+  if(live!=null&&raw!=null&&raw.optString("title").trim().isEmpty()
+     &&raw.optJSONArray("lines")!=null&&raw.optJSONArray("lines").length()==0
+     &&raw.optJSONArray("buttons")!=null&&raw.optJSONArray("buttons").length()==0)raw=null;
+  final JSONObject p=raw;
   if(p==null||!p.has("source")){
    if(alert!=null)alert.dismiss();alert=null;skip="";dialogID="";return;
   }
@@ -663,11 +671,17 @@ public class Main extends Activity {
   for(int i=0;i<lines.length();i++)add(l,label(lines.optString(i),17,INK,false),-1,-2,0,10);
   for(int i=0;i<buttons.length();i++){
    JSONObject b=buttons.optJSONObject(i);
-   add(l,button(b.optString("title"),true,v->request(obj("cmd","alerts","alert",b.optString("key")),this::popup)),-1,-2,0,8);
+   add(l,button(b.optString("title"),true,v->{
+    if(p.has("event"))monitor.press(b.optString("key"));
+    else request(obj("cmd","alerts","alert",b.optString("key")),this::popup);
+   }),-1,-2,0,8);
   }
+  if(p.has("event")&&!p.optBoolean("system"))l.addView(listAction("前往 "+p.optString("source")+"   ›",v->{alert.dismiss();monitor.jump(p);}));
   ScrollView wrap=new ScrollView(this);wrap.addView(l);
   alert=new AlertDialog.Builder(this).setTitle(p.optString("source")+(p.optString("title").isEmpty()?"":"  ·  "+p.optString("title"))).setView(wrap).setNegativeButton("稍后处理",null).create();
-  alert.setOnDismissListener(x->{if(signature.equals(dialogID)){skip=signature;dialogID="";}});
+  alert.setOnDismissListener(x->{
+   if(p.has("event")&&p.optString("event").equals(monitor.shown)){monitor.deferred.add(monitor.shown);monitor.shown="";}
+   if(signature.equals(dialogID)){skip=signature;dialogID="";}});
   alert.show();
  }
  void home(){
@@ -731,13 +745,30 @@ public class Main extends Activity {
    }
    add(bar,icon(id,33),dp(33),dp(33),0,7);
   }
-  title=txt(text,id.isEmpty()?23:17,DARK,true);cut(title,1);add(bar,title,0,-2,1,8);
+  title=txt(text,id.isEmpty()?23:17,DARK,true);
+  if(id.isEmpty())title.setTypeface(Typeface.SERIF,Typeface.BOLD_ITALIC);
+  else {title.setOnClickListener(v->switchRunning());title.setContentDescription("切换运行窗口");}cut(title,1);add(bar,title,0,-2,1,8);
   status=txt("●",13,GREEN,true);status.setContentDescription("已连接");add(bar,status,-2,-2,0,9);
+  dashboard.header();
   Button more=pill("⋯",GRAY,DARK,v->options());more.setTextSize(22);pad(more,0,0);more.setContentDescription("更多操作");add(bar,more,dp(48),dp(40),0,2);
+ }
+ void switchRunning(){
+  if(apps==null||blocking)return;
+  LinearLayout panel=panel("正在运行");
+  for(int i=0;i<apps.length();i++){
+   JSONObject a=apps.optJSONObject(i);
+   if(!a.optBoolean("running")&&!id.equals(a.optString("id")))continue;
+   panel.addView(listAction((id.equals(a.optString("id"))?"●   ":"")+a.optString("name"),v->{
+    dismiss();if(id.equals(a.optString("id")))return;
+    home();open(a.optString("id"),a.optString("name"));
+   }));
+  }
+  showPanel(panel);
  }
  void options(){
   if(live!=null){liveOptions();return;}
   LinearLayout l=panel("更多操作");
+  l.addView(listAction("关注与回执",v->dashboard.center()));
   if(id.isEmpty()){
    boolean hd=getSharedPreferences("mode",0).getBoolean("hd",false);
    l.addView(listAction(hd?"默认高清屏 · 已开启":"默认高清屏 · 未开启",v->{
@@ -759,12 +790,12 @@ public class Main extends Activity {
  }
  Button listAction(String s,View.OnClickListener f){Button b=pill(s,WHITE,DARK,f);b.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);b.setSingleLine(false);b.setMaxLines(3);pad(b,16,14);return b;}
  LinearLayout panel(String s){
-  LinearLayout l=box(false);pad(l,14,14);TextView h=txt(s,18,DARK,true);pad(h,14,12);l.addView(h);rule(l);return l;
+  LinearLayout l=box(false);paint(l,WHITE,26);pad(l,16,18);TextView h=txt(s,22,DARK,true);pad(h,14,12);l.addView(h);rule(l);return l;
  }
  AlertDialog display(LinearLayout l){
   ScrollView sw=new ScrollView(this);sw.addView(l);
   AlertDialog dlg=new AlertDialog.Builder(this).setView(sw).create();
-  dlg.show();Window window=dlg.getWindow();window.setBackgroundDrawable(new ColorDrawable(WHITE));
+  dlg.show();Window window=dlg.getWindow();window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
   window.setGravity(Gravity.BOTTOM);window.setLayout(Math.min(getResources().getDisplayMetrics().widthPixels,dp(560)),-2);
   return dlg;
  }
@@ -819,8 +850,8 @@ public class Main extends Activity {
   home();
  }
  void drawApps(){
-  ui=null;header("我的 Mac · "+linkLabel,false);bar.setBackgroundColor(GRAY);
-  nav.removeAllViews();stage.setBackgroundColor(GRAY);pad(content,18,10);content.removeAllViews();
+  ui=null;header("PalmDesk   ·   "+linkLabel,false);bar.setBackgroundColor(Dashboard.PAPER);
+  nav.removeAllViews();stage.setBackgroundColor(Dashboard.PAPER);pad(content,18,10);content.removeAllViews();dashboard.summary();
   for(int i=0;i<apps.length();i++){
    JSONObject a=apps.optJSONObject(i);String k=a.optString("id");
    if(icons.get(k)==null){byte[] data=android.util.Base64.decode(a.optString("icon"),0);icons.put(k,BitmapFactory.decodeByteArray(data,0,data.length));}
@@ -831,7 +862,7 @@ public class Main extends Activity {
   gridApps("");right.scrollTo(0,0);content.setFocusableInTouchMode(true);content.requestFocus();
  }
  void gridApps(String query){
-  appList.removeAllViews();int n=Math.max(3,Math.min(9,(getResources().getConfiguration().screenWidthDp-30)/104));
+  appList.removeAllViews();if(query.isEmpty())dashboard.running();int n=Math.max(3,Math.min(9,(getResources().getConfiguration().screenWidthDp-30)/104));
   for(int set=0;set<2;set++){n=set==0?(getResources().getConfiguration().screenWidthDp>=650?6:3):Math.max(3,Math.min(9,(getResources().getConfiguration().screenWidthDp-30)/104));
    if(!query.isEmpty()&&set==0)continue;
    TextView heading=txt(set==0?"常用应用":query.isEmpty()?"全部应用":"搜索结果",16,DARK,true);pad(heading,6,12);appList.addView(heading);
@@ -956,7 +987,7 @@ public class Main extends Activity {
     Button b=pill(ss+"  ▾",0,DARK,v->perform(f));b.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);pad(b,6,4);add(toolrow,b,0,-2,1,3);
    }else add(toolrow,spacer(2),0,2,1,0);
    if(mic!=null)others.put(mic);
-   Button more=pill("⋯",0,SECOND,v->choose("输入选项",others));more.setTextSize(22);pad(more,0,0);more.setContentDescription("输入选项");add(toolrow,more,dp(50),dp(42),0,3);
+  Button more=pill("⋯",0,SECOND,v->choose("输入选项",others));more.setTextSize(22);pad(more,0,0);more.setContentDescription("输入选项");add(toolrow,more,dp(50),dp(42),0,3);
    sendBtn=pill("↑",accent(),WHITE,v->submit(true));sendBtn.setTextSize(22);pad(sendBtn,0,0);sendBtn.setContentDescription("发送消息");add(toolrow,sendBtn,dp(42),dp(42),0,0);
    sendBtn.setOnLongClickListener(v->{submit(false);return true;});
    editor.setOnEditorActionListener((v,action,event)->{if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){submit(false);hideKeyboard();return true;}return false;});
