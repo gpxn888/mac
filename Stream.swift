@@ -33,12 +33,11 @@ func packet(_ sample:CMSampleBuffer){
 final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
  var encoder:VTCompressionSession?
  var stream:SCStream?
- func start(_ w:SCWindow,_ maxSide:Int,_ fps:Int,_ rate:Int){
-  let filter=SCContentFilter(desktopIndependentWindow:w)
+ func start(_ filter:SCContentFilter,_ frame:CGRect,_ maxSide:Int,_ fps:Int,_ rate:Int){
   let cfg=SCStreamConfiguration()
-  let scale=min(CGFloat(filter.pointPixelScale),CGFloat(maxSide)/max(w.frame.width,w.frame.height))
-  cfg.width=max(16,Int(w.frame.width*scale)/2*2)
-  cfg.height=max(16,Int(w.frame.height*scale)/2*2)
+  let scale=min(CGFloat(filter.pointPixelScale),CGFloat(maxSide)/max(frame.width,frame.height))
+  cfg.width=max(16,Int(frame.width*scale)/2*2)
+  cfg.height=max(16,Int(frame.height*scale)/2*2)
   cfg.pixelFormat=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
   cfg.minimumFrameInterval=CMTime(value:1,timescale:Int32(fps))
   cfg.queueDepth=3;cfg.showsCursor=false;cfg.ignoreShadowsSingleWindow=true
@@ -73,7 +72,12 @@ let args=CommandLine.arguments.dropFirst().compactMap{Int($0)}
 guard args.count==5,CGPreflightScreenCaptureAccess() else{exit(2)}
 let encoder=Encoder()
 SCShareableContent.getExcludingDesktopWindows(true,onScreenWindowsOnly:true){list,_ in
+ if args[0]==0{
+  guard let screen=list?.displays.first(where:{$0.displayID==UInt32(args[1]) && $0.displayID==CGMainDisplayID()}) else{exit(3)}
+  encoder.start(SCContentFilter(display:screen,excludingWindows:[]),screen.frame,args[2],args[3],args[4])
+  return
+ }
  guard let w=list?.windows.first(where:{$0.windowID==args[1] && $0.owningApplication?.processID==Int32(args[0])}) else{exit(3)}
- encoder.start(w,args[2],args[3],args[4])
+ encoder.start(SCContentFilter(desktopIndependentWindow:w),w.frame,args[2],args[3],args[4])
 }
 RunLoop.main.run()

@@ -13,7 +13,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/classes"
 "$tools/aapt2" compile --dir res -o "$tmp/res.zip"
 "$tools/aapt2" link -o "$tmp/main.apk" -I "$jar" --manifest AndroidManifest.xml "$tmp/res.zip"
-javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$jar" -d "$tmp/classes" Main.java WindowView.java
+javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$jar" -d "$tmp/classes" Main.java WindowView.java Transport.java
 "$tools/d8" --min-api 26 --lib "$jar" --output "$tmp" "$tmp"/classes/local/palmdesk/client/*.class
 (cd "$tmp"; zip -q main.apk classes.dex)
 "$tools/zipalign" -f 4 "$tmp/main.apk" "$tmp/aligned.apk"

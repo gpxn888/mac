@@ -77,20 +77,25 @@ public class Main extends Activity {
   left.setVisibility(View.GONE);tab.setVisibility(View.GONE);
  }
  @Override protected void onCreate(Bundle b){
-  super.onCreate(b);setup();connect(getIntent());
+  super.onCreate(b);network=Transport.load(this);setup();connect(getIntent());
  }
  @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);connect(i);}
  void connect(Intent i){
   String code=i.getStringExtra("pair");i.removeExtra("pair");
   if(code!=null&&live!=null)releaseWindow();
   if(code!=null&&code.matches("[a-zA-Z0-9_-]{40,50}")){
+   transport=new Transport();linkLabel="USB";profile="usb";
    ++epoch;token="";pendingCode=code;waiting=false;blocking=false;
-   request(obj("code",code),d->{token=d.optString("token");pendingCode="";apps=null;icons.clear();home();});
+   request(obj("code",code),d->{token=d.optString("token");pendingCode="";apps=null;icons.clear();
+    network=d.optJSONObject("network");
+    try{Transport.save(this,network);}catch(Exception e){toast("设备未能保存配对，请保持掌桌开启");}
+    home();});
   }else if(token.isEmpty()){status.setText("等待配对");offline();}
  }
  void offline(){
   content.removeAllViews();left.setVisibility(View.GONE);stage.setVisibility(View.VISIBLE);foot.removeAllViews();
   content.addView(label("连接你的 Mac",26,INK,true));
+  if(network!=null)content.addView(button("连接已配对的 Mac",true,v->connections()));
   content.addView(label("用 USB 连接这台设备，在 Mac 桌面双击「掌桌原生」。",17,MUTED,false));
  }
  @Override protected void onResume(){super.onResume();running=true;handler.post(tick);}
@@ -103,16 +108,68 @@ public class Main extends Activity {
   JSONObject o=new JSONObject();try{for(int i=0;i<pairs.length;i+=2)o.put((String)pairs[i],pairs[i+1]);}catch(Exception e){throw new IllegalArgumentException(e);}return o;
  }
  interface Result{void accept(JSONObject d);}
- final String endpoint="http://127.0.0.1:18995";
+ volatile Transport transport=new Transport();
+ String linkLabel="USB";
+ JSONObject network;
+ void connections(){
+  LinearLayout l=panel("连接方式 · "+linkLabel);
+  if(network!=null){
+   l.addView(listAction("局域网连接",v->join(false)));
+   l.addView(listAction("异地连接 · VPS",v->{
+    dismiss();
+    EditText host=new EditText(this);host.setSingleLine();host.setHint("服务器地址或域名");
+    host.setText(getSharedPreferences("route",0).getString("host",network.optString("remote")));
+    new AlertDialog.Builder(this).setTitle("异地中继 · 18996").setView(host).setNegativeButton("取消",null)
+     .setPositiveButton("连接",(d,k)->{
+      getSharedPreferences("route",0).edit().putString("host",host.getText().toString().trim()).apply();
+      join(true);
+     }).show();
+   }));
+   l.addView(listAction("忘记网络配对",v->{
+    dismiss();network=null;try{Transport.save(this,null);}catch(Exception ignored){}
+    getSharedPreferences("route",0).edit().clear().apply();
+    if(transport.factory!=null){token="";offline();}
+   }));
+  }
+  l.addView(label("USB 连接请在 Mac 启动掌桌原生。首次使用 Wi-Fi 或异地连接，插线运行掌桌网络完成配对。",15,SECOND,false));
+  showPanel(l);
+ }
+ void join(boolean remote){
+  if(network==null||blocking)return;
+  dismiss();int ver=++epoch;blocking=waiting=true;
+  JSONObject data=network;
+  String host=remote?getSharedPreferences("route",0).getString("host",network.optString("remote")):data.optString("host");
+  status.setText("连接中");
+  worker.execute(()->{
+   try{
+    Transport route=new Transport(host,data.getInt("port"),data.getString("pin"));
+    String credential=post(route,obj("cmd","resume","grant",data.getString("grant")),"").getString("token");
+    handler.post(()->{
+     if(epoch!=ver)return;
+     transport=route;linkLabel=remote?"异地":"局域网";profile=remote?"wan":"usb";
+     token=credential;blocking=waiting=false;apps=null;icons.clear();home();
+    });
+   }catch(Exception e){handler.post(()->{
+    if(epoch!=ver)return;
+    blocking=waiting=false;status.setText("连接失败");toast("请检查网络、中继或重新用 USB 配对");
+   });}
+  });
+ }
  HttpURLConnection connection(String auth)throws Exception{
-  HttpURLConnection h=(HttpURLConnection)new URL(endpoint+"/api").openConnection(java.net.Proxy.NO_PROXY);
+  return connection(transport,auth);
+ }
+ HttpURLConnection connection(Transport route,String auth)throws Exception{
+  HttpURLConnection h=route.open();
   h.setConnectTimeout(2200);h.setReadTimeout(12000);h.setInstanceFollowRedirects(false);
   h.setRequestMethod("POST");h.setDoOutput(true);
-  h.setRequestProperty("Origin",endpoint);h.setRequestProperty("Content-Type","application/json");h.setRequestProperty("Authorization","Bearer "+auth);
+  h.setRequestProperty("Origin",Transport.USB);h.setRequestProperty("Content-Type","application/json");h.setRequestProperty("Authorization","Bearer "+auth);
   return h;
  }
  JSONObject post(JSONObject q,String auth)throws Exception{
-  HttpURLConnection h=connection(auth);
+  return post(transport,q,auth);
+ }
+ JSONObject post(Transport route,JSONObject q,String auth)throws Exception{
+  HttpURLConnection h=connection(route,auth);
   try{
    try(OutputStream out=h.getOutputStream()){out.write(q.toString().getBytes("UTF-8"));}
    int rc=h.getResponseCode();
@@ -195,6 +252,10 @@ public class Main extends Activity {
      handler.removeCallbacks(rotateHD);handler.postDelayed(rotateHD,80);
     }
    }
+   if(autoHD&&d.has("stamp")&&!isDesktop()&&!virtual){
+    autoHD=false;
+    owner.post(()->{if(running&&live==owner&&!virtual)enableHD();});
+   }
    if(q.optBoolean("alerts"))popup(d.optJSONObject("popup"));
   });
  }
@@ -246,18 +307,70 @@ public class Main extends Activity {
    });
   });
  }
+ boolean isDesktop(){return "@desktop".equals(id);}
+ void desktop(){
+  dismiss();
+  new AlertDialog.Builder(this).setTitle("控制整个 Mac 主屏？")
+   .setMessage("主屏上所有窗口、通知和私人内容都可能显示。触控会操作真实桌面。返回首页结束。")
+   .setNegativeButton("取消",null).setPositiveButton("开始控制",(d,k)->request(obj("cmd","desktop"),r->{
+    id="@desktop";name="Mac 主屏";latest=null;showWindow();
+   })).show();
+ }
+ void remotePanel(){
+  LinearLayout panel=panel("远程操作");
+  String[][] keys={{"全选","selectAll","复制","copy","粘贴","paste","撤销","undo"},
+   {"上翻页","pageUp","下翻页","pageDown","退格","delete","回车","enter"},
+   {"←","left","↑","up","↓","down","→","arrowRight"},
+   {"Esc","escape","Tab","tab","上滑","swipeUp","下滑","swipeDown"}};
+  for(String[] group:keys){
+   LinearLayout row=box(true);add(panel,row,-1,-2,0,8);
+   for(int j=0;j<group.length;j+=2){
+    String key=group[j+1];
+    Button b=pill(group[j],TINT,BLUE,v->remoteKey(key));pad(b,1,4);b.setTextSize(14);
+    add(row,b,0,dp(48),1,4);
+   }
+  }
+  panel.addView(listAction("打开输入法",v->{dismiss();inputText();}));
+  panel.addView(label("复制将 Mac 选中文字放到本机。粘贴会将本机剪贴板文字写到 Mac，最多 32 KB。回车可能发送消息。",14,SECOND,false));
+  showPanel(panel);
+ }
+ void remoteKey(String kind){
+  if(live==null||!live.ready){toast("请等待画面就绪");return;}
+  android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+  JSONObject q=obj("kind",kind);
+  if("paste".equals(kind)){
+   ClipData clip=cm.getPrimaryClip();
+   CharSequence text=clip==null||clip.getItemCount()==0?null:clip.getItemAt(0).getText();
+   if(TextUtils.isEmpty(text)||text.length()>32768){toast("请先复制 32 KB 以内的文字");return;}
+   q=obj("kind","paste","text",text.toString());
+  }
+  if(kind.startsWith("swipe")){
+   q=live.point(live.getWidth()/2f,live.getHeight()/2f);
+   try{q.put("kind","scroll").put("dy",("swipeUp".equals(kind)?-1:1)*Math.max(100,Math.round(live.getHeight()*.65f/live.scale)));}
+   catch(JSONException e){return;}
+  }
+  enqueue(q,r->{
+   if(r.has("error")){toast(r.optString("error"));return;}
+   if("copy".equals(kind)&&r.has("clipboard")&&running){
+    cm.setPrimaryClip(ClipData.newPlainText("掌桌",r.optString("clipboard")));
+    toast("已复制到本机");
+   }
+  });
+ }
  void inputText(){
   WindowView owner=live;
   EditText edit=new EditText(this);edit.setSingleLine();edit.setHint("先点 Mac 窗口内的输入框");
   edit.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
-  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("输入到 Mac").setView(edit)
+  LinearLayout panel=box(false);pad(panel,16,8);panel.addView(edit);
+  CheckBox direct=new CheckBox(this);direct.setText("直接写入（不使用 Mac 剪贴板）");panel.addView(direct);
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("输入到 Mac").setView(panel)
    .setNeutralButton("退格",null).setNegativeButton("取消",null).setPositiveButton("输入",null).create();
   dialog.setOnShowListener(d->{
    Button send=dialog.getButton(DialogInterface.BUTTON_POSITIVE),del=dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
    View.OnClickListener write=v->{
     if(live!=owner||!send.isEnabled()||(v==send&&edit.length()==0))return;
     send.setEnabled(false);del.setEnabled(false);edit.setEnabled(false);
-    enqueue(v==del?obj("kind","delete"):obj("kind","type","text",edit.getText().toString()),r->{
+    enqueue(v==del?obj("kind","delete"):obj("kind",direct.isChecked()?"type":"paste","text",edit.getText().toString()),r->{
      if(!dialog.isShowing())return;
      if(!r.has("error")&&v==send){dialog.dismiss();return;}
      send.setEnabled(true);del.setEnabled(true);edit.setEnabled(true);edit.requestFocus();
@@ -288,14 +401,16 @@ public class Main extends Activity {
   getSharedPreferences("mode",0).edit().putBoolean(key,picture).apply();
   home();open(key,text);
  }
+ boolean autoHD;
  void showWindow(){
+  autoHD=!isDesktop()&&getSharedPreferences("mode",0).getBoolean("hd",false);
   header(name,false);status.setText("连接中");status.setOnClickListener(v->{if(live!=null){live.stop();live.retries=0;live.start();}});
   left.setVisibility(View.GONE);stage.setVisibility(View.VISIBLE);right.setVisibility(View.GONE);
   stage.setBackgroundColor(0xffe8edf3);live=new WindowView(this);add(stage,live,-1,0,1,0);
   foot.removeAllViews();foot.setBackgroundColor(WHITE);pad(foot,7,7);
   LinearLayout row=box(true);foot.addView(row,-1,-2);
   add(row,pill("全览",GRAY,DARK,v->live.focus(-1)),0,dp(46),1,4);
-  add(row,pill("分区",GRAY,DARK,v->{
+  if(!isDesktop())add(row,pill("分区",GRAY,DARK,v->{
    request(obj("cmd","live","id",id,"regions",true),d->{
     if(live==null||!live.stamp.equals(d.optString("stamp")))return;
     JSONArray areas=d.optJSONArray("regions");
@@ -314,9 +429,9 @@ public class Main extends Activity {
     showPanel(panel);
    });
   }),0,dp(46),1,4);
-  add(row,pill("尺寸",GRAY,DARK,v->sizePanel()),0,dp(46),1,4);
+  if(!isDesktop())add(row,pill("尺寸",GRAY,DARK,v->sizePanel()),0,dp(46),1,4);
   add(row,pill("键盘",GRAY,DARK,v->inputText()),0,dp(46),1,4);
-  add(row,pill("控件",TINT,BLUE,v->mode(false)),0,dp(46),1,0);
+  add(row,pill("操作",TINT,BLUE,v->remotePanel()),0,dp(46),1,0);
   for(int i=0;i<row.getChildCount();i++)pad(row.getChildAt(i),1,5);
   refreshLive(obj("cmd","live","id",id,"alerts",true));
  }
@@ -404,8 +519,9 @@ public class Main extends Activity {
  }
  void liveOptions(){
   LinearLayout l=panel(name+" · 实时窗口");
-  l.addView(listAction("切换到原生控件",v->mode(false)));
-  if(latest!=null){
+  l.addView(listAction("剪贴板和远程按键",v->{dismiss();remotePanel();}));
+  if(!isDesktop())l.addView(listAction("切换到原生控件",v->mode(false)));
+  if(!isDesktop()&&latest!=null){
    l.addView(listAction("自定窗口尺寸和比例",v->{dismiss();sizePanel();}));
    if(!virtual)l.addView(listAction("按设备宽度调整 Mac 窗口",v->{
     dismiss();refreshLive(obj("cmd","live","id",id,"fit",true,"layout","local","stamp",live.stamp,
@@ -425,7 +541,7 @@ public class Main extends Activity {
    l.addView(listAction("识别窗口文字",v->recognizeWindow()));
   }
   l.addView(listAction("传输画质 · "+profile.toUpperCase(Locale.ROOT),v->{
-   dismiss();new AlertDialog.Builder(this).setTitle("传输画质 · 当前通过 USB 连接")
+   dismiss();new AlertDialog.Builder(this).setTitle("传输画质 · "+linkLabel)
     .setItems(new String[]{"高清  ·  45 帧上限","均衡  ·  30 帧上限","省流  ·  24 帧上限"},(d,i)->{
      profile=new String[]{"usb","lan","wan"}[i];if(live!=null){live.stop();live.start();}
     }).show();
@@ -433,7 +549,7 @@ public class Main extends Activity {
   l.addView(listAction(live.drag?"恢复滑动浏览":"启用拖拽",v->{live.drag=!live.drag;dismiss();}));
   l.addView(listAction(live.reverseClick?"恢复单击":"轻触时双击",v->{live.reverseClick=!live.reverseClick;dismiss();}));
   l.addView(listAction("关闭窗口画面并返回首页",v->home()));
-  if(latest!=null){
+  if(!isDesktop()&&latest!=null){
    Button quit=listAction("退出 "+name,v->{dismiss();finishRemote();});quit.setTextColor(0xffad252a);l.addView(quit);
   }
   TextView note=txt("单指滑动滚屏，长按右键，双指缩放和平移。放大后单指移动视口。",14,SECOND,false);pad(note,12,10);l.addView(note);
@@ -442,7 +558,7 @@ public class Main extends Activity {
 
  void sync(){
   if(token.isEmpty()||waiting||!running)return;
-  if(live!=null){refreshLive(obj("cmd","live","id",id,"alerts",++livePoll%2==0));return;}
+  if(live!=null){refreshLive(obj("cmd","live","id",id,"alerts",!isDesktop()&&++livePoll%2==0));return;}
   request(obj("cmd","nativeSync","id",id,"known",last),d->{
    popup(d.optJSONObject("popup"));
    if(d.has("rows")&&!id.isEmpty()&&!blocking)render(d);
@@ -534,7 +650,17 @@ public class Main extends Activity {
  }
  void options(){
   if(live!=null){liveOptions();return;}
-  LinearLayout l=panel("更多操作");if(!id.isEmpty())l.addView(listAction("切换到实时窗口",v->mode(true)));toolOptions(l);
+  LinearLayout l=panel("更多操作");
+  if(id.isEmpty()){
+   boolean hd=getSharedPreferences("mode",0).getBoolean("hd",false);
+   l.addView(listAction(hd?"默认高清屏 · 已开启":"默认高清屏 · 未开启",v->{
+    dismiss();getSharedPreferences("mode",0).edit().putBoolean("hd",!hd).apply();
+    toast(hd?"已切换为原窗口":"下次打开应用将自动移到高清副屏，桌面可能闪动");
+   }));
+   l.addView(listAction("连接方式 · "+linkLabel,v->{dismiss();connections();}));
+   l.addView(listAction("控制整个 Mac 主屏",v->desktop()));
+  }
+  if(!id.isEmpty())l.addView(listAction("切换到实时窗口",v->mode(true)));toolOptions(l);
   if(ui!=null){
    appendControls(l,ui.optJSONArray("tools"));
    JSONArray jumps=ui.optJSONArray("jumps");
@@ -606,7 +732,7 @@ public class Main extends Activity {
   home();
  }
  void drawApps(){
-  ui=null;header("  我的 Mac",false);bar.setBackgroundColor(GRAY);
+  ui=null;header("我的 Mac · "+linkLabel,false);bar.setBackgroundColor(GRAY);
   nav.removeAllViews();stage.setBackgroundColor(GRAY);pad(content,18,10);content.removeAllViews();
   for(int i=0;i<apps.length();i++){
    JSONObject a=apps.optJSONObject(i);String k=a.optString("id");

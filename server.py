@@ -5,6 +5,15 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 os.chdir(Path(__file__).resolve().parent)
 os.umask(0o077)
 native='--native' in sys.argv
+lan=sys.argv[sys.argv.index('--lan')+1] if native and '--lan' in sys.argv else None
+if lan:
+ addr=ipaddress.IPv4Address(lan)
+ if not any(addr in ipaddress.ip_network(cidr) for cidr in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','100.64.0.0/10')):
+  raise SystemExit('请选择局域网或私有组网 IPv4 地址')
+network=None
+grant=None
+grant_end=0
+desktop=False
 usb='--usb' in sys.argv or native
 local='--test' in sys.argv or usb
 def out(*cmd): return sp.check_output(cmd,text=True).strip()
@@ -24,6 +33,17 @@ def rpc(q):
  if worker.poll()!=None: raise RuntimeError('请重启掌桌')
  worker.stdin.write(json.dumps(q)+'\n');worker.stdin.flush()
  return json.loads(worker.stdout.readline())
+class SecureServer(ThreadingHTTPServer):
+ # Handshake on the per-connection thread, so a stalled peer cannot block USB.
+ def process_request_thread(self,request,client_address):
+  request.settimeout(10)
+  try:
+   conn=ctx.wrap_socket(request,server_side=True)
+  except (OSError,ssl.SSLError):
+   request.close()
+   return
+  super().process_request_thread(conn,client_address)
+
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a): pass
  def reply(self,data,status=200):
@@ -35,35 +55,55 @@ class Handler(BaseHTTPRequestHandler):
   self.send_header('Content-Security-Policy',"default-src 'none'; connect-src 'self'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
   self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
  def do_GET(self):
+  if native:return self.reply({},404)
   if self.path=='/':
    html=Path('phone.html').read_text().replace('/*VIEWER_CSS*/',Path('viewer.css').read_text()).replace('/*VIEWER_JS*/',Path('viewer.js').read_text())
    return self.reply(html.encode())
   self.reply({},404)
  def do_POST(self):
-  global code,token,last
+  global code,token,last,grant,grant_end,desktop
+  secure=isinstance(self.server,SecureServer)
   if self.path!='/api' or self.headers.get('Origin')!=origin or self.headers.get('Content-Type')!='application/json':return self.reply({},403)
   try:
    n=int(self.headers.get('Content-Length',0))
    if not 0<n<180000:raise ValueError()
    q=json.loads(self.rfile.read(n))
+   if native:q['native']=True
    if native and q.get('cmd')=='video':
     def authorize():
      if token and time.monotonic()-last<1800 and self.headers.get('Authorization')=='Bearer '+token:
-      return rpc(dict(cmd='live',id=q.get('id')))
+      if (q.get('id')=='@desktop')!=desktop:return None
+      return rpc(dict(cmd='live',id=q.get('id'),native=True))
     return live.serve(self,q,authorize)
    with lock:
     now=time.monotonic()
-    if code and now<until and q.get('code')==code:
+    if secure and q.get('cmd')=='resume':
+     supplied=q.get('grant')
+     if not grant or now>=grant_end or not isinstance(supplied,str) or not secrets.compare_digest(grant,supplied):return self.reply({},401)
+     token=secrets.token_urlsafe(32);last=now
+     live.stop();desktop=False
+     return self.reply({'token':token})
+    if not secure and code and now<until and q.get('code')==code:
      token=secrets.token_urlsafe(32);code=None;last=now
      print('已配对',self.client_address[0],flush=True)
-     return self.reply({'token':token})
+     response={'token':token}
+     if network:
+      grant=secrets.token_urlsafe(32);grant_end=now+7*86400
+      response['network']=dict(network,grant=grant)
+     return self.reply(response)
     if "code" in q:return self.reply({"error":"配对码已失效"},401)
     if not token or now-last>1800 or self.headers.get('Authorization')!='Bearer '+token:return self.reply({'error':'请重新启动掌桌并扫码'},401)
     last=now
     if native and q.get('cmd') in ('open','leave','quit','bye','cycle','apps'):live.stop()
     if native and q.get('cmd')=='leave':return self.reply({})
-    if q.get('cmd')=='bye':token=None;return self.reply({})
+    if q.get('cmd')=='bye':token=grant=None;desktop=False;return self.reply({})
     if native:
+     if q.get('cmd') in ('open','apps','leave','quit'):desktop=False
+     if q.get('cmd')=='desktop':
+      live.stop();desktop=True
+      return self.reply({})
+     if q.get('id')=='@desktop' and (not desktop or q.get('cmd') not in ('live','touch') or 'fit' in q):return self.reply({},403)
+     if q.get('cmd') in ('live','touch') and (q.get('id')=='@desktop')!=desktop:return self.reply({},403)
      if q.get('cmd') not in ('nativeSync','apps','open','action','alerts','quit','menu','visual','live','touch','cycle'):return self.reply({},400)
      q['native']=True
      q['mirror']=q.get('cmd')=='open' and q.get('picture') is True
@@ -72,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
      if q.get('cmd')=='live' and q.get('regions') is True:
       return self.reply(rpc(dict(cmd='live',id=q.get('id'),regions=True)))
      if q.get('cmd')=='live':
-      d=rpc(dict(cmd='live',id=q.get('id')))
+      d=rpc(dict(cmd='live',id=q.get('id'),native=True))
       if 'error' in d or d.get('closed'):
        live.stop()
        return self.reply(d)
@@ -81,8 +121,8 @@ class Handler(BaseHTTPRequestHandler):
         if q.get('stamp')!=d.get('stamp'):return self.reply({'error':'窗口已变化，请重新选择'})
         if not live.move(d,q):return self.reply({'error':'窗口或显示器不支持此次调整，请检查 Mac 窗口状态'})
        else:live.stop()
-       d=rpc(dict(cmd='live',id=q.get('id')))
-      if q.get('alerts'):
+       d=rpc(dict(cmd='live',id=q.get('id'),native=True))
+      if q.get('alerts') and not desktop:
        popup=rpc(dict(cmd='alerts',native=True,quick=True))
        if popup:d['popup']=popup
       return self.reply(live.observe(d))
@@ -100,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
    self.reply(res)
   except Exception:self.reply({'error':'请求失败，请刷新或重启掌桌'},400)
 def pair_native():
- global token,code,until,adb
+ global token,code,until,adb,grant,desktop
  ids=[x.split()[0] for x in out('adb','devices').splitlines() if x.endswith('\tdevice') and not x.startswith('emulator-') and ':' not in x]
  if len(ids)!=1:raise RuntimeError("请只连接一台已授权 USB 调试的 Android 设备")
  adb=['adb','-s',ids[0]]
@@ -109,7 +149,7 @@ def pair_native():
  sp.run(adb+['reverse',f'tcp:{port}',f'tcp:{port}'],check=True)
  with lock:
   live.stop()
-  token=None
+  token=grant=None;desktop=False
   code=secrets.token_urlsafe(32)
   until=time.monotonic()+300
   sp.run(adb+['shell','am','start','-n','local.palmdesk.client/.Main','--es','pair',code],stdout=sp.DEVNULL,check=True)
@@ -121,14 +161,17 @@ if native:
  if os.path.exists(control):
   try:
    with socket.socket(socket.AF_UNIX) as client:
-    client.settimeout(10);client.connect(control);client.sendall(b'pair')
+    client.settimeout(10);client.connect(control);client.sendall(b'net!' if lan else b'pair')
     print(client.recv(512).decode())
    sys.exit(0)
   except ConnectionRefusedError:os.unlink(control)
  class Reconnect(socketserver.BaseRequestHandler):
   def handle(self):
    self.request.settimeout(2)
-   if self.request.recv(4)!=b'pair':return
+   command=self.request.recv(4)
+   if command==b'net!' and not network:
+    self.request.sendall('已运行 USB 服务，请先停止再启动网络版'.encode());return
+   if command not in (b'pair',b'net!'):return
    try:
     pair_native();self.request.sendall('已重新连接掌桌原生'.encode())
    except Exception as e:self.request.sendall(('无法配对，请检查 USB 设备和安装状态').encode())
@@ -136,10 +179,20 @@ with tempfile.TemporaryDirectory() as tmp:
  d=Path(tmp)
  cfg=d/'conf'
  cfg.write_text(f'[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN={ip}\n[ext]\nsubjectAltName=IP:{ip}\nbasicConstraints=CA:FALSE\n')
- sp.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509','-days','2','-config',cfg,'-keyout',d/'key','-out',d/'cert'],stderr=sp.DEVNULL,check=True)
+ sp.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509','-days','8' if lan else '2','-config',cfg,'-keyout',d/'key','-out',d/'cert'],stderr=sp.DEVNULL,check=True)
  ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(d/'cert',d/'key')
  srv=ThreadingHTTPServer((ip,port),Handler)
  if not usb:srv.socket=ctx.wrap_socket(srv.socket,server_side=True)
+ net=None
+ if lan:
+  ctx.minimum_version=ssl.TLSVersion.TLSv1_2
+  pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert((d/'cert').read_text())).hexdigest()
+  net=SecureServer((lan,18996),Handler)
+  network={'host':lan,'port':18996,'pin':pin}
+  relay=state/'relay-host'
+  if relay.is_file():network['remote']=relay.read_text().strip().split('@')[-1]
+  print('掌桌 HTTPS',lan,18996,'仅接受已通过 USB 配对的设备',flush=True)
+  threading.Thread(target=net.serve_forever,daemon=True).start()
  worker=sp.Popen(['./bridge'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
  url=origin+'/#'+code
  if native:
@@ -167,6 +220,7 @@ with tempfile.TemporaryDirectory() as tmp:
  try:srv.serve_forever()
  except KeyboardInterrupt:pass
  finally:
+  if net:net.shutdown();net.server_close()
   if native:live.stop()
   worker.terminate();srv.server_close()
   if native:

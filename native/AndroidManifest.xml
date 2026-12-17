@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.palmdesk.client" android:versionCode="9" android:versionName="0.9.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.palmdesk.client" android:versionCode="10" android:versionName="0.10">
  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
  <uses-permission android:name="android.permission.INTERNET"/>
  <application android:label="掌桌" android:allowBackup="false" android:icon="@drawable/icon" android:theme="@style/Palm" android:usesCleartextTraffic="true">

@@ -509,7 +509,46 @@ func cycleWindow(_ a:NSRunningApplication,_ target:AppWindow)->Bool{
  }
  return false
 }
-func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=false)->Row{
+// Clipboard traffic is explicit. Do not overwrite a newer copy made during paste.
+func macKey(_ pid:pid_t,_ code:CGKeyCode,_ flags:CGEventFlags=[]){
+ for down in [true,false]{
+  let event=CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:down)
+  event?.flags=flags
+  event?.postToPid(pid)
+ }
+}
+func pasteText(_ text:String,_ pid:pid_t,_ field:AX)->Row{
+ guard !text.isEmpty,text.utf8.count<=32768,!text.contains("\0") else{return fail("请使用 32 KB 以内的文字")}
+ let board=NSPasteboard.general
+ let before=board.changeCount
+ var saved=[NSPasteboardItem](),total=0
+ for item in board.pasteboardItems ?? []{
+  let copy=NSPasteboardItem()
+  for type in item.types{
+   guard let data=item.data(forType:type),data.count<=8*1024*1024-total,copy.setData(data,forType:type)
+   else{return fail("Mac 剪贴板内容过大或无法暂存，请改用直接写入")}
+   total+=data.count
+  }
+  saved.append(copy)
+ }
+ let ax=AXUIElementCreateApplication(pid)
+ guard board.changeCount==before,ws.frontmostApplication?.processIdentifier==pid,
+       let focused=get(ax,"AXFocusedUIElement"),CFEqual(focused as CFTypeRef,field) else{return fail("焦点或剪贴板已改变，请重试")}
+ board.clearContents()
+ let copied=board.setString(text,forType:.string)
+ let owned=board.changeCount
+ defer{
+  if board.changeCount==owned{
+   board.clearContents()
+   if !saved.isEmpty{board.writeObjects(saved)}
+  }
+ }
+ guard copied else{return fail("无法暂存文字")}
+ macKey(pid,9,.maskCommand)
+ RunLoop.current.run(until:Date(timeIntervalSinceNow:0.24))
+ return [:]
+}
+func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=false,desktop:Bool=false)->Row{
  guard AXIsProcessTrusted() else{return fail("请先授予辅助功能权限")}
  guard nativePoint || (lastFrame==w.stamp && q["stamp"] as? String==lastFrame && Date().timeIntervalSince(lastTime)<4) else{return fail("窗口位置已变，请再点一次")}
  let pid=a.processIdentifier
@@ -517,8 +556,38 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  a.activate(options:[])
  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.13))
  }
- guard ws.frontmostApplication?.processIdentifier==pid,windowsFor(pid).first?.stamp==w.stamp else{return fail("请等待目标窗口回到前台")}
+ guard ws.frontmostApplication?.processIdentifier==pid,desktop || windowsFor(pid).first?.stamp==w.stamp else{return fail("请等待目标窗口回到前台")}
  let kind=q["kind"] as? String ?? ""
+ if q["native"] as? Bool==true,["copy","paste","selectAll","undo","enter","escape","left","arrowRight","up","down","pageUp","pageDown","tab"].contains(kind){
+  let ax=AXUIElementCreateApplication(pid)
+  guard let win=get(ax,"AXFocusedWindow"),CFGetTypeID(win as CFTypeRef)==AXUIElementGetTypeID(),
+        let bounds=axBox(win as! AX),desktop ? w.rect.intersects(bounds) : bounds.equalTo(w.rect),
+        let item=get(ax,"AXFocusedUIElement"),CFGetTypeID(item as CFTypeRef)==AXUIElementGetTypeID()
+        else{return fail("先在目标窗口点选输入位置")}
+  let field=item as! AX
+  guard !str(field,"AXSubrole").contains("Secure"),get(field,"AXProtectedContent") as? Bool != true,
+        ws.frontmostApplication?.processIdentifier==pid else{return fail("受保护的输入框或已切换焦点")}
+  if kind=="paste"{return pasteText(q["text"] as? String ?? "",pid,field)}
+  if kind=="copy"{
+   var text=str(field,"AXSelectedText")
+   if text.isEmpty{
+    let board=NSPasteboard.general,old=board.changeCount
+    macKey(pid,8,.maskCommand)
+    for _ in 0..<20{
+     RunLoop.current.run(until:Date(timeIntervalSinceNow:0.02))
+     if board.changeCount != old{break}
+    }
+    guard board.changeCount != old,ws.frontmostApplication?.processIdentifier==pid else{return fail("先选中要复制的文字")}
+    text=board.string(forType:.string) ?? ""
+   }
+   guard !text.isEmpty,text.utf8.count<=32768 else{return fail("请选中 32 KB 以内的文字")}
+   return ["clipboard":text]
+  }
+  let keys:[String:CGKeyCode]=["selectAll":0,"undo":6,"enter":36,"escape":53,"left":123,"arrowRight":124,"up":126,"down":125,"pageUp":116,"pageDown":121,"tab":48]
+  guard let code=keys[kind] else{return fail("按键不可用")}
+  macKey(pid,code,["selectAll","undo"].contains(kind) ? .maskCommand:[])
+  return [:]
+ }
  if kind=="type" || kind=="delete"{
  let ax=AXUIElementCreateApplication(pid)
  guard let item=get(ax,"AXFocusedUIElement"),CFGetTypeID(item as CFTypeRef)==AXUIElementGetTypeID() else{return fail("请先点击窗口内的输入框")}
@@ -527,7 +596,7 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  let text=q["text"] as? String ?? ""
  guard kind=="delete" || (!text.isEmpty && text.utf16.count<=1500 && !text.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)})) else{return fail("请输入 1500 字符以内的单行文字")}
  guard let win=get(ax,"AXFocusedWindow"),CFGetTypeID(win as CFTypeRef)==AXUIElementGetTypeID(),
-       let bounds=axBox(win as! AX),abs(bounds.minX-w.rect.minX)<3,abs(bounds.minY-w.rect.minY)<3,
+       let bounds=axBox(win as! AX),desktop ? w.rect.intersects(bounds) : (abs(bounds.minX-w.rect.minX)<3 && abs(bounds.minY-w.rect.minY)<3),
        let focus=get(ax,"AXFocusedUIElement"),CFEqual(focus as CFTypeRef,field),
        ws.frontmostApplication?.processIdentifier==pid else{return fail("焦点已改变，请重新点选输入框")}
  if kind=="type"{
@@ -553,6 +622,7 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  }
  guard let start=point(q) else{return fail("坐标超出窗口")}
  func hit(_ pt:CGPoint)->Bool{
+ if desktop{return w.rect.contains(pt)}
  let list=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [Row] ?? []
  let top=list.first{entry in
  guard let layer=entry["kCGWindowLayer"] as? Int,layer>=0,layer<20,let b=entry["kCGWindowBounds"] as? Row,let bounds=CGRect(dictionaryRepresentation:b as CFDictionary),bounds.contains(pt),(entry["kCGWindowAlpha"] as? Double ?? 1)>0 else{return false}
@@ -572,8 +642,10 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  let ev=CGEvent(mouseEventSource:nil,mouseType:t,mouseCursorPosition:p,mouseButton:right ? .right:.left)
  ev?.flags=[]
  ev?.setIntegerValueField(.mouseEventClickState,value:n)
+ if !desktop{
  ev?.setIntegerValueField(.mouseEventWindowUnderMousePointer,value:Int64(w.number))
  ev?.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,value:Int64(w.number))
+ }
  ev?.post(tap:.cghidEventTap)
  }
  if kind=="scroll"{
@@ -632,6 +704,18 @@ func regions(_ app:NSRunningApplication,_ window:AppWindow)->[Row]{
 }
 
 func mirror(_ q:Row)->Row{
+ if q["native"] as? Bool==true,q["id"] as? String=="@desktop"{
+  let did=CGMainDisplayID(),r=CGDisplayBounds(did)
+  let w=AppWindow(number:did,rect:r)
+  guard CGPreflightScreenCaptureAccess(),let front=ws.frontmostApplication,front.activationPolicy == .regular else{return fail("请解锁 Mac 并切换到普通应用")}
+  if q["cmd"] as? String=="live"{
+   lastFrame=w.stamp;lastTime=Date()
+   return ["stamp":w.stamp,"pid":0,"window":did,"width":Int(r.width),"height":Int(r.height)]
+  }
+  if q["cmd"] as? String=="touch"{return interact(front,w,q,desktop:true)}
+  return fail("桌面模式不支持此操作")
+ }
+
  if q["cmd"] as? String=="live",let a=current,a.isTerminated,a.bundleIdentifier==q["id"] as? String{return ["closed":true]}
  guard let a=current,a.bundleIdentifier==q["id"] as? String,!a.isTerminated else{return fail("应用已关闭，请返回重开")}
  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.002))

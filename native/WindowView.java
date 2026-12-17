@@ -108,7 +108,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
    }
   }else if(!multi&&stamp.equals(downStamp)){
    float dx=x-downX,dy=y-downY;
-   if(!drag&&zoom<=1.01&&(scrolling||Math.hypot(dx,dy)>=host.dp(8))&&
+   if(!drag&&(!multi&&e.getPointerCount()==1)&&(scrolling||Math.hypot(dx,dy)>=host.dp(8))&&
       (a==MotionEvent.ACTION_MOVE||a==MotionEvent.ACTION_UP)){
     scrolling=true;
     if(a==MotionEvent.ACTION_UP||e.getEventTime()-lastScroll>=24){
@@ -123,7 +123,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
    }
    if(a==MotionEvent.ACTION_MOVE){
     if(drag&&path.length()<46)path.put(point(x,y));
-    else if(!drag&&zoom>1.01){left=oldLeft+dx;top=oldTop+dy;transform();}
+
    }else if(a==MotionEvent.ACTION_UP){
     JSONObject target=point(downX,downY);
     try{
