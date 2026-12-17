@@ -26,9 +26,19 @@ struct Pair: Codable {
         guard status==errSecSuccess || (status==errSecDuplicateItem && SecItemUpdate(Self.item as CFDictionary,fields as CFDictionary)==errSecSuccess) else{throw Problem("钥匙串写入失败，请检查签名")}
     }
 }
+// Direct and relay URLs represent the same phone. Refresh once for concurrent 401s.
+final class SessionKeys {
+    var token=""
+    var grant:String?
+    var renewal:Task<String,Error>?
+}
 final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     let url:URL, pin:String, profile:String
-    var auth=""
+    var keys=SessionKeys()
+    var auth:String {
+        get{keys.token}
+        set{keys.token=newValue}
+    }
     lazy var session:URLSession = {
         let config=URLSessionConfiguration.ephemeral
         config.urlCache=nil
@@ -43,6 +53,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         let host=loopback != nil ? "127.0.0.1":(wan ? pair.remote ?? "":pair.host)
         guard host.range(of:"^[A-Za-z0-9.-]{1,253}$",options:.regularExpression) != nil,
               pair.pin.count==64, let endpoint=URL(string:"https://\(host):\(loopback ?? 18996)/api") else{throw Problem("配对地址无效")}
+        keys.grant=pair.grant
         url=endpoint;pin=pair.pin;profile=loopback != nil ? "direct":(wan ? "remote":"lan")
     }
     func urlSession(_ session:URLSession,didReceive challenge:URLAuthenticationChallenge,completionHandler done:@escaping(URLSession.AuthChallengeDisposition,URLCredential?)->Void){
@@ -63,12 +74,49 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         r.httpBody=try JSONSerialization.data(withJSONObject:row)
         return r
     }
-    func post(_ row:Row) async throws->Row{
+    @MainActor func exchange(_ row:Row) async throws -> (Int,Row) {
         let (bytes,response)=try await session.data(for:request(row))
-        guard (response as? HTTPURLResponse)?.statusCode==200,
-              let result=try JSONSerialization.jsonObject(with:bytes) as? Row else{throw Problem("会话失效，请重新连接或扫码")}
+        guard let http=response as? HTTPURLResponse else{throw Problem("没有收到 Mac 响应")}
+        if http.statusCode==401{return (401,[:])}
+        guard let result=(try? JSONSerialization.jsonObject(with:bytes)) as? Row else{
+            throw Problem("服务响应异常（HTTP \(http.statusCode)），请检查连接地址")
+        }
         if let e=result["error"] as? String{throw Problem(e)}
-        return result
+        guard http.statusCode==200 else{throw Problem("Mac 拒绝请求（HTTP \(http.statusCode)）")}
+        return (http.statusCode,result)
+    }
+    @MainActor func post(_ row:Row) async throws->Row{
+        let original=auth
+        let (status,result)=try await exchange(row)
+        if status != 401{return result}
+        let cmd=row["cmd"] as? String ?? ""
+        if cmd=="iosPair"{throw Problem("二维码已使用或过期。已有配对请直接连接，否则在 Mac 重新生成二维码")}
+        guard cmd != "resume",let grant=keys.grant,!original.isEmpty else{
+            throw Problem("Mac 未接受配对凭据，请确认连接的是原来的 Mac 并重新扫码")
+        }
+        if auth==original{
+            if keys.renewal==nil{
+                keys.renewal=Task { @MainActor in
+                    defer{keys.renewal=nil}
+                    let (_,reply)=try await exchange(["cmd":"resume","grant":grant])
+                    guard let fresh=reply["token"] as? String,!fresh.isEmpty else{
+                        throw Problem("配对已被替换或过期，请在 Mac 重新生成二维码")
+                    }
+                    keys.token=fresh
+                    return fresh
+                }
+            }
+            _=try await keys.renewal?.value
+        }
+        try Task.checkCancellation()
+        // Never repeat an input, dialog press, app launch or other mutation.
+        guard ["probe","appState","apps","live","monitor"].contains(cmd),
+              row["press"]==nil,row["fit"]==nil else{
+            throw Problem("连接已恢复，请重新确认刚才的操作")
+        }
+        let (retry,reply)=try await exchange(row)
+        guard retry != 401 else{throw Problem("连接仍未恢复，请返回首页重新连接")}
+        return reply
     }
     func stop(){
         stream?.cancel();stream=nil;decoder=nil;failed=nil

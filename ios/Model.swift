@@ -50,7 +50,7 @@ struct AppItem:Identifiable {
                 if let code=pair.ticket{
                     r=try await client.post(["cmd":"iosPair","ticket":code])
                     guard let grant=r["grant"] as? String else{throw Problem("请重新扫码")}
-                    updated.ticket=nil;updated.grant=grant
+                    updated.ticket=nil;updated.grant=grant;client.keys.grant=grant
                     try updated.store();saved=updated
                 }else{
                     r=try await client.post(["cmd":"resume","grant":pair.grant ?? ""])
@@ -156,6 +156,9 @@ struct AppItem:Identifiable {
                 failures=0
             }catch{
                 guard !Task.isCancelled,generation==ticket else{return}
+                if let issue=error as? Problem,issue.localizedDescription.contains("控制权"){
+                    home();report(issue);return
+                }
                 if useRelay(){return}
                 failures+=1
                 if failures>=4{disconnect();report(error);return}

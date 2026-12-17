@@ -25,7 +25,7 @@ enum Direct {
             let port=await background{var c=Array(text.utf8CString);return Int(PalmAnswer(&c))}
             guard port>0 else{return nil}
             let client=try Link(pair,wan:false,loopback:port)
-            local=client;client.auth=relay.auth
+            local=client;client.keys=relay.keys
             let probe=try await client.post(["cmd":"probe"])
             if probe["ok"] as? Bool==true{return client}
         }catch{local?.close();stop();return nil}
