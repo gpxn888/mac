@@ -5,13 +5,20 @@ import AVFoundation
     @MainActor static func main() async throws{
         _ = NSApplication.shared
         let p=try JSONDecoder().decode(Pair.self,from:Data(readLine()!.utf8))
-        let client=try Link(p,wan:false)
+        var client=try Link(p,wan:false)
         defer{client.close()}
         let r=try await client.post(["cmd":"iosPair","ticket":p.ticket!])
         guard let grant=r["grant"] as? String else{throw Problem("pair")}
         let resumed=try await client.post(["cmd":"resume","grant":grant])
         client.auth=resumed["token"] as! String
         print("TLS pin, pairing and resume OK")
+        #if RTC
+        let relay=client
+        guard let direct=await Direct.connect(relay,p) else{throw Problem("RTC failed")}
+        client=direct
+        defer{relay.close();Direct.stop()}
+        print("WebRTC peer authenticated")
+        #endif
         let id="test.palm.text"
         let catalog=try await client.post(["cmd":"apps","compactIcons":true])
         guard (catalog["apps"] as? [Row])?.contains(where:{$0["id"] as? String==id})==true else{throw Problem("fixture missing")}

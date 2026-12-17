@@ -12,7 +12,11 @@ struct Home:View{
     @State private var scan=false
     @State private var search=""
     @State private var quit:AppItem?
-    var body:some View{
+    var taskKey:String {
+        let key=d.active?.id ?? ""
+        return "\(d.ticket)-\(d.connected)-\(key)-\(phase)"
+    }
+    var page:some View{
         NavigationStack{
             ZStack{
                 Color(uiColor:.systemGroupedBackground).ignoresSafeArea()
@@ -27,7 +31,9 @@ struct Home:View{
         .tint(.teal)
         .onAppear{Notifications.desk=d;d.returnToWatch()}
         .onOpenURL{url in if url.absoluteString=="palmdesk://watch"{Notifications.pending=true;d.returnToWatch()}}
-        .task(id:"\(d.ticket)-\(d.connected)-\(d.active?.id ?? "")-\(phase)"){
+    }
+    var body:some View{
+        page.task(id:taskKey){
             if phase == .active && d.connected{await d.watch()}
         }
         .onChange(of:phase){state in
