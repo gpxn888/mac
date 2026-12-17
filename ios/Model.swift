@@ -40,7 +40,7 @@ struct AppItem:Identifiable {
         guard !busy else{return}
         busy=true;error="";status="正在连接…"
         Task {
-            defer{busy=false;returnToWatch()}
+            defer{busy=false;if connected{returnToWatch()}else{Notifications.pending=false}}
             do {
                 let client=try Link(pair,wan:wan)
                 link?.close();link=client
@@ -94,13 +94,15 @@ struct AppItem:Identifiable {
             do{try await list(client)}catch{disconnect();report(error)}
         }
     }
-    func open(_ item:AppItem){
+    func open(_ item:AppItem,focusPID:Int?=nil,focusWindow:Int?=nil){
         guard let client=link,!busy else{return}
         reset();busy=true
         Task{
             defer{busy=false}
             do{
-                _=try await client.post(["cmd":"open","picture":true,"id":item.id])
+                var request:Row=["cmd":"open","picture":true,"id":item.id]
+                if let focusPID,let focusWindow{request["targetPid"]=focusPID;request["targetWindow"]=focusWindow}
+                _=try await client.post(request)
                 active=item
             }catch{report(error)}
         }
@@ -141,6 +143,9 @@ struct AppItem:Identifiable {
                 }
                 if dialog==nil && !menu {
                     let r=try await client.post(["cmd":"monitor","active":active?.id ?? "","watch":followed.map{[$0]} ?? []])
+                    if followed != nil,let failure=r["iosPushError"] as? Int,failure != 0{
+                        watchInfo="推送未送达，请检查 Mac 配置（"+String(failure)+"）"
+                    }
                     await refreshWatch(r)
                     guard generation==ticket,!Task.isCancelled else{return}
                     let events=r["dialogs"] as? [Row] ?? []

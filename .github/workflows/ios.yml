@@ -2,12 +2,13 @@ name: Build iOS
 on:
   workflow_dispatch:
   push:
-    paths: ['ios/**', 'peer/**', '.github/workflows/ios.yml']
+    branches: [main]
+    paths: ['ios/*.swift', 'ios/Island/**', 'ios/build.sh', 'ios/Info.plist', 'peer/**', '.github/workflows/ios.yml']
 permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4

@@ -45,15 +45,20 @@ extension Desk {
         guard Notifications.pending,!busy,let a=WindowLive.activities.first else{return}
         Notifications.pending=false
         if !connected,let p=saved{Notifications.pending=true;connect(p,wan:UserDefaults.standard.bool(forKey:"useWAN") && p.remote != nil);return}
-        if let item=apps.first(where:{$0.id==a.attributes.appID}),active?.id != item.id{open(item)}
+        if let item=apps.first(where:{$0.id==a.attributes.appID}),item.running,
+           let target=UserDefaults.standard.dictionary(forKey:"watch"),
+           let pid=target["pid"] as? Int,let window=target["window"] as? Int{
+            ignored=""
+            open(item,focusPID:pid,focusWindow:window)
+        }
     }
     func startWatch(){
-        guard let item=active,let target=currentTarget,ready else{return}
+        guard let item=active,let target=currentTarget,let win=target["window"] as? Int,ready else{return}
         guard ActivityAuthorizationInfo().areActivitiesEnabled else{error="请在系统设置启用实时活动";return}
         Task{
             do{
                 await endWatch()
-                let attributes=WindowAttributes(name:item.name,appID:item.id,window:target["window"] as! Int)
+                let attributes=WindowAttributes(name:item.name,appID:item.id,window:win)
                 let state=WindowAttributes.ContentState(state:"关注中",preview:"等待窗口变化",pending:false)
                 let content=ActivityContent(state:state,staleDate:Date().addingTimeInterval(180))
                 let a:WindowLive

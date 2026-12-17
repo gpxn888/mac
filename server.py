@@ -104,7 +104,10 @@ class Handler(BaseHTTPRequestHandler):
       return self.reply({},401)
      last=time.monotonic()
      q['_session']=self.headers.get('Authorization')
-    return self.reply(monitor(q))
+    result=monitor(q)
+    if secure and push and push.current and q.get('watch'):
+     result['iosPushError']=push.failure
+    return self.reply(result)
    if secure and q.get('cmd')=='peer' and peer:
     with lock:
      if not token or time.monotonic()-last>=1800 or self.headers.get('Authorization')!='Bearer '+token:
