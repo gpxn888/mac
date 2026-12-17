@@ -27,20 +27,47 @@ port=18995 if native else 18994 if usb else 18993 if local else 18992
 origin=f'http://{ip}:{port}' if usb else f'https://{ip}:{port}'
 code=secrets.token_urlsafe(32)
 until=time.monotonic()+300
-token=None
-last=0
+# One session per independent pairing. Only an explicit open/desktop takes control.
+sessions={}
+owner=None
+phone_peer=None
+
+def issue(role):
+ credential=secrets.token_urlsafe(32)
+ sessions[role]=(credential,time.monotonic())
+ return credential
+
+def identify(header):
+ if not header or not header.isascii():return None
+ now=time.monotonic()
+ for role,(credential,seen) in list(sessions.items()):
+  if now-seen>=1800:
+   del sessions[role]
+  elif secrets.compare_digest(header,'Bearer '+credential):
+   sessions[role]=(credential,now)
+   return role
+ return None
+
+def release(role):
+ global owner,desktop
+ if owner==role:
+  if live:live.stop()
+  desktop=False
+  owner=None
+
 lock=threading.Lock()
 from live_host import LiveHost
 live=LiveHost(lock) if native else None
 watch_lock=threading.Lock()
-observer=None
+observers={}
 def monitor(q):
- global observer
  with watch_lock:
   with lock:
-   if not token or q.pop('_session',None)!='Bearer '+token:return {'error':'连接已改变'}
+   role=identify(q.pop('_session',None))
+   if not role:return {'error':'连接已改变'}
+  observer=observers.get(role)
   if observer is None or observer.poll() is not None:
-   observer=sp.Popen(['./watcher'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+   observer=observers[role]=sp.Popen(['./watcher'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
   observer.stdin.write(json.dumps(q)+'\n');observer.stdin.flush()
   return json.loads(observer.stdout.readline())
 def rpc(q):
@@ -90,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
    return self.reply(html.encode())
   self.reply({},404)
  def do_POST(self):
-  global code,token,last,grant,grant_end,desktop
+  global code,owner,grant,grant_end,desktop
   secure=isinstance(self.server,SecureServer)
   if self.path!='/api' or self.headers.get('Origin')!=origin or self.headers.get('Content-Type')!='application/json':return self.reply({},403)
   try:
@@ -98,30 +125,29 @@ class Handler(BaseHTTPRequestHandler):
    if self.headers.get('Transfer-Encoding') or not 0<n<180000:raise ValueError()
    q=json.loads(self.rfile.read(n))
    if native:q['native']=True
-   if secure and push and q.get('cmd')=='webAlert':
+   auth=self.headers.get('Authorization')
+   cmd=q.get('cmd')
+   if secure and push and cmd=='webAlert':
     with lock:
-     if not token or time.monotonic()-last>=1800 or self.headers.get('Authorization')!='Bearer '+token:
-      return self.reply({},401)
-     last=time.monotonic()
+     if identify(auth)!='ios':return self.reply({},401)
     return self.reply(push.web.configure(q))
-   if native and q.get('cmd')=='monitor':
+   if native and cmd=='monitor':
     with lock:
-     if not token or time.monotonic()-last>=1800 or self.headers.get('Authorization')!='Bearer '+token:
-      return self.reply({},401)
-     last=time.monotonic()
-     q['_session']=self.headers.get('Authorization')
+     if not identify(auth):return self.reply({},401)
+     q['_session']=auth
     result=monitor(q)
     if secure and push and push.current and q.get('watch'):
      result['iosPushError']=push.failure
     return self.reply(result)
-   if secure and q.get('cmd')=='peer' and peer:
+   if secure and cmd=='peer' and peer:
     with lock:
-     if not token or time.monotonic()-last>=1800 or self.headers.get('Authorization')!='Bearer '+token:
-      return self.reply({},401)
-    return self.reply(peer.answer(q.get('offer')))
-   if native and q.get('cmd')=='video':
+     role=identify(auth)
+     if not role:return self.reply({},401)
+     route=phone_peer if role=='ios' and phone_peer else peer
+    return self.reply(route.answer(q.get('offer')))
+   if native and cmd=='video':
     def authorize():
-     if token and time.monotonic()-last<1800 and self.headers.get('Authorization')=='Bearer '+token:
+     if owner and identify(auth)==owner:
       if (q.get('id')=='@desktop')!=desktop:return None
       return rpc(dict(cmd='live',id=q.get('id'),native=True))
     return live.serve(self,q,authorize)
@@ -130,21 +156,19 @@ class Handler(BaseHTTPRequestHandler):
     if secure and self.server is net and iphone and q.get('cmd')=='iosPair':
      secret=iphone.exchange(q.get('ticket'))
      if not secret:return self.reply({},401)
-     token=secrets.token_urlsafe(32);last=now
-     live.stop();desktop=False
-     return self.reply({'token':token,'grant':secret})
+     release('ios')
+     return self.reply({'token':issue('ios'),'grant':secret})
     if secure and q.get('cmd')=='resume':
      supplied=q.get('grant')
      if not isinstance(supplied,str) or not supplied.isascii():return self.reply({},401)
-     if iphone and iphone.valid(supplied):pass
+     role='android'
+     if iphone and iphone.valid(supplied):role='ios'
      elif pairing:
       if not pairing.valid(supplied):return self.reply({},401)
      elif not grant or now>=grant_end or not secrets.compare_digest(grant,supplied):return self.reply({},401)
-     token=secrets.token_urlsafe(32);last=now
-     live.stop();desktop=False
-     return self.reply({'token':token,'peer':bool(peer),'fastInput':True,'monitor':True})
+     return self.reply({'token':issue(role),'peer':bool(peer),'fastInput':True,'monitor':True})
     if not secure and code and now<until and q.get('code')==code:
-     token=secrets.token_urlsafe(32);code=None;last=now
+     token=issue('android' if native else 'browser');code=None
      print('已配对',self.client_address[0],flush=True)
      response={'token':token,'fastInput':True,'monitor':True}
      if network:
@@ -152,22 +176,34 @@ class Handler(BaseHTTPRequestHandler):
       response['network']=dict(network,grant=grant)
      return self.reply(response)
     if "code" in q:return self.reply({"error":"配对码已失效"},401)
-    if not token or now-last>1800 or self.headers.get('Authorization')!='Bearer '+token:return self.reply({'error':'请重新启动掌桌并扫码'},401)
-    last=now
-    if secure and push and q.get('cmd')=='iosWatch':
+    role=identify(auth)
+    if not role:return self.reply({'error':'登录已过期，请重新连接'},401)
+    if secure and push and cmd=='iosWatch':
+     if role!='ios':return self.reply({},403)
      return self.reply(push.configure(q))
-    if native and q.get("cmd")=="probe":return self.reply({"ok":True})
-    if native and q.get('cmd') in ('open','leave','quit','bye','cycle','apps'):live.stop()
-    if native and q.get('cmd')=='leave':return self.reply({})
-    if q.get('cmd')=='bye':
-     if pairing:pairing.revoke()
-     if peer:peer.stop()
-     token=grant=None;desktop=False;return self.reply({})
+    if native and cmd=='probe':return self.reply({"ok":True})
+    if cmd=='bye':
+     release(role)
+     sessions.pop(role,None)
+     if role=='ios':
+      if iphone:iphone.revoke()
+      if phone_peer:phone_peer.stop()
+     else:
+      if pairing:pairing.revoke()
+      if peer:peer.stop()
+      grant=None
+     return self.reply({})
     if native:
-     if q.get('cmd') in ('open','apps','leave','quit'):desktop=False
-     if q.get('cmd')=='desktop':
-      live.stop();desktop=True
-      return self.reply({})
+     if cmd in ('open','desktop'):
+      live.stop();owner=role;desktop=cmd=='desktop'
+      if desktop:return self.reply({})
+     elif cmd in ('apps','leave','quit'):
+      release(role)
+      if cmd=='leave':return self.reply({})
+     elif cmd in ('live','touch','cycle','action','menu','visual') or (cmd=='nativeSync' and q.get('id')):
+      if owner!=role:
+       return self.reply({'error':'窗口控制权已切换，请在首页重新打开应用','closed':True})
+      if cmd=='cycle':live.stop()
      if q.get('id')=='@desktop' and (not desktop or q.get('cmd') not in ('live','touch') or 'fit' in q):return self.reply({},403)
      if q.get('cmd') in ('live','touch') and (q.get('id')=='@desktop')!=desktop:return self.reply({},403)
      if q.get('cmd') not in ('nativeSync','apps','appState','open','action','alerts','quit','menu','visual','live','touch','cycle'):return self.reply({},400)
@@ -212,7 +248,7 @@ class NetworkHandler(Handler):
  protocol_version='HTTP/1.1'
 
 def pair_native():
- global token,code,until,adb,grant,desktop
+ global code,until,adb,grant
  ids=[x.split()[0] for x in out('adb','devices').splitlines() if x.endswith('\tdevice') and not x.startswith('emulator-') and ':' not in x]
  if len(ids)!=1:raise RuntimeError("请只连接一台已授权 USB 调试的 Android 设备")
  adb=['adb','-s',ids[0]]
@@ -220,8 +256,9 @@ def pair_native():
   raise RuntimeError("请先在平板上安装 native/PalmDesk.apk")
  sp.run(adb+['reverse',f'tcp:{port}',f'tcp:{port}'],check=True)
  with lock:
-  live.stop()
-  token=grant=None;desktop=False
+  release('android')
+  sessions.pop('android',None)
+  grant=None
   code=secrets.token_urlsafe(32)
   until=time.monotonic()+300
   sp.run(adb+['shell','am','start','-n','local.palmdesk.client/.Main','--es','pair',code],stdout=sp.DEVNULL,check=True)
@@ -291,6 +328,7 @@ with tempfile.TemporaryDirectory() as tmp:
    if os.access('./palm-peer',os.X_OK):
     from peer_link import Peer
     peer=Peer(relay.host,public.server_port)
+    phone_peer=Peer(relay.host,public.server_port)
   print('掌桌 HTTPS',lan,18996,'仅接受已配对设备或一次性扫码',flush=True)
   threading.Thread(target=net.serve_forever,daemon=True).start()
  worker=sp.Popen(['./bridge'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
@@ -332,11 +370,12 @@ with tempfile.TemporaryDirectory() as tmp:
  finally:
   if push:push.close()
   if peer:peer.stop()
+  if phone_peer:phone_peer.stop()
   if relay:
    relay.close();public.shutdown();public.server_close()
   if net:net.shutdown();net.server_close()
   if native:live.stop()
-  if observer:observer.terminate()
+  for observer in observers.values():observer.terminate()
   worker.terminate();srv.server_close()
   if native:
    ctrl.shutdown();ctrl.server_close();os.unlink(control)

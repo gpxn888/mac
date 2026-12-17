@@ -10,6 +10,7 @@ import AVFoundation
         let r=try await client.post(["cmd":"iosPair","ticket":p.ticket!])
         guard let grant=r["grant"] as? String else{throw Problem("pair")}
         let resumed=try await client.post(["cmd":"resume","grant":grant])
+        client.keys.grant=grant
         client.auth=resumed["token"] as! String
         print("TLS pin, pairing and resume OK")
         #if RTC
@@ -36,16 +37,52 @@ import AVFoundation
         }
         guard received, layer.status != .failed else{throw Problem("video")}
         print("H264 accepted, ready for display:",layer.isReadyForDisplay)
+        let tablet=try Link(p,wan:false)
+        defer{tablet.close()}
+        for _ in 0..<3 {
+            let other=try await tablet.post(["cmd":"resume","grant":"fixture-android"])
+            tablet.auth=other["token"] as! String
+            _=try await tablet.post(["cmd":"apps","compactIcons":true])
+            _=try await tablet.post(["cmd":"leave"])
+        }
+        for device in [client,tablet] {
+            let info=try await device.post(["cmd":"monitor","watch":[]])
+            guard info["dialogs"] != nil else{throw Problem("passive monitoring failed")}
+        }
+        let old=client.auth
+        _=try await client.post(["cmd":"probe"])
+        guard old==client.auth,client.stream != nil else{throw Problem("tablet interrupted iOS")}
+        _=try await client.post(["cmd":"resume","grant":grant])
+        async let one=client.post(["cmd":"probe"])
+        async let two=client.post(["cmd":"probe"])
+        let (a,b)=try await (one,two)
+        guard a["ok"] as? Bool==true,b["ok"] as? Bool==true,client.auth != old else{throw Problem("renew")}
+        _=try await tablet.post(["cmd":"probe"])
+        print("Two-device isolation and concurrent renewal OK")
         let second=try await client.post(["cmd":"live","id":id])
         guard second["stamp"] as? String==stamp else{throw Problem("window changed")}
         let f=try await client.post(["cmd":"touch","id":id,"kind":"tap","x":0.25,"y":0.11,"detectEditor":true,"stamp":stamp])
         guard let key=f["focus"] as? String else{throw Problem("focus")}
+        _=try await client.post(["cmd":"resume","grant":grant])
+        do{
+            _=try await client.post(["cmd":"touch","id":id,"kind":"type","stamp":stamp,"focus":key,"text":"DO-NOT-REPLAY"])
+            throw Problem("Unexpected mutation retry")
+        }catch let e as Problem where e.localizedDescription.contains("连接已恢复"){}
+        try await Task.sleep(nanoseconds:100_000_000)
         _=try await client.post(["cmd":"touch","id":id,"kind":"type","stamp":stamp,"focus":key,"text":"Hello"])
+        try await Task.sleep(nanoseconds:150_000_000)
         _=try await client.post(["cmd":"touch","id":id,"kind":"selectAll","stamp":stamp,"focus":key])
         try await Task.sleep(nanoseconds:150_000_000)
         let copy=try await client.post(["cmd":"touch","id":id,"kind":"copy","stamp":stamp,"focus":key])
         guard copy["clipboard"] as? String=="Hello" else{throw Problem("round trip")}
         print("Remote tap, typing and copy OK")
-        _=try await client.post(["cmd":"leave"])
+        _=try await tablet.post(["cmd":"open","id":id,"picture":true])
+        do{
+            _=try await client.post(["cmd":"live","id":id])
+            throw Problem("stale owner")
+        }catch let e as Problem where e.localizedDescription.contains("控制权"){}
+        _=try await client.post(["cmd":"probe"])
+        _=try await tablet.post(["cmd":"leave"])
+        print("Control transfer preserves authentication OK")
     }
 }

@@ -4,12 +4,14 @@ from pathlib import Path
 
 with tempfile.TemporaryDirectory() as tmp:
     base=Path(tmp)
-    for name in ('bridge','stream','live_host.py','relay.py','native_view.py','ios_pair.py','ios_push.py','web_push.py','peer_link.py','palm-peer'):
+    for name in ('bridge','stream','watcher','live_host.py','relay.py','native_view.py','ios_pair.py','ios_push.py','web_push.py','peer_link.py','palm-peer'):
         (base/name).symlink_to(Path(name).resolve())
     # No user grant, no SSH, no QR UI. Separate loopback-only test listeners.
     server=Path('server.py').read_text().replace("if lan:\n addr=", "if False:\n addr=",1)
     server=server.replace("if ios_mode:sp.Popen([sys.executable,'ios_pair.py'])","")
     server=server.replace('port=18995','port=19995').replace('18996','19996')
+    # Simulate the second paired device on the loopback-only disposable host.
+    server=server.replace("  iphone=IOSPair(state,pin)", "  grant='fixture-android';grant_end=time.monotonic()+120\n  iphone=IOSPair(state,pin)")
     flags=[]
     if '--rtc' in sys.argv:
         server=server.replace('  iphone=IOSPair(state,pin)', '''  iphone=IOSPair(state,pin)
