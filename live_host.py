@@ -4,7 +4,7 @@ import subprocess as sp
 import threading
 import time
 
-PROFILES={'direct':(2560,36,6500000),'remote':(2048,30,3200000),'usb':(2880,45,24000000),'lan':(2048,30,10000000),'wan':(1440,24,4000000)}
+PROFILES={'direct':(2560,36,6500000),'remote':(2048,30,3200000),'usb':(2880,45,24000000),'lan':(2880,30,14000000),'wan':(1440,24,4000000)}
 
 class LiveHost:
     def __init__(self,lock):

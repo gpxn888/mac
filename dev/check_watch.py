@@ -9,7 +9,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (app/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=bid,CFBundleExecutable='AAPalmWatch',CFBundlePackageType='APPL')))
     exe=app/'MacOS/AAPalmWatch'
     src=Path(tmp)/'main.swift'
-    src.write_text(Path('Fixture.swift').read_text().replace('app.run()', """
+    src.write_text(Path('Fixture.swift').read_text().replace('alert.beginSheetModal', 'alert.addButton(withTitle:"com.apple.keylayout.ABC");alert.beginSheetModal').replace('app.run()', """
 let note=NSTextField(labelWithString:"准备就绪")
 note.frame=NSRect(x:15,y:60,width:310,height:24)
 w.contentView!.addSubview(note)
@@ -74,6 +74,7 @@ app.run()"""))
             trigger('ask')
             item=popup()
             assert item and '是否继续测试？' in item['lines']
+            assert not any(b['title'].startswith('com.apple.keylayout.') for b in item['buttons'])
             button=next(b for b in item['buttons'] if b['title']=='拒绝')
             assert scan(press=button['key']).get('ok')
             assert 'error' in scan(press=button['key'])

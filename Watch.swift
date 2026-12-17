@@ -34,8 +34,13 @@ func walk(_ root:AX,_ limit:Int,_ until:Double,_ f:(AX,String)->Bool) {
  }
  visit(root,0)
 }
+func visibleLabel(_ raw:String)->String{
+ let label=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+ if ["com.apple.keylayout.","com.apple.inputmethod.","com.apple.inputsource.","com.apple.CharacterPalette"].contains(where:label.hasPrefix){return ""}
+ return label
+}
 func buttonName(_ x:AX)->String{
- for k in ["AXTitle","AXDescription","AXHelp"]{let v=text(x,k);if !v.isEmpty{return v}}
+ for k in ["AXTitle","AXDescription","AXHelp"]{let v=visibleLabel(text(x,k));if !v.isEmpty{return v}}
  return ""
 }
 func canPress(_ x:AX)->Bool {
@@ -50,11 +55,11 @@ let protectedIDs:Set<String>=["com.apple.SecurityAgent","com.apple.LocalAuthenti
 func popup(_ a:NSRunningApplication,_ root:AX,_ win:Int,_ banner:Bool)->Row?{
  let id=a.bundleIdentifier ?? "",pid=a.processIdentifier
  var lines=[String](),buttons=[Row](),elements=[AX]()
- let title=text(root,"AXTitle")
+ let title=visibleLabel(text(root,"AXTitle"))
  let until=ProcessInfo.processInfo.systemUptime+0.15
  walk(root,180,until){x,r in
   if ["AXStaticText","AXHeading","AXLink"].contains(r),lines.count<20{
-   let t=text(x,"AXValue"),v=t.isEmpty ? buttonName(x):t
+   let t=visibleLabel(text(x,"AXValue")),v=t.isEmpty ? buttonName(x):t
    if !v.isEmpty && !lines.contains(v){lines.append(String(v.prefix(1600)))}
   }
   if r=="AXButton" && buttons.count<10{
@@ -65,7 +70,13 @@ func popup(_ a:NSRunningApplication,_ root:AX,_ win:Int,_ banner:Bool)->Row?{
   }
   return true
  }
- if lines.isEmpty && buttons.isEmpty{return nil}
+ if lines.isEmpty && buttons.isEmpty && !protectedIDs.contains(id){return nil}
+ if lines.isEmpty{
+  for key in ["AXDescription","AXHelp"]{
+   let label=visibleLabel(text(root,key))
+   if !label.isEmpty && label != title && !lines.contains(label){lines.append(String(label.prefix(1600)))}
+  }
+ }
  lines.reverse();buttons.reverse();elements.reverse()
  if banner && canPress(root){elements.insert(root,at:0);buttons.insert(["title":"打开通知"],at:0)}
  if protectedIDs.contains(id){buttons=[];lines=["请在 Mac 上完成安全验证"]}
@@ -78,11 +89,11 @@ func popup(_ a:NSRunningApplication,_ root:AX,_ win:Int,_ banner:Bool)->Row?{
  return ["event":identity,"source":a.localizedName ?? "Mac","id":id,"pid":pid,"window":win,"title":title,"lines":lines,"buttons":buttons,"system":a.activationPolicy != .regular || systemIDs.contains(id),"banner":banner]
 }
 func task(_ window:AX)->Row{
- var busy=false,approval=false,question=false,done=false,found=false,embedded:AX?
+ var busy=false,approval=false,question=false,done=false,found=false
  var sample=[String](),original=[String](),prompt=""
  let until=ProcessInfo.processInfo.systemUptime+0.24
  walk(window,700,until){x,r in
-  if text(x,"AXSubrole").contains("Dialog") || r=="AXSheet"{embedded=x;return false}
+  if text(x,"AXSubrole").contains("Dialog") || r=="AXSheet"{return false}
   if r=="AXProgressIndicator"{busy=true;found=true}
   if r=="AXButton",["stop-button","stop-generating","stop-streaming","composer-stop-button"].contains(text(x,"AXIdentifier").lowercased()){busy=true;found=true}
   guard r=="AXButton" || r=="AXStaticText" || r=="AXHeading" else{return true}
@@ -107,7 +118,6 @@ func task(_ window:AX)->Row{
   }
   return true
  }
- if embedded != nil{approval=true}
  let state=approval ? "approval":busy ? "busy":question ? "question":done ? "done":found ? "idle":"unknown"
  // Retain original casing and line breaks. Never collect text from an editor.
  let body=original.first(where:{$0.count>=12}) ?? original.first ?? ""
@@ -161,13 +171,14 @@ func scan(_ q:Row)->Row{
     }
    }
    if banner && roots.isEmpty,let b=bounds,b.width<550 && b.height<320{roots=[w]}
+   let previousCount=dialogs.count
    for root in roots.prefix(5){
     if let item=popup(a,root,win,banner){dialogs.append(item)}
    }
    if followed{
     var state=task(w)
     state["id"]=id;state["pid"]=a.processIdentifier;state["window"]=win
-    if !roots.isEmpty{state["state"]="approval"}
+    if dialogs.count>previousCount{state["state"]="approval"}
     states.append(state)
    }
   }
@@ -189,6 +200,8 @@ func respond(_ q:Row)->Row {
    return ["ok":true,"jump":id,"name":display ?? a.localizedName ?? id,"pid":a.processIdentifier]
   }
  }
+ _=scan(q)
+ if actions[key] != nil{return ["error":"Mac 上的弹窗仍在，请查看原窗口确认结果"]}
  return ["ok":true]
 }
 while let line=readLine(){

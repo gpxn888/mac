@@ -24,6 +24,10 @@ import AVFoundation
         let catalog=try await client.post(["cmd":"apps","compactIcons":true])
         guard (catalog["apps"] as? [Row])?.contains(where:{$0["id"] as? String==id})==true else{throw Problem("fixture missing")}
         _=try await client.post(["cmd":"open","id":id,"picture":true])
+        let icons=try await client.post(["cmd":"icons","ids":[id,"unknown"]])
+        guard let result=icons["icons"] as? [String:String], result.count==1,
+              let png=Data(base64Encoded:result[id] ?? ""),NSBitmapImageRep(data:png)?.pixelsWide==160 else{throw Problem("icon")}
+        print("Remote Retina icon 160 OK")
         let live=try await client.post(["cmd":"live","id":id])
         let stamp=live["stamp"] as! String
         let layer=AVSampleBufferDisplayLayer()
@@ -76,6 +80,24 @@ import AVFoundation
         let copy=try await client.post(["cmd":"touch","id":id,"kind":"copy","stamp":stamp,"focus":key])
         guard copy["clipboard"] as? String=="Hello" else{throw Problem("round trip")}
         print("Remote tap, typing and copy OK")
+        client.stop()
+        let portrait=try await client.post(["cmd":"live","id":id,"fit":true,"layout":"virtual","fitW":540,"fitH":960,"stamp":stamp])
+        guard portrait["layout"] as? String=="virtual",let w=portrait["width"] as? Int,let h=portrait["height"] as? Int,w<h,
+              let adapted=portrait["stamp"] as? String else{throw Problem("portrait")}
+        let phone=DecoderH264(layer)
+        received=false
+        phone.ready={received=true}
+        try client.play(id,adapted,phone){}
+        for _ in 0..<60 where !received{try await Task.sleep(nanoseconds:100_000_000)}
+        guard received,layer.status != .failed else{throw Problem("portrait video")}
+        guard let format=phone.testFormat else{throw Problem("video format")}
+        let pixels=CMVideoFormatDescriptionGetDimensions(format)
+        print("H264 portrait",w,h,pixels.width,pixels.height)
+        guard pixels.width>=w*2,pixels.height>=h*2 else{throw Problem("scale")}
+        let tap=try await client.post(["cmd":"touch","id":id,"kind":"tap","x":0.33,"y":60.0/Double(h),"detectEditor":true,"stamp":adapted])
+        guard tap["focus"] as? String != nil else{throw Problem("portrait tap")}
+        print("Remote portrait field OK")
+        client.stop()
         _=try await tablet.post(["cmd":"open","id":id,"picture":true])
         do{
             _=try await client.post(["cmd":"live","id":id])

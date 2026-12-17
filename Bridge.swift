@@ -878,6 +878,13 @@ func run(_ q:Row)->Row{
  return screen(q)
  }
  if q["cmd"] as? String=="alerts"{return alerts(q)}
+ if q["cmd"] as? String=="icons",q["native"] as? Bool==true{
+  var icons=[String:String]()
+  for id in (q["ids"] as? [String] ?? []).prefix(10){
+   if let url=catalog[id]{icons[id]=appIcon(url,160)}
+  }
+  return ["icons":icons]
+ }
  if q["cmd"] as? String=="apps"{return apps(q["native"] as? Bool == true,q["compactIcons"] as? Bool == true,Set(q["cachedIcons"] as? [String] ?? []))}
  if q["cmd"] as? String=="open"{
  guard let id=q["id"] as? String else{return fail("请刷新应用列表")}

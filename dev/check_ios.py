@@ -4,7 +4,7 @@ from pathlib import Path
 
 with tempfile.TemporaryDirectory() as tmp:
     base=Path(tmp)
-    for name in ('bridge','stream','watcher','live_host.py','relay.py','native_view.py','ios_pair.py','ios_push.py','web_push.py','peer_link.py','palm-peer'):
+    for name in ('bridge','display','stream','watcher','live_host.py','relay.py','native_view.py','ios_pair.py','ios_push.py','web_push.py','peer_link.py','palm-peer'):
         (base/name).symlink_to(Path(name).resolve())
     # No user grant, no SSH, no QR UI. Separate loopback-only test listeners.
     server=Path('server.py').read_text().replace("if lan:\n addr=", "if False:\n addr=",1)
@@ -22,7 +22,8 @@ with tempfile.TemporaryDirectory() as tmp:
         flags=['-D','RTC','ios/Direct.swift','-import-objc-header',base/'rtc.h',base/'rtc.a','-framework','Security','-framework','CoreFoundation','-framework','SystemConfiguration']
     (base/'server.py').write_text(server)
     (base/'Link.swift').write_text(Path('ios/Link.swift').read_text().replace('18996','19996').replace('18995','19995'))
-    sp.run(['swiftc',*flags,base/'Link.swift','ios/Video.swift','dev/CheckIOS.swift','-o',base/'check'],check=True)
+    (base/'Video.swift').write_text(Path('ios/Video.swift').read_text()+'\nextension DecoderH264 {var testFormat:CMVideoFormatDescription? {format}}\n')
+    sp.run(['swiftc',*flags,base/'Link.swift',base/'Video.swift','dev/CheckIOS.swift','-o',base/'check'],check=True)
     service=sp.Popen([sys.executable,base/'server.py','--native','--lan','127.0.0.1','--ios'],env=dict(os.environ,HOME=tmp))
     fixture=sp.Popen([sys.executable,'dev/check_text.py','--tablet'],stdout=sp.PIPE,start_new_session=True)
     try:
@@ -31,7 +32,7 @@ with tempfile.TemporaryDirectory() as tmp:
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(path);s.sendall(b'ios!');invite=s.recv(1024)
         time.sleep(.8)
-        sp.run([base/'check'],input=invite+b'\n',check=True,timeout=30)
+        sp.run([base/'check'],input=invite+b'\n',check=True,timeout=55)
     finally:
         import signal
         if fixture.poll() is None:os.killpg(fixture.pid,signal.SIGTERM)

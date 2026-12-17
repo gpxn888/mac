@@ -206,7 +206,7 @@ class Handler(BaseHTTPRequestHandler):
       if cmd=='cycle':live.stop()
      if q.get('id')=='@desktop' and (not desktop or q.get('cmd') not in ('live','touch') or 'fit' in q):return self.reply({},403)
      if q.get('cmd') in ('live','touch') and (q.get('id')=='@desktop')!=desktop:return self.reply({},403)
-     if q.get('cmd') not in ('nativeSync','apps','appState','open','action','alerts','quit','menu','visual','live','touch','cycle'):return self.reply({},400)
+     if q.get('cmd') not in ('nativeSync','apps','icons','appState','open','action','alerts','quit','menu','visual','live','touch','cycle'):return self.reply({},400)
      q['native']=True
      q['mirror']=q.get('cmd')=='open' and q.get('picture') is True
      if q.get('cmd')=='live' and q.get('dimensions') is True:
