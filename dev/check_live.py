@@ -37,6 +37,33 @@ with tempfile.TemporaryDirectory() as tmp:
                 print(name,w,h,size,flush=True)
             finally:
                 p.terminate();p.wait()
+        if '--adaptive' in sys.argv:
+            for codec in [[],['--hevc']]:
+                args=['./stream',str(d['pid']),str(d['window']),*map(str,PROFILES['remote']),'--adaptive',*codec]
+                p=sp.Popen(args,stdin=sp.PIPE,stdout=sp.PIPE)
+                try:
+                    assert select.select([p.stdout],[],[],6)[0]
+                    w,h=struct.unpack('>II',p.stdout.read(8))
+                    assert h&65536
+                    hevc=bool(w&65536)
+                    assert not hevc or codec
+                    def frame():
+                        n,ts=struct.unpack('>IQ',p.stdout.read(12))
+                        packet=p.stdout.read(n)
+                        assert len(packet)==n and packet[:4]==bytes([0,0,0,1])
+                        return ts,(packet[4]>>1)&63 if hevc else packet[4]&31
+                    start,kind=frame()
+                    assert kind==(32 if hevc else 7)
+                    p.stdin.write(b'1400000\n')
+                    p.stdin.flush()
+                    while True:
+                        assert select.select([p.stdout],[],[],4)[0]
+                        ts,k=frame()
+                        if k==kind and ts-start>340:break
+                        assert ts-start<4000
+                    print('adaptive idle keyframe', 'HEVC' if hevc else 'AVC', ts-start, 'ms')
+                finally:
+                    p.terminate();p.wait()
         def tap(stamp,x,y):return call('touch',id=bid,stamp=stamp,x=x,y=y,kind='tap')
         assert 'error' in tap('invalid',.5,.5)
         for x,y in [(.25,.25),(.5,.5),(.75,.75)]:

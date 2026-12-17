@@ -25,6 +25,19 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
  String downStamp;
  JSONArray path;
  int retries;
+ boolean noHEVC;
+ final java.util.concurrent.atomic.AtomicInteger delay=new java.util.concurrent.atomic.AtomicInteger(-1);
+ int feedback(){return delay.getAndSet(-1);}
+ boolean supportsHEVC(){
+  if(noHEVC)return false;
+  try{
+   for(MediaCodecInfo codec:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
+    if(codec.isEncoder()||Build.VERSION.SDK_INT>=29&&!codec.isHardwareAccelerated())continue;
+    for(String type:codec.getSupportedTypes())if(type.equalsIgnoreCase("video/hevc"))return true;
+   }
+  }catch(Exception ignored){}
+  return false;
+ }
  int sizeMode=1; // -1 for manual zoom or a focused region
  WindowView(Main h){
   super(h);host=h;setOpaque(false);setSurfaceTextureListener(this);
@@ -34,7 +47,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
  public boolean onSurfaceTextureDestroyed(SurfaceTexture t){stop();return true;}
  public void onSurfaceTextureUpdated(SurfaceTexture t){}
  void stop(){
-  revision++;ready=false;
+  host.stopInput();revision++;ready=false;
   HttpURLConnection h=active;active=null;
   if(h!=null)new Thread(h::disconnect).start();
  }
@@ -140,7 +153,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
   if(!isAvailable()||stamp.isEmpty()||!host.running)return;
   int ver=++revision;
   String token=host.token;
-  JSONObject q=Main.obj("cmd","video","id",host.id,"profile",host.profile,"stamp",stamp);
+  JSONObject q=Main.obj("cmd","video","id",host.id,"profile",host.profile,"stamp",stamp,"adaptive",true,"hevc",supportsHEVC());
   Surface surface=new Surface(getSurfaceTexture());
   new Thread(()->{
    HttpURLConnection h=null;
@@ -158,6 +171,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
     surface.release();
     post(()->{if(revision==ver){
      ready=false;
+     if(q.optBoolean("hevc"))noHEVC=true;
      if(++retries<=2)postDelayed(()->{if(revision==ver)start();},650);
      else host.liveStatus("视频中断 · 轻点重连");
     }});
@@ -165,30 +179,47 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
   },"PalmVideo").start();
  }
  void decode(DataInputStream in,Surface surface,int ver)throws Exception{
-  int w=in.readInt(),h=in.readInt();
+  int rawW=in.readInt(),rawH=in.readInt();
+  boolean timed=(rawH&65536)!=0,hevc=(rawW&65536)!=0;
+  int w=rawW&65535,h=rawH&65535;
+  String mime=hevc?"video/hevc":"video/avc";
   if(w<16||h<16||w>4096||h>4096)throw new IOException();
-  MediaFormat fmt=MediaFormat.createVideoFormat("video/avc",w,h);
+  MediaFormat fmt=MediaFormat.createVideoFormat(mime,w,h);
   fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,4194304);
   if(Build.VERSION.SDK_INT>=30)fmt.setInteger("low-latency",1);
-  MediaCodec decoder=MediaCodec.createDecoderByType("video/avc");
+  MediaCodec decoder=MediaCodec.createDecoderByType(mime);
   AtomicBoolean alive=new AtomicBoolean(true);
   Thread drain=new Thread(()->{
    MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();boolean first=true;
    try{while(alive.get()&&revision==ver){
     int index=decoder.dequeueOutputBuffer(info,20000);
     if(index>=0){
+     // Decode references in order, present only the freshest available output.
+     for(int k=0;k<6;k++){
+      int newer=decoder.dequeueOutputBuffer(info,0);
+      if(newer<0)break;
+      decoder.releaseOutputBuffer(index,false);index=newer;
+     }
      decoder.releaseOutputBuffer(index,true);
      if(first){
-      first=false;post(()->{if(revision==ver){sourceWidth=w;sourceHeight=h;layoutImage();ready=true;retries=0;resolution=w+" × "+h;host.liveStatus(resolution);}});
+      first=false;post(()->{if(revision==ver){sourceWidth=w;sourceHeight=h;layoutImage();ready=true;retries=0;resolution=w+" × "+h+(hevc?" HEVC":"");host.liveStatus(resolution);}});
      }
     }
    }}catch(IllegalStateException ex){if(revision==ver&&active!=null)active.disconnect();}
   });
   try{
    decoder.configure(fmt,surface,null,0);decoder.start();drain.start();
+   long floor=Long.MAX_VALUE;
    while(revision==ver){
     int n=in.readInt();if(n<=0||n>8388608)throw new IOException();
+    long stamp=timed?in.readLong():0;
     byte[] data=new byte[n];in.readFully(data);
+    if(timed&&revision==ver){
+     long gap=SystemClock.elapsedRealtime()-stamp;
+     floor=Math.min(gap,floor);
+     int extra=(int)Math.min(10000,gap-floor);
+     delay.accumulateAndGet(extra,Math::max);
+    }
     int index=decoder.dequeueInputBuffer(1000000);
     if(index<0)throw new IOException();
     ByteBuffer b=decoder.getInputBuffer(index);b.clear();b.put(data);

@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+from pathlib import Path
 import secrets
 import subprocess
 import threading
@@ -55,11 +57,13 @@ class Relay:
         self.thread = threading.Thread(target=self.run, daemon=True)
         # stdin is a pipe owned only by the host process. EOF ends the remote
         # command and the forward even if the host dies without running close().
+        helper = Path(__file__).with_name('stun_binding.py').read_text()
+        remote = 'python3 -c ' + shlex.quote(helper) + ' || cat >/dev/null'
         self.cmd = ['/usr/bin/ssh', '-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes',
                     '-oForwardAgent=no', '-oForwardX11=no', '-oControlPath=none',
                     '-oExitOnForwardFailure=yes', '-oConnectTimeout=8',
                     '-oServerAliveInterval=12', '-oServerAliveCountMax=2',
-                    '-R', f'0.0.0.0:18996:127.0.0.1:{local_port}', '--', target, 'cat >/dev/null']
+                    '-R', f'0.0.0.0:18996:127.0.0.1:{local_port}', '--', target, remote]
 
     def run(self):
         delay = 2

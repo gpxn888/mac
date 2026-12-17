@@ -4,7 +4,7 @@ import subprocess as sp
 import threading
 import time
 
-PROFILES={'usb':(2880,45,24000000),'lan':(2048,30,10000000),'wan':(1440,24,4000000)}
+PROFILES={'direct':(2560,36,6500000),'remote':(2048,30,3200000),'usb':(2880,45,24000000),'lan':(2048,30,10000000),'wan':(1440,24,4000000)}
 
 class LiveHost:
     def __init__(self,lock):
@@ -74,6 +74,24 @@ class LiveHost:
         self.stop()
         return False
 
+    def feedback(self, delay):
+        p=self.producer
+        if not p or not p.stdin or type(delay) is not int or delay<0:
+            return
+        rate=self.rate
+        if delay>240:
+            rate=max(950000,rate*65//100)
+        elif delay>120:
+            rate=max(950000,rate*85//100)
+        elif delay<60:
+            rate=min(self.ceiling,rate+320000)
+        if rate!=self.rate:
+            try:
+                p.stdin.write(('%d\n'%rate).encode())
+                self.rate=rate
+            except (OSError,ValueError):
+                pass
+
     def serve(self,h,q,authorize):
         with self.lock:
             d=authorize()
@@ -81,7 +99,14 @@ class LiveHost:
                 return h.reply({},409)
             self.end_video()
             limits=PROFILES.get(q.get('profile'),PROFILES['usb'])
-            p=sp.Popen(['./stream',str(d['pid']),str(d['window']),*map(str,limits)],stdout=sp.PIPE,bufsize=0)
+            adaptive=q.get('profile') in ('direct','remote') and q.get('adaptive') is True
+            args=['./stream',str(d['pid']),str(d['window']),*map(str,limits)]
+            if adaptive:
+                args.append('--adaptive')
+                if q.get('hevc') is True:args.append('--hevc')
+                self.rate=limits[2]
+                self.ceiling=10000000 if q['profile']=='direct' else 5400000
+            p=sp.Popen(args,stdout=sp.PIPE,stdin=sp.PIPE if adaptive else None,bufsize=0)
             self.producer=p
         try:
             h.connection.settimeout(5)
@@ -99,5 +124,6 @@ class LiveHost:
             p.terminate()
             p.wait()
             p.stdout.close()
+            if p.stdin:p.stdin.close()
             with self.lock:
                 if self.producer is p:self.producer=None

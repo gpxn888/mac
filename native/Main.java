@@ -84,9 +84,9 @@ public class Main extends Activity {
   String code=i.getStringExtra("pair");i.removeExtra("pair");
   if(code!=null&&live!=null)releaseWindow();
   if(code!=null&&code.matches("[a-zA-Z0-9_-]{40,50}")){
-   retryLink=false;transport=new Transport();linkLabel="USB";profile="usb";
+   closeLink();retryLink=false;transport=new Transport();linkLabel="USB";profile="usb";
    ++epoch;token="";pendingCode=code;waiting=false;blocking=false;
-   request(obj("code",code),d->{token=d.optString("token");pendingCode="";apps=null;icons.clear();
+   request(obj("code",code),d->{fastInput=d.optBoolean("fastInput");token=d.optString("token");pendingCode="";apps=null;icons.clear();
     network=d.optJSONObject("network");
     getSharedPreferences("route",0).edit().clear().apply();
     try{Transport.save(this,network);}catch(Exception e){toast("设备未能保存配对，请保持掌桌开启");}
@@ -101,7 +101,7 @@ public class Main extends Activity {
  }
  @Override protected void onResume(){super.onResume();running=true;handler.post(tick);}
  @Override protected void onPause(){if(live!=null){live.stop();live.stamp="";String auth=token;worker.execute(()->{try{post(obj("cmd","leave"),auth);}catch(Exception ignored){}});}running=false;handler.removeCallbacks(tick);super.onPause();}
- @Override protected void onDestroy(){epoch++;worker.shutdownNow();super.onDestroy();}
+ @Override protected void onDestroy(){epoch++;closeLink();worker.shutdownNow();inputWorker.shutdownNow();super.onDestroy();}
  @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);if(live!=null){live.post(()->liveLayout());return;}navSignature="";bodySignature="";if(ui!=null)mobileLayout();else layoutPanes();if(latest!=null)last="";else if(apps!=null)gridApps("");}
  @Override public void onBackPressed(){backNative();}
  final Runnable tick=new Runnable(){public void run(){if(!running)return;sync();handler.postDelayed(this,850);}};
@@ -109,6 +109,9 @@ public class Main extends Activity {
   JSONObject o=new JSONObject();try{for(int i=0;i<pairs.length;i+=2)o.put((String)pairs[i],pairs[i+1]);}catch(Exception e){throw new IllegalArgumentException(e);}return o;
  }
  interface Result{void accept(JSONObject d);}
+ Peer peer;
+ boolean fastInput;
+ long peerCooldown;
  volatile Transport transport=new Transport();
  String linkLabel="USB";
  JSONObject network;
@@ -117,7 +120,8 @@ public class Main extends Activity {
   if(network!=null){
    l.addView(listAction("自动连接 · 局域网优先",v->joinRoute(0)));
    l.addView(listAction("局域网连接",v->join(false)));
-   l.addView(listAction("异地连接 · VPS",v->{
+   if(network.has("remote"))l.addView(listAction("异地连接 · 优先 P2P",v->join(true)));
+   l.addView(listAction("设置中继地址",v->{
     dismiss();
     EditText host=new EditText(this);host.setSingleLine();host.setHint("服务器地址或域名");
     host.setText(getSharedPreferences("route",0).getString("host",network.optString("remote")));
@@ -127,13 +131,14 @@ public class Main extends Activity {
       join(true);
      }).show();
    }));
+   if(network.has("remote"))l.addView(listAction("仅用 VPS 中继",v->joinRoute(3)));
    l.addView(listAction("忘记网络配对",v->{
     dismiss();retryLink=false;
     if(!token.isEmpty()){
      String auth=token;Transport route=transport;
      worker.execute(()->{try{post(route,obj("cmd","bye"),auth);}catch(Exception ignored){}});
     }
-    network=null;try{Transport.save(this,null);}catch(Exception ignored){}
+    closeLink();network=null;try{Transport.save(this,null);}catch(Exception ignored){}
     getSharedPreferences("route",0).edit().clear().apply();
     ++epoch;blocking=waiting=false;token="";offline();
    }));
@@ -144,7 +149,7 @@ public class Main extends Activity {
  boolean retryLink;
  long retryAt;
  int delay=2;
- void join(boolean remote){joinRoute(remote?2:1);}
+ void join(boolean remote){if(remote)peerCooldown=0;joinRoute(remote?2:1);}
  void joinRoute(int mode){
   if(network==null||blocking)return;
   dismiss();int ver=++epoch;blocking=waiting=true;
@@ -152,16 +157,29 @@ public class Main extends Activity {
   String relayHost=getSharedPreferences("route",0).getString("host",data.optString("remote"));
   status.setText(mode==2?"异地连接中":"连接中");
   worker.execute(()->{
-   for(int i=mode==2?2:1;i<=2;i++){
+   for(int i=mode>=2?2:1;i<=2;i++){
     if(i==2&&(mode==1||relayHost.isEmpty()))break;
     final boolean remote=i==2;
     try{
      String host=remote?relayHost:data.getString("host");
      Transport route=new Transport(host,data.getInt("port"),data.getString("pin"));
-     String credential=post(route,obj("cmd","resume","grant",data.getString("grant")),"").getString("token");
+     JSONObject session=post(route,obj("cmd","resume","grant",data.getString("grant")),"");
+     String credential=session.getString("token");
+     Peer attempt=null;
+     Transport chosen=route;
+     if(remote&&mode!=3&&session.optBoolean("peer")&&SystemClock.elapsedRealtime()>=peerCooldown){
+      handler.post(()->{if(epoch==ver)status.setText("尝试直连");});
+      try{
+       attempt=new Peer(this);
+       chosen=attempt.connect(this,route,credential);
+      }catch(Exception ex){if(attempt!=null)attempt.close();attempt=null;}
+     }
+     final Transport selectedRoute=chosen;
+     final Peer selectedPeer=attempt;
      handler.post(()->{
-      if(epoch!=ver||isDestroyed())return;
-      transport=route;linkLabel=remote?"异地":"局域网";profile=remote?"wan":"usb";
+      if(epoch!=ver||isDestroyed()){if(selectedPeer!=null)selectedPeer.close();return;}
+      closeLink();peer=selectedPeer;fastInput=session.optBoolean("fastInput");
+      transport=selectedRoute;linkLabel=peer!=null?"P2P 直连":remote?"异地中继":"局域网";profile=peer!=null?"direct":remote?"remote":"usb";
       retryLink=false;delay=2;
       token=credential;blocking=waiting=false;apps=null;if(!remote)icons.clear();home();
      });
@@ -178,7 +196,13 @@ public class Main extends Activity {
    });
   });
  }
+ void closeLink(){
+  stopInput();
+  if(peer!=null){peer.close();peer=null;}
+ }
  void recover(){
+  if(peer!=null)peerCooldown=SystemClock.elapsedRealtime()+60000;
+  closeLink();
   if(live!=null){live.stop();stage.removeView(live);live=null;right.setVisibility(View.VISIBLE);}
   inputs.clear();id="";token="";apps=null;latest=null;
   if(alert!=null)alert.dismiss();
@@ -200,7 +224,7 @@ public class Main extends Activity {
  JSONObject post(Transport route,JSONObject q,String auth)throws Exception{
   HttpURLConnection h=connection(route,auth);
   try{
-   if("resume".equals(q.optString("cmd")))h.setReadTimeout(4500);
+   if("resume".equals(q.optString("cmd"))||"probe".equals(q.optString("cmd")))h.setReadTimeout(6000);
    byte[] body=q.toString().getBytes("UTF-8");
    h.setFixedLengthStreamingMode(body.length);
    try(OutputStream out=h.getOutputStream()){out.write(body);}
@@ -271,6 +295,8 @@ public class Main extends Activity {
  }
  void liveStatus(String text){
   if(live==null)return;
+  warmInput();
+  if(live.ready&&inputLink!=null&&inputLink.rtt>0)text+=" · "+inputLink.rtt+"ms";
   status.setTextSize(wide()?12:10);status.setText(text);status.setTextColor(live.ready?GREEN:SECOND);
  }
  void refreshLive(JSONObject q){
@@ -293,8 +319,21 @@ public class Main extends Activity {
    if(q.optBoolean("alerts"))popup(d.optJSONObject("popup"));
   });
  }
- // One in-flight input, ordered independently of the navigation busy flag.
+ final ExecutorService inputWorker=Executors.newSingleThreadExecutor();
+ InputLink inputLink;
+ void stopInput(){
+  if(inputLink!=null)inputLink.close();
+  inputLink=null;
+ }
+ void warmInput(){
+  if(!fastInput||live==null||transport.factory==null||!live.ready||!running)return;
+  if(inputLink==null||inputLink.view!=live||inputLink.revision!=live.revision||inputLink.closed){
+   stopInput();inputLink=new InputLink(this,live);
+  }
+ }
  static class Input {
+  final long created=SystemClock.elapsedRealtime();
+  volatile long sent;
   final WindowView view;
   final int revision;
   final JSONObject data;
@@ -319,6 +358,11 @@ public class Main extends Activity {
     return;
    }
   }catch(JSONException e){throw new IllegalArgumentException(e);}
+  warmInput();
+  if(inputLink!=null){
+   if(!inputLink.offer(new Input(live,values,cb))&&cb!=null)cb.accept(obj("error","触控繁忙"));
+   return;
+  }
   inputs.add(new Input(live,values,cb));dispatchInput();
  }
  void dispatchInput(){
@@ -328,10 +372,10 @@ public class Main extends Activity {
    if(next.done!=null)next.done.accept(obj("error","画面已变化，请重新点选"));
    dispatchInput();return;
   }
-  sending=true;String auth=token;
-  worker.execute(()->{
+  sending=true;String auth=token;Transport target=transport;
+  inputWorker.execute(()->{
    JSONObject r;
-   try{r=post(next.data,auth);}catch(Exception e){r=obj("error","未能确认操作，请检查 Mac 窗口");}
+   try{r=post(target,next.data,auth);}catch(Exception e){r=obj("error","未能确认操作，请检查 Mac 窗口");}
    final JSONObject result=r;
    handler.post(()->{
     sending=false;
@@ -574,10 +618,11 @@ public class Main extends Activity {
    l.addView(listAction("Mac 菜单栏",v->commands(new ArrayList<>(),new ArrayList<>())));
    l.addView(listAction("识别窗口文字",v->recognizeWindow()));
   }
-  l.addView(listAction("传输画质 · "+profile.toUpperCase(Locale.ROOT),v->{
+  String quality="direct".equals(profile)||"remote".equals(profile)?"自适应":"usb".equals(profile)?"高清":"lan".equals(profile)?"均衡":"省流";
+  l.addView(listAction("传输画质 · "+quality+" · "+linkLabel,v->{
    dismiss();new AlertDialog.Builder(this).setTitle("传输画质 · "+linkLabel)
-    .setItems(new String[]{"高清  ·  45 帧上限","均衡  ·  30 帧上限","省流  ·  24 帧上限"},(d,i)->{
-     profile=new String[]{"usb","lan","wan"}[i];if(live!=null){live.stop();live.start();}
+    .setItems(new String[]{"自适应 · 高清文字","高清  ·  45 帧上限","均衡  ·  30 帧上限","省流  ·  24 帧上限"},(d,i)->{
+     profile=new String[]{peer==null?"remote":"direct","usb","lan","wan"}[i];if(live!=null){live.stop();live.start();}
     }).show();
   }));
   l.addView(listAction(live.drag?"恢复滑动浏览":"启用拖拽",v->{live.drag=!live.drag;dismiss();}));
@@ -586,14 +631,15 @@ public class Main extends Activity {
   if(!isDesktop()&&latest!=null){
    Button quit=listAction("退出 "+name,v->{dismiss();finishRemote();});quit.setTextColor(0xffad252a);l.addView(quit);
   }
-  TextView note=txt("单指滑动滚屏，长按右键，双指缩放和平移。放大后单指移动视口。",14,SECOND,false);pad(note,12,10);l.addView(note);
+  TextView note=txt("单指滑动滚屏，长按右键，双指缩放和平移。放大后仍可单指滚动。",14,SECOND,false);pad(note,12,10);l.addView(note);
   showPanel(l);
  }
 
  void sync(){
   if(retryLink&&!waiting&&running&&network!=null&&SystemClock.elapsedRealtime()>=retryAt)joinRoute(0);
   if(token.isEmpty()||waiting||!running)return;
-  if(live!=null){refreshLive(obj("cmd","live","id",id,"alerts",!isDesktop()&&++livePoll%2==0));return;}
+  if(live!=null){refreshLive(obj("cmd","live","id",id,"alerts",!isDesktop()&&++livePoll%2==0,
+    "videoStamp",live.stamp,"videoDelay",live.feedback()));return;}
   request(obj("cmd","nativeSync","id",id,"known",last),d->{
    popup(d.optJSONObject("popup"));
    if(d.has("rows")&&!id.isEmpty()&&!blocking)render(d);
@@ -637,7 +683,7 @@ public class Main extends Activity {
   if(apps!=null){drawApps();return;}
   add(content,label("正在读取 Mac 应用…",17,SECOND,false),-1,-2,0,14);
   JSONObject catalog=obj("cmd","apps");
-  if("异地".equals(linkLabel)){
+  if("异地中继".equals(linkLabel)||peer!=null){
    JSONArray cached=new JSONArray();
    for(String key:icons.keySet())if(icons.get(key)!=null&&cached.length()<500)cached.put(key);
    catalog=obj("cmd","apps","compactIcons",true,"cachedIcons",cached);

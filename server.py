@@ -11,7 +11,7 @@ if lan:
  if not any(addr in ipaddress.ip_network(cidr) for cidr in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','100.64.0.0/10')):
   raise SystemExit('请选择局域网或私有组网 IPv4 地址')
 remote_mode=bool(lan and '--relay' in sys.argv)
-relay=pairing=public=None
+relay=pairing=public=peer=None
 network=None
 grant=None
 grant_end=0
@@ -85,6 +85,11 @@ class Handler(BaseHTTPRequestHandler):
    if self.headers.get('Transfer-Encoding') or not 0<n<180000:raise ValueError()
    q=json.loads(self.rfile.read(n))
    if native:q['native']=True
+   if secure and q.get('cmd')=='peer' and peer:
+    with lock:
+     if not token or time.monotonic()-last>=1800 or self.headers.get('Authorization')!='Bearer '+token:
+      return self.reply({},401)
+    return self.reply(peer.answer(q.get('offer')))
    if native and q.get('cmd')=='video':
     def authorize():
      if token and time.monotonic()-last<1800 and self.headers.get('Authorization')=='Bearer '+token:
@@ -101,11 +106,11 @@ class Handler(BaseHTTPRequestHandler):
      elif not grant or now>=grant_end or not secrets.compare_digest(grant,supplied):return self.reply({},401)
      token=secrets.token_urlsafe(32);last=now
      live.stop();desktop=False
-     return self.reply({'token':token})
+     return self.reply({'token':token,'peer':bool(peer),'fastInput':True})
     if not secure and code and now<until and q.get('code')==code:
      token=secrets.token_urlsafe(32);code=None;last=now
      print('已配对',self.client_address[0],flush=True)
-     response={'token':token}
+     response={'token':token,'fastInput':True}
      if network:
       grant=pairing.issue() if pairing else secrets.token_urlsafe(32);grant_end=now+7*86400
       response['network']=dict(network,grant=grant)
@@ -113,10 +118,12 @@ class Handler(BaseHTTPRequestHandler):
     if "code" in q:return self.reply({"error":"配对码已失效"},401)
     if not token or now-last>1800 or self.headers.get('Authorization')!='Bearer '+token:return self.reply({'error':'请重新启动掌桌并扫码'},401)
     last=now
+    if native and q.get("cmd")=="probe":return self.reply({"ok":True})
     if native and q.get('cmd') in ('open','leave','quit','bye','cycle','apps'):live.stop()
     if native and q.get('cmd')=='leave':return self.reply({})
     if q.get('cmd')=='bye':
      if pairing:pairing.revoke()
+     if peer:peer.stop()
      token=grant=None;desktop=False;return self.reply({})
     if native:
      if q.get('cmd') in ('open','apps','leave','quit'):desktop=False
@@ -146,6 +153,7 @@ class Handler(BaseHTTPRequestHandler):
       if q.get('alerts') and not desktop:
        popup=rpc(dict(cmd='alerts',native=True,quick=True))
        if popup:d['popup']=popup
+      if d.get("stamp")==q.get("videoStamp"):live.feedback(q.get("videoDelay"))
       return self.reply(live.observe(d))
     res=rpc(q)
     if native and "rows" in res:
@@ -161,6 +169,7 @@ class Handler(BaseHTTPRequestHandler):
    self.reply(res)
   except Exception:self.reply({'error':'请求失败，请刷新或重启掌桌'},400)
 class NetworkHandler(Handler):
+ disable_nagle_algorithm=True
  # Keep authenticated RPC connections alive across gestures. Video explicitly closes.
  protocol_version='HTTP/1.1'
 
@@ -232,6 +241,9 @@ with tempfile.TemporaryDirectory() as tmp:
    public=SecureServer(('127.0.0.1',0),NetworkHandler)
    relay=Relay((state/'relay-host').read_text().strip(),public.server_port)
    network['remote']=relay.host
+   if os.access('./palm-peer',os.X_OK):
+    from peer_link import Peer
+    peer=Peer(relay.host,public.server_port)
   print('掌桌 HTTPS',lan,18996,'仅接受已通过 USB 配对的设备',flush=True)
   threading.Thread(target=net.serve_forever,daemon=True).start()
  worker=sp.Popen(['./bridge'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
@@ -268,6 +280,7 @@ with tempfile.TemporaryDirectory() as tmp:
  try:srv.serve_forever()
  except KeyboardInterrupt:pass
  finally:
+  if peer:peer.stop()
   if relay:
    relay.close();public.shutdown();public.server_close()
   if net:net.shutdown();net.server_close()

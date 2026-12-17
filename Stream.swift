@@ -8,13 +8,19 @@ func word(_ n:Int)->Data{
  return Data(bytes:&v,count:4)
 }
 let startCode=word(1)
+let adaptive=CommandLine.arguments.contains("--adaptive")
+let wantsHEVC=CommandLine.arguments.contains("--hevc")
 func packet(_ sample:CMSampleBuffer){
  guard let buffer=sample.dataBuffer,let format=sample.formatDescription else{return}
  var bytes=Data()
  if let attrs=CMSampleBufferGetSampleAttachmentsArray(sample,createIfNecessary:false) as? [[String:Any]],attrs.first?[kCMSampleAttachmentKey_NotSync as String] as? Bool==true {}else{
-  for i in 0...1{
+  let hevc=CMFormatDescriptionGetMediaSubType(format)==kCMVideoCodecType_HEVC
+  for i in 0..<(hevc ? 3:2){
    var ptr:UnsafePointer<UInt8>?,len=0
-   if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format,parameterSetIndex:i,parameterSetPointerOut:&ptr,parameterSetSizeOut:&len,parameterSetCountOut:nil,nalUnitHeaderLengthOut:nil)==noErr,let ptr=ptr{
+   let status=hevc ?
+    CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(format,parameterSetIndex:i,parameterSetPointerOut:&ptr,parameterSetSizeOut:&len,parameterSetCountOut:nil,nalUnitHeaderLengthOut:nil) :
+    CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format,parameterSetIndex:i,parameterSetPointerOut:&ptr,parameterSetSizeOut:&len,parameterSetCountOut:nil,nalUnitHeaderLengthOut:nil)
+   if status==noErr,let ptr=ptr{
     bytes.append(startCode);bytes.append(ptr,count:len)
    }
   }
@@ -28,11 +34,39 @@ func packet(_ sample:CMSampleBuffer){
   guard n>0,off+n<=len else{return}
   bytes.append(startCode);bytes.append(contentsOf:raw[off..<off+n]);off+=n
  }
- if !bytes.isEmpty {FileHandle.standardOutput.write(word(bytes.count)+bytes)}
+ if !bytes.isEmpty {
+  var header=word(bytes.count)
+  if adaptive{
+   var now=UInt64(DispatchTime.now().uptimeNanoseconds/1000000).bigEndian
+   header.append(Data(bytes:&now,count:8))
+  }
+  FileHandle.standardOutput.write(header+bytes)
+ }
 }
 final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
  var encoder:VTCompressionSession?
  var stream:SCStream?
+ let queue=DispatchQueue(label:"screen")
+ var latest:CVPixelBuffer?
+ var serial=0
+ var rateLimit=0
+ var previous:Double=0
+ var lastPTS=CMTime.zero
+ func tune(_ rate:Int){
+  guard let enc=encoder else{return}
+  rateLimit=rate
+  VTSessionSetProperty(enc,key:kVTCompressionPropertyKey_AverageBitRate,value:rate as NSNumber)
+ }
+ func refine(_ version:Int){
+  guard serial==version,let image=latest,let enc=encoder else{return}
+  latest=nil
+  let boost=max(rateLimit,6000000)
+  VTSessionSetProperty(enc,key:kVTCompressionPropertyKey_AverageBitRate,value:boost as NSNumber)
+  let opts=[kVTEncodeFrameOptionKey_ForceKeyFrame:true] as CFDictionary
+  let stamp=CMTimeAdd(lastPTS,CMTime(value:1,timescale:1000))
+  VTCompressionSessionEncodeFrame(enc,imageBuffer:image,presentationTimeStamp:stamp,duration:.invalid,frameProperties:opts,sourceFrameRefcon:nil,infoFlagsOut:nil)
+  tune(rateLimit)
+ }
  func start(_ filter:SCContentFilter,_ frame:CGRect,_ maxSide:Int,_ fps:Int,_ rate:Int){
   let cfg=SCStreamConfiguration()
   let scale=min(CGFloat(filter.pointPixelScale),CGFloat(maxSide)/max(frame.width,frame.height))
@@ -44,26 +78,47 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
   let normal=[kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder:true]
   var realtime=normal
   if #available(macOS 12.0,*){realtime[kVTVideoEncoderSpecification_EnableLowLatencyRateControl]=true}
+  let codecs = wantsHEVC ? [kCMVideoCodecType_HEVC,kCMVideoCodecType_H264]:[kCMVideoCodecType_H264]
+  var hevc=false
+  codecsLoop: for codec in codecs{
   for spec in [realtime,normal]{
-  if VTCompressionSessionCreate(allocator:nil,width:Int32(cfg.width),height:Int32(cfg.height),codecType:kCMVideoCodecType_H264,encoderSpecification:spec as CFDictionary,imageBufferAttributes:nil,compressedDataAllocator:nil,outputCallback:{_,_,status,_,sample in
+  if VTCompressionSessionCreate(allocator:nil,width:Int32(cfg.width),height:Int32(cfg.height),codecType:codec,encoderSpecification:spec as CFDictionary,imageBufferAttributes:nil,compressedDataAllocator:nil,outputCallback:{_,_,status,_,sample in
    if status==noErr,let sample=sample{packet(sample)}
-  },refcon:nil,compressionSessionOut:&encoder)==noErr{break}
+  },refcon:nil,compressionSessionOut:&encoder)==noErr{hevc=codec==kCMVideoCodecType_HEVC;break codecsLoop}
+  }
   }
   guard let enc=encoder else{exit(5)}
   let props:[CFString:Any]=[kVTCompressionPropertyKey_RealTime:true,kVTCompressionPropertyKey_AllowFrameReordering:false,kVTCompressionPropertyKey_ExpectedFrameRate:fps,kVTCompressionPropertyKey_MaxKeyFrameInterval:fps,kVTCompressionPropertyKey_AverageBitRate:rate]
   VTSessionSetProperties(enc,propertyDictionary:props as CFDictionary)
   VTSessionSetProperty(enc,key:kVTCompressionPropertyKey_MaxFrameDelayCount,value:1 as NSNumber)
   VTCompressionSessionPrepareToEncodeFrames(enc)
-  FileHandle.standardOutput.write(word(cfg.width)+word(cfg.height))
+  rateLimit=rate
+  FileHandle.standardOutput.write(word(cfg.width+(hevc ? 65536:0))+word(cfg.height+(adaptive ? 65536:0)))
+  if adaptive{
+   DispatchQueue.global().async{[weak self] in
+    while let line=readLine(),let rate=Int(line){
+     self?.queue.async{[weak self] in self?.tune(max(800000,min(12000000,rate)))}
+    }
+   }
+  }
   let capture=SCStream(filter:filter,configuration:cfg,delegate:self)
   stream=capture
-  do{try capture.addStreamOutput(self,type:.screen,sampleHandlerQueue:DispatchQueue(label:"screen"))}catch{exit(6)}
+  do{try capture.addStreamOutput(self,type:.screen,sampleHandlerQueue:queue)}catch{exit(6)}
   capture.startCapture{err in if err != nil{exit(7)}}
  }
  func stream(_ stream:SCStream,didStopWithError error:Error){exit(8)}
  func stream(_ stream:SCStream,didOutputSampleBuffer s:CMSampleBuffer,of type:SCStreamOutputType){
   guard let image=s.imageBuffer,let enc=encoder else{return}
   if let a=CMSampleBufferGetSampleAttachmentsArray(s,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]],let n=a.first?[.status] as? Int,n != SCFrameStatus.complete.rawValue{return}
+  if adaptive{
+   latest=image;serial+=1
+   let current=serial
+   queue.asyncAfter(deadline:.now()+0.48){[weak self] in self?.refine(current)}
+   let seconds=s.presentationTimeStamp.seconds
+   let limit=rateLimit<1600000 ? 12.0:rateLimit<3000000 ? 18.0:60.0
+   if seconds-previous < 0.97/limit{return}
+   previous=seconds;lastPTS=s.presentationTimeStamp
+  }
   VTCompressionSessionEncodeFrame(enc,imageBuffer:image,presentationTimeStamp:s.presentationTimeStamp,duration:.invalid,frameProperties:nil,sourceFrameRefcon:nil,infoFlagsOut:nil)
  }
 }
