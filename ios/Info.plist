@@ -15,4 +15,6 @@
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationPortraitUpsideDown</string></array>
 <key>NSLocalNetworkUsageDescription</key><string>连接你已配对的 Mac，显示并操作应用窗口。</string>
 <key>NSCameraUsageDescription</key><string>扫描 Mac 上的掌桌配对二维码。</string>
+<key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>Palm120</string><string>Palm180</string></array></dict></dict>
+<key>CFBundleIcons~ipad</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>Palm152</string><string>Palm167</string></array></dict></dict>
 </dict></plist>

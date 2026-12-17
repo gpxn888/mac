@@ -24,7 +24,7 @@ struct Home:View{
             }
         }
         .tint(.teal)
-        .task(id:"\(d.connected)-\(d.active?.id ?? "")-\(phase)"){
+        .task(id:"\(d.ticket)-\(d.connected)-\(d.active?.id ?? "")-\(phase)"){
             if phase == .active && d.connected{await d.watch()}
         }
         .onChange(of:phase){state in

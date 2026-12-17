@@ -28,7 +28,8 @@ struct AppItem:Identifiable {
     let layer=AVSampleBufferDisplayLayer()
     var link:Link?,stamp="",ignored=""
     var input:Task<Void,Never>?
-    var ticket=0
+    @Published var ticket=0
+    var scrollPending=false
     func report(_ e:Error){error=e.localizedDescription}
     func connect(_ pair:Pair,wan:Bool){
         guard !busy else{return}
@@ -60,7 +61,7 @@ struct AppItem:Identifiable {
         if link===client{apps=(r["apps"] as? [Row] ?? []).compactMap(AppItem.init)}
     }
     func reset(){
-        ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
+        scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
         active=nil;ready=false;stamp="";focus="";dialog=nil;menu=false;fill=false
     }
     func disconnect(){
@@ -155,10 +156,16 @@ struct AppItem:Identifiable {
             guard !focus.isEmpty else{error="请先点选普通输入框";return}
             q["focus"]=focus
         }
+        if kind=="scroll"{
+            if scrollPending{return}
+            scrollPending=true
+        }
         let previous=input,g=ticket,window=stamp
         input=Task{
+            defer{if kind=="scroll" && ticket==g{scrollPending=false}}
             await previous?.value
             guard ticket==g,stamp==window,ready,!Task.isCancelled else{return}
+            if dialog != nil{return}
             if let f=q["focus"] as? String,f != focus{return}
             do{
                 let r=try await client.post(q)

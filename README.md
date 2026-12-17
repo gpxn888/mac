@@ -1,5 +1,7 @@
 # mac · 掌桌 PalmDesk
 
+[iPhone / iPad 个人签名与配对](ios/README.md) · [下载 iOS 预览包](https://github.com/gpxn888/mac/releases/download/v0.15-ios-preview/PalmDesk.ipa)
+
 Mac 应用在电脑上运行，Android 客户端通过 USB、局域网、WebRTC 直连或 VPS 中继接收单窗口 H.264 / H.265 视频并回传操作，也可以切换到原生控件重排。项目包括 Swift 桌面桥接、Python 本地服务、原生 Android 客户端、浏览器客户端和测试。
 
 [全应用方案调研与窗口实测](native/UNIVERSAL.md) · [0.6 设计参考与验证记录](native/RESEARCH.md) · [Android 安装包](https://github.com/gpxn888/mac/releases/tag/v0.14-preview)

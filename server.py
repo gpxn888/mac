@@ -12,6 +12,8 @@ if lan:
   raise SystemExit('请选择局域网或私有组网 IPv4 地址')
 remote_mode=bool(lan and '--relay' in sys.argv)
 relay=pairing=public=peer=None
+ios_mode=bool(lan and '--ios' in sys.argv)
+iphone=None
 network=None
 grant=None
 grant_end=0
@@ -116,10 +118,17 @@ class Handler(BaseHTTPRequestHandler):
     return live.serve(self,q,authorize)
    with lock:
     now=time.monotonic()
+    if secure and self.server is net and iphone and q.get('cmd')=='iosPair':
+     secret=iphone.exchange(q.get('ticket'))
+     if not secret:return self.reply({},401)
+     token=secrets.token_urlsafe(32);last=now
+     live.stop();desktop=False
+     return self.reply({'token':token,'grant':secret})
     if secure and q.get('cmd')=='resume':
      supplied=q.get('grant')
      if not isinstance(supplied,str) or not supplied.isascii():return self.reply({},401)
-     if pairing:
+     if iphone and iphone.valid(supplied):pass
+     elif pairing:
       if not pairing.valid(supplied):return self.reply({},401)
      elif not grant or now>=grant_end or not secrets.compare_digest(grant,supplied):return self.reply({},401)
      token=secrets.token_urlsafe(32);last=now
@@ -221,6 +230,11 @@ if native:
   def handle(self):
    self.request.settimeout(2)
    command=self.request.recv(4)
+   if command==b'ios!':
+    if iphone:
+     with lock:self.request.sendall(json.dumps(iphone.invite(network)).encode())
+    else:self.request.sendall(b'network required')
+    return
    if command==b'stop':
     self.request.sendall('正在停止掌桌'.encode())
     srv.shutdown()
@@ -239,11 +253,11 @@ with tempfile.TemporaryDirectory() as tmp:
  d=Path(tmp)
  cfg=d/'conf'
  cfg.write_text(f'[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN={ip}\n[ext]\nsubjectAltName=IP:{ip}\nbasicConstraints=CA:FALSE\n')
- if remote_mode:
+ if remote_mode or ios_mode:
   d=state/'identity'
   d.mkdir(mode=0o700,exist_ok=True)
  if not (d/'cert').exists() or not (d/'key').exists() or sp.call(['openssl','x509','-in',d/'cert','-noout','-checkend','7776000'],stdout=sp.DEVNULL):
-  sp.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509','-days','365' if remote_mode else '8' if lan else '2','-config',cfg,'-keyout',d/'key','-out',d/'cert'],stderr=sp.DEVNULL,check=True)
+  sp.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509','-days','365' if remote_mode or ios_mode else '8' if lan else '2','-config',cfg,'-keyout',d/'key','-out',d/'cert'],stderr=sp.DEVNULL,check=True)
  ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(d/'cert',d/'key')
  srv=ThreadingHTTPServer((ip,port),Handler)
  if not usb:srv.socket=ctx.wrap_socket(srv.socket,server_side=True)
@@ -253,6 +267,8 @@ with tempfile.TemporaryDirectory() as tmp:
   pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert((d/'cert').read_text())).hexdigest()
   net=SecureServer((lan,18996),NetworkHandler)
   network={'host':lan,'port':18996,'pin':pin}
+  from ios_pair import IOSPair
+  iphone=IOSPair(state,pin)
   if remote_mode:
    from relay import Pairing, Relay
    pairing=Pairing(state,pin)
@@ -262,12 +278,14 @@ with tempfile.TemporaryDirectory() as tmp:
    if os.access('./palm-peer',os.X_OK):
     from peer_link import Peer
     peer=Peer(relay.host,public.server_port)
-  print('掌桌 HTTPS',lan,18996,'仅接受已通过 USB 配对的设备',flush=True)
+  print('掌桌 HTTPS',lan,18996,'仅接受已配对设备或一次性扫码',flush=True)
   threading.Thread(target=net.serve_forever,daemon=True).start()
  worker=sp.Popen(['./bridge'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
  url=origin+'/#'+code
  if native:
-  if not pairing or not pairing.active_digest():
+  if ios_mode:
+   code=None
+  elif not pairing or not (pairing.active_digest() or iphone.active_digest()):
    pair_native()
   else:
    code=None
@@ -277,6 +295,7 @@ with tempfile.TemporaryDirectory() as tmp:
    relay.thread.start()
   ctrl=socketserver.UnixStreamServer(control,Reconnect)
   threading.Thread(target=ctrl.serve_forever,daemon=True).start()
+  if ios_mode:sp.Popen([sys.executable,'ios_pair.py'])
   print("掌桌原生已启动，按 Control+C 停止",flush=True)
  elif usb:
   dev=out('adb','devices').splitlines()
