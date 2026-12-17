@@ -1,4 +1,5 @@
 import UIKit
+import Combine
 import AVFoundation
 
 struct AppItem:Identifiable {
@@ -14,8 +15,13 @@ struct AppItem:Identifiable {
     @Published var saved=Pair.load()
     @Published var apps=[AppItem]()
     @Published var active:AppItem?
-    @Published var status="尚未连接",error="",connected=false,busy=false
-    @Published var focus="",ready=false,menu=false
+    @Published var status="尚未连接"
+    @Published var error=""
+    @Published var connected=false
+    @Published var busy=false
+    @Published var focus=""
+    @Published var ready=false
+    @Published var menu=false
     @Published var dialog:Row?
     @Published var aspect:CGFloat=1
     @Published var fill=false

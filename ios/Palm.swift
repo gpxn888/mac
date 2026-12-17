@@ -8,7 +8,8 @@ import AVFoundation
 struct Home:View{
     @StateObject private var d=Desk()
     @Environment(\.scenePhase) private var phase
-    @State private var scan=false,search=""
+    @State private var scan=false
+    @State private var search=""
     @State private var quit:AppItem?
     var body:some View{
         NavigationStack{
