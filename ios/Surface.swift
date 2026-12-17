@@ -68,7 +68,7 @@ final class Pad:UIView {
         self.desk=desk;presented=desk.editRequest;super.init(frame:.zero)
         desk.layer.videoGravity = .resize
         desk.layer.masksToBounds=true
-        clipsToBounds=true;isMultipleTouchEnabled=true;layer.addSublayer(desk.layer)
+        clipsToBounds=true;isMultipleTouchEnabled=true;addSubview(desk.canvas)
         keyboard.desk=desk;keyboard.backgroundColor = .secondarySystemBackground
         addSubview(keyboard)
         addInteraction(edit)
@@ -97,20 +97,24 @@ final class Pad:UIView {
         addGestureRecognizer(UIPinchGestureRecognizer(target:self,action:#selector(pinch)))
     }
     required init?(coder:NSCoder){fatalError()}
+    override func didMoveToWindow(){
+        super.didMoveToWindow()
+        if window != nil{desk.floating.prepare()}
+    }
     override func layoutSubviews(){
         super.layoutSubviews()
         let w=bounds.width,h=bounds.height
         guard w>0,h>0,ratio>0 else{return}
         let editing = !editorKey.isEmpty
         let inputHeight:CGFloat=editing ? min(42,h*0.28):0
-        let usable=max(1,h-inputHeight)
+        let usable=max(1,h-inputHeight-(editing ? 56:0))
         let rect=Viewport.frame(size:CGSize(width:w,height:usable),ratio:ratio,
             baseHeight:editing ? desk.viewport.height:h,zoom:zoom,offset:&shift,
             anchor:revealEditor ? anchor:nil,editing:editing)
         CATransaction.begin();CATransaction.setDisableActions(true)
         // Mask only the Mac window's transparent rounded corners, not the phone viewport.
         desk.layer.cornerRadius=desk.desktop ? 0:min(36,ceil(20*rect.width/max(1,desk.windowWidth))+2)
-        desk.layer.frame=rect
+        desk.canvas.frame=rect
         CATransaction.commit()
         updateHandles()
         if pendingMenu{pendingMenu=false;presentEdit()}
@@ -128,7 +132,7 @@ final class Pad:UIView {
     }
     @objc func magnify(_ g:UITapGestureRecognizer){
         let p=g.location(in:self)
-        guard !desk.small,desk.layer.frame.contains(p),keyboard.isHidden || !keyboard.frame.contains(p) else{return}
+        guard desk.layer.frame.contains(p),keyboard.isHidden || !keyboard.frame.contains(p) else{return}
         scale(at:p,to:zoom>1.05 ? 1:2)
     }
     func scale(at p:CGPoint,to next:CGFloat){
@@ -181,7 +185,6 @@ final class Pad:UIView {
         g.setTranslation(.zero,in:self)
     }
     @objc func pinch(_ g:UIPinchGestureRecognizer){
-        guard !desk.small else{return}
         scale(at:g.location(in:self),to:min(5,max(1,zoom*g.scale)));g.scale=1
     }
 }
@@ -189,7 +192,7 @@ struct Surface:UIViewRepresentable{
     @ObservedObject var desk:Desk
     func makeUIView(context:Context)->Pad{Pad(desk)}
     func updateUIView(_ pad:Pad,context:Context){
-        let zoom:CGFloat=desk.small ? 1:desk.zoom
+        let zoom:CGFloat=desk.zoom
         if pad.ratio != desk.aspect || pad.zoom != zoom {
             pad.ratio=desk.aspect;pad.zoom=zoom
             if zoom==1{pad.shift = .zero}
@@ -214,5 +217,5 @@ struct Surface:UIViewRepresentable{
         if k.isHidden{k.resignFirstResponder();k.text=""}
         else if !k.isFirstResponder{k.becomeFirstResponder()}
     }
-    static func dismantleUIView(_ pad:Pad,coordinator:()){if pad.desk.layer.superlayer===pad.layer{pad.desk.layer.removeFromSuperlayer()}}
+    static func dismantleUIView(_ pad:Pad,coordinator:()){if pad.desk.canvas.superview===pad{pad.desk.canvas.removeFromSuperview()}}
 }

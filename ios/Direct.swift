@@ -7,7 +7,7 @@ enum Direct {
             queue.async {continuation.resume(returning:work())}
         }
     }
-    static func stop(){queue.async{PalmStop()}}
+    static func stop(){queue.async{PalmStop();PalmCableStop()}}
     static func connect(_ relay:Link,_ pair:Pair)async->Link?{
         guard let host=pair.remote else{return nil}
         var local:Link?

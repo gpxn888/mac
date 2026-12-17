@@ -27,7 +27,7 @@ extension Desk {
         if !focus.isEmpty{request["editor"]=focus}
         let g=ticket
         var r=try await client.post(request)
-        guard id != "@desktop",!small,!inPiP,g==ticket,!Task.isCancelled,r["childWindow"] as? Bool != true,!menu,focus.isEmpty,
+        guard id != "@desktop",!inPiP,g==ticket,!Task.isCancelled,r["childWindow"] as? Bool != true,!menu,focus.isEmpty,
               let win=r["window"] as? Int,viewport.width>100,viewport.height>100 else{return r}
         let layout=r["layout"] as? String ?? "original"
         let key="\(win)-\(Int(viewport.width))-\(Int(viewport.height))-\(autoFit)"

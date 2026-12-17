@@ -44,7 +44,6 @@ struct AppItem:Identifiable {
     var noticeJob:Task<Void,Never>?
     var navigation:Task<Void,Never>?
     var openPending=false
-    @Published var small=false
     @Published var inPiP=false
     @Published var pipPaused=false
     @Published var zoom:CGFloat=1
@@ -80,20 +79,27 @@ struct AppItem:Identifiable {
     @Published var recovery=""
     @Published var editorAnchor=CGPoint(x:0.5,y:0.8)
     var windowWidth:CGFloat=480
-    let layer=AVSampleBufferDisplayLayer()
+    let canvas=VideoCanvas()
+    var layer:AVSampleBufferDisplayLayer{canvas.video}
+    var pipStarted=false
     var fallback:Link?
     var link:Link?,stamp=""
     var input:Task<Void,Never>?
     @Published var ticket=0
     var scrollPending=false
     func report(_ e:Error){error=e.localizedDescription}
-    func connect(_ pair:Pair,wan:Bool){
+    func connect(_ pair:Pair,route:Route){
         guard !busy else{return}
         busy=true;error="";status="正在连接…"
         Task {
             defer{busy=false;if connected{returnToWatch()}else{Notifications.pending=false}}
             do {
-                let client=try Link(pair,wan:wan)
+                let client:Link
+                if route == .usb{
+                    let port=await Direct.background{Int(PalmCable())}
+                    guard port>0 else{throw Problem("无法启动 USB，请重试")}
+                    client=try Link(pair,wan:false,loopback:port,cable:true)
+                }else{client=try Link(pair,wan:route.remote)}
                 link?.close();link=client
                 var updated=pair
                 let r:Row
@@ -107,17 +113,21 @@ struct AppItem:Identifiable {
                 }
                 guard let auth=r["token"] as? String else{throw Problem("连接已失效")}
                 client.auth=auth
-                if wan && r["peer"] as? Bool==true{
+                if route == .peer || route == .automatic{
+                    guard route != .peer || r["peer"] as? Bool==true else{throw Problem("Mac 未开启 P2P 服务")}
                     status="尝试 WebRTC 直连…"
-                    if let direct=await Direct.connect(client,pair){fallback=client;link=direct}
+                    if r["peer"] as? Bool==true,let direct=await Direct.connect(client,pair){
+                        if route == .automatic{fallback=client}else{client.close()}
+                        link=direct
+                    }else if route == .peer{throw Problem("P2P 未能直连，请选择异地中继或其他线路")}
                 }
                 do{try await list(link ?? client)}catch{
                     guard useRelay() else{throw error}
                     try await list(client)
                 }
-                status=fallback != nil ? "WebRTC 直连":(wan ? "异地中继":"局域网")
-                connected=true;UserDefaults.standard.set(wan,forKey:"useWAN");restoreWatch()
-            }catch{disconnect();status="连接失败";report(error)}
+                status=link?.profile=="direct" ? "P2P 直连":(route.remote ? "异地中继":route.rawValue)
+                connected=true;if !DeviceCheck.enabled{UserDefaults.standard.set(route.rawValue,forKey:"route");restoreWatch()}
+            }catch{disconnect();status="连接失败";if route == .usb && error is URLError{self.error="USB 未连接，请检查数据线、设备信任和 Mac 掌桌服务"}else{report(error)}}
         }
     }
     func list(_ client:Link)async throws{
@@ -125,8 +135,8 @@ struct AppItem:Identifiable {
         if link===client{apps=(r["apps"] as? [Row] ?? []).compactMap(AppItem.init)}
     }
     func reset(){
-        if inPiP{floating.stop()}
-        small=false;zoom=1;openPending=false;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
+        floating.stop()
+        zoom=1;openPending=false;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
         active=nil;ready=false;stamp="";focus="";pendingApp=nil;childWindow=false;menu=false
     }
     func useRelay()->Bool{
@@ -295,7 +305,6 @@ struct AppItem:Identifiable {
                 guard ticket==g,stamp==window else{return}
                 if ["keyboard","tap","context"].contains(kind) || (kind=="selectText" && r["focus"] != nil){
                     editorAnchor=CGPoint(x:r["anchorX"] as? Double ?? 0.5,y:r["anchorY"] as? Double ?? 0.8)
-                    if r["focus"] != nil{small=false}
                     focus=r["focus"] as? String ?? ""
                 }
                 if kind=="context" || kind=="selectText" || kind=="selectAll"{editRequest &+= 1}

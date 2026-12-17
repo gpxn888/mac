@@ -2,6 +2,9 @@ import WidgetKit
 import SwiftUI
 import ActivityKit
 
+func windowURL(_ context:ActivityViewContext<WindowAttributes>)->URL{
+    URL(string:"palmdesk://watch/"+(context.attributes.session ?? ""))!
+}
 struct WatchActions:View{
     let context:ActivityViewContext<WindowAttributes>
     var body:some View{
@@ -15,7 +18,7 @@ struct WatchActions:View{
                         .padding(.horizontal,12).padding(.vertical,7).background(.white.opacity(0.14),in:Capsule())
                 }
             }
-            Link(destination:URL(string:"palmdesk://watch")!){
+            Link(destination:windowURL(context)){
                 Label("打开窗口",systemImage:"macwindow").padding(.horizontal,12).padding(.vertical,7)
                     .background(.mint,in:Capsule()).foregroundColor(.black)
             }
@@ -35,7 +38,7 @@ struct WatchActions:View{
                 Text(c.state.preview).lineLimit(2).font(.subheadline).privacySensitive()
                 WatchActions(context:c)
             }.padding().activityBackgroundTint(Color(red:0.04,green:0.12,blue:0.16)).foregroundColor(.white)
-            .widgetURL(URL(string:"palmdesk://watch"))
+            .widgetURL(windowURL(c))
         }dynamicIsland:{c in
             DynamicIsland{
                 DynamicIslandExpandedRegion(.leading){Label(c.attributes.name,systemImage:"macwindow").lineLimit(1).foregroundStyle(.mint)}
@@ -52,7 +55,7 @@ struct WatchActions:View{
                 if c.state.pending{Image(systemName:"bell.badge.fill").foregroundStyle(.orange)}
                 else{Text(c.isStale ? "待更新":String(c.state.state.prefix(3))).font(.caption2).foregroundStyle(.mint)}
             }minimal:{Image(systemName:c.state.pending ? "bell.fill":"macwindow").foregroundStyle(c.state.pending ? .orange:.mint)}
-            .widgetURL(URL(string:"palmdesk://watch")).keylineTint(.mint)
+            .widgetURL(windowURL(c)).keylineTint(.mint)
         }
     }
 }
