@@ -10,7 +10,9 @@ struct Receipt:Identifiable {
 @MainActor final class Transfers:ObservableObject {
     @Published var receipts=[Receipt]()
     @Published var running=false
-    @Published var result="",failure="",current=""
+    @Published var result=""
+    @Published var failure=""
+    @Published var current=""
     @Published var progress=0.0
     var job:Task<Void,Never>?
     func start(_ title:String,_ action:@escaping @MainActor () async throws -> String){
