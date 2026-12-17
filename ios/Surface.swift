@@ -46,8 +46,12 @@ final class Keyboard:UITextField,UITextFieldDelegate{
 final class Pad:UIView {
     let desk:Desk,keyboard=Keyboard(frame:.zero)
     var ratio:CGFloat=1,fill=false,zoom:CGFloat=1,shift=CGPoint.zero,start=CGPoint.zero,initial=""
+    var editorKey="",revealEditor=false
+    var savedShift=CGPoint.zero
     init(_ desk:Desk){
         self.desk=desk;super.init(frame:.zero)
+        desk.layer.videoGravity = .resize
+        desk.layer.masksToBounds=true
         clipsToBounds=true;isMultipleTouchEnabled=true;layer.addSublayer(desk.layer)
         keyboard.desk=desk;keyboard.backgroundColor = .secondarySystemBackground
         addSubview(keyboard)
@@ -63,13 +67,24 @@ final class Pad:UIView {
     override func layoutSubviews(){
         super.layoutSubviews()
         let w=bounds.width,h=bounds.height
-        let height=(fill ? max(w/ratio,h):min(w/ratio,h))*zoom,width=height*ratio
+        guard w>0,h>0,ratio>0 else{return}
+        // Keep the original display scale while iOS reduces the keyboard safe area.
+        let canvas=editorKey.isEmpty ? h:max(h,desk.viewport.height)
+        let height=(fill ? max(w/ratio,canvas):min(w/ratio,canvas))*zoom,width=height*ratio
+        if revealEditor{
+            let anchor=desk.editorAnchor
+            shift.y=h*0.12+(0.5-anchor.y)*height
+            shift.x=(0.5-anchor.x)*width
+            if h<desk.viewport.height-70{revealEditor=false}
+        }
         let dx=max(0,(width-w)/2),dy=max(0,(height-h)/2)
         shift.x=min(dx,max(-dx,shift.x));shift.y=min(dy,max(-dy,shift.y))
         CATransaction.begin();CATransaction.setDisableActions(true)
+        // Mask only the Mac window's transparent rounded corners, not the phone viewport.
+        desk.layer.cornerRadius=min(36,ceil(20*width/max(1,desk.windowWidth))+2)
         desk.layer.frame=CGRect(x:(w-width)/2+shift.x,y:(h-height)/2+shift.y,width:width,height:height)
         CATransaction.commit()
-        keyboard.frame=CGRect(x:8,y:h-32,width:max(0,w-16),height:32)
+        keyboard.frame=CGRect(x:0,y:h-1,width:1,height:1)
     }
     func point(_ p:CGPoint)->Row?{
         let f=desk.layer.frame
@@ -91,6 +106,7 @@ final class Pad:UIView {
         let delta=g.translation(in:self)
         if g.state == .began{start=g.location(in:self);initial=desk.stamp}
         if g.numberOfTouches==2{
+            revealEditor=false
             shift.x+=delta.x;shift.y+=delta.y;setNeedsLayout()
         }else if g.state == .changed,initial==desk.stamp,var q=point(start),hypot(delta.x,delta.y)>=12{
             q["dx"]=Int(delta.x*2);q["dy"]=Int(delta.y*2);desk.touch("scroll",q)
@@ -105,6 +121,13 @@ struct Surface:UIViewRepresentable{
     func updateUIView(_ pad:Pad,context:Context){
         if pad.ratio != desk.aspect || pad.fill != desk.fill {
             pad.ratio=desk.aspect;pad.fill=desk.fill;pad.zoom=1;pad.shift = .zero;pad.setNeedsLayout()
+        }
+        if pad.editorKey != desk.focus{
+            if pad.editorKey.isEmpty{pad.savedShift=pad.shift}
+            pad.editorKey=desk.focus
+            pad.revealEditor = !desk.focus.isEmpty
+            if desk.focus.isEmpty{pad.shift=pad.savedShift}
+            pad.setNeedsLayout()
         }
         let k=pad.keyboard
         k.isHidden=desk.focus.isEmpty

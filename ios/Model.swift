@@ -34,7 +34,9 @@ struct AppItem:Identifiable {
     var viewport=CGSize.zero,fitKey="",wasVirtual=false
     @Published var autoFit=true
     @Published var recovery=""
-    @Published var fill=false
+    @Published var fill=true
+    var editorAnchor=CGPoint(x:0.5,y:0.8)
+    var windowWidth:CGFloat=480
     let layer=AVSampleBufferDisplayLayer()
     var fallback:Link?
     var link:Link?,stamp="",ignored=""
@@ -81,7 +83,7 @@ struct AppItem:Identifiable {
     }
     func reset(){
         viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
-        active=nil;ready=false;stamp="";focus="";dialog=nil;menu=false;fill=false
+        active=nil;ready=false;stamp="";focus="";dialog=nil;menu=false;fill=autoFit
     }
     func useRelay()->Bool{
         guard let relay=fallback else{return false}
@@ -141,7 +143,7 @@ struct AppItem:Identifiable {
                     guard let key=r["stamp"] as? String,let w=r["width"] as? Double,let h=r["height"] as? Double,h>0 else{home();return}
                     if let pid=r["pid"] as? Int,let win=r["window"] as? Int{currentTarget=["id":item.id,"window":win,"pid":pid]}
                     if stamp != key || client.stream==nil{
-                        stamp=key;ready=false;focus="";aspect=w/h
+                        stamp=key;ready=false;focus="";windowWidth=CGFloat(w);aspect=w/h
                         let decoder=DecoderH264(layer)
                         decoder.ready={ [weak self] in self?.ready=true }
                         try client.play(item.id,key,decoder){[weak self] in self?.ready=false}
@@ -212,7 +214,10 @@ struct AppItem:Identifiable {
             do{
                 let r=try await client.post(q)
                 guard ticket==g,stamp==window else{return}
-                if ["keyboard","tap","context","selectText"].contains(kind){focus=r["focus"] as? String ?? ""}
+                if ["keyboard","tap","context","selectText"].contains(kind){
+                    editorAnchor=CGPoint(x:r["anchorX"] as? Double ?? 0.5,y:r["anchorY"] as? Double ?? 0.8)
+                    focus=r["focus"] as? String ?? ""
+                }
                 if kind=="context" || kind=="selectText"{menu=true}
                 if let s=r["clipboard"] as? String{UIPasteboard.general.string=s}
             }catch{if ticket==g{focus="";report(error)}}

@@ -121,12 +121,16 @@ struct Home:View{
         }.padding(12).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:22))
     }
     func control(_ item:AppItem)->some View{
-        VStack(spacing:6){
+        VStack(spacing:0){
             if d.followed != nil{Text(d.watchInfo).font(.caption).foregroundStyle(.secondary)}
             GeometryReader{geo in
                 Surface(desk:d)
                     .onAppear{d.viewport=geo.size}
-                    .onChange(of:geo.size.width){_ in d.viewport=geo.size}
+                    .onChange(of:geo.size){size in
+                        if d.focus.isEmpty && (size.width != d.viewport.width || size.height>d.viewport.height){
+                            d.viewport=size
+                        }
+                    }
                     .overlay{if !d.ready && d.recovery.isEmpty{ProgressView(d.autoFit ? "正在适配窗口…":"正在连接窗口…")}}
             }
             HStack{
@@ -141,7 +145,7 @@ struct Home:View{
         .toolbar{
             ToolbarItem(placement:.navigationBarLeading){Button{d.home()}label:{Label("返回",systemImage:"chevron.left")}}
             ToolbarItem(placement:.navigationBarTrailing){Menu{
-                Button(d.autoFit ? "恢复原始窗口":"按手机屏幕适配"){d.autoFit.toggle();d.focus="";d.fill=false;d.fitKey=""}
+                Button(d.autoFit ? "恢复原始窗口":"按手机屏幕适配"){d.autoFit.toggle();d.focus="";d.fill=d.autoFit;d.fitKey=""}
                 Button("关注当前窗口"){d.startWatch()}.disabled(!d.ready)
                 if d.followed != nil{Button("取消关注"){Task{await d.endWatch()}}}
                 Button("重连"){d.link?.stop();d.ready=false}

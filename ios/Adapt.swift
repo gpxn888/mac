@@ -28,7 +28,7 @@ extension Desk {
         guard g==ticket,!Task.isCancelled,dialog==nil,!menu,focus.isEmpty,
               let win=r["window"] as? Int,viewport.width>100,viewport.height>100 else{return r}
         let layout=r["layout"] as? String ?? "original"
-        let key="\(win)-\(Int(viewport.width))-\(autoFit)"
+        let key="\(win)-\(Int(viewport.width))-\(Int(viewport.height))-\(autoFit)"
         if key==fitKey && !(wasVirtual && layout=="original"){return r}
         let ratio=Double(viewport.width/viewport.height)
         ready=false;client.stop()
@@ -50,8 +50,8 @@ extension Desk {
             if ticket==g,!Task.isCancelled,r["window"] as? Int==win,
                let w=r["width"] as? Double,let h=r["height"] as? Double,
                let next=r["stamp"] as? String,w>Double(width)+8,w<=1440,
-               h+24<min(1440,w/ratio){
-                r=try await resize(Int(w),min(1440,Int(w/ratio)),next)
+               h+24<min(1900,w/ratio){
+                r=try await resize(Int(w),min(1900,Int(w/ratio)),next)
             }
         }catch let problem as Problem where problem.localizedDescription.contains("不支持此次调整"){
             r=try await client.post(request)
