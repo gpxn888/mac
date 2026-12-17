@@ -77,7 +77,7 @@ import SwiftUI
     }
     func pictureInPictureControllerIsPlaybackPaused(_ pip:AVPictureInPictureController)->Bool{paused}
     func pictureInPictureController(_ pip:AVPictureInPictureController,didTransitionToRenderSize size:CMVideoDimensions){}
-    func pictureInPictureController(_ pip:AVPictureInPictureController,skipByInterval interval:CMTime,completionHandler completion:@escaping()->Void){completion()}
+    func pictureInPictureController(_ pip:AVPictureInPictureController,skipByInterval interval:CMTime,completion:@escaping()->Void){completion()}
 }
 
 // Drag by the title bar. The remote window itself keeps its touch gestures.

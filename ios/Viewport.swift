@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // Keep the Mac canvas at its pre-keyboard scale. Clamp pan against the actual
 // unobscured rectangle, letting the editor move away from either edge.
@@ -17,6 +18,8 @@ struct Viewport {
         let dy=max(0,(height-h)/2)+(editing ? min(h*0.24,60):0)
         offset.x=min(dx,max(-dx,offset.x))
         offset.y=min(dy,max(-dy,offset.y))
-        return CGRect(x:(w-width)/2+offset.x,y:(h-height)/2+offset.y,width:width,height:height)
+        let left:CGFloat=(w-width)*0.5+offset.x
+        let top:CGFloat=(h-height)*0.5+offset.y
+        return CGRect(x:left,y:top,width:width,height:height)
     }
 }
