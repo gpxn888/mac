@@ -1,6 +1,8 @@
 # mac · 掌桌 PalmDesk
 
-[iPhone / iPad 个人签名与配对](ios/README.md) · [下载 iOS 预览包](https://github.com/gpxn888/mac/releases/download/v0.22-ios-preview/PalmDesk.ipa)
+[iPhone / iPad 个人签名与配对](ios/README.md) · [下载 iOS 预览包](https://github.com/gpxn888/mac/releases/download/v0.23-ios-preview/PalmDesk.ipa)
+
+iOS 0.23 可在首页和控制页点「传送」，双向复制文字或图片，也能把照片和文件发送到 Mac 的「下载 / 掌桌接收」。[使用说明](ios/README.md#剪贴板与文件传送)
 
 Mac 应用在电脑上运行，Android 客户端通过 USB、局域网、WebRTC 直连或 VPS 中继接收单窗口 H.264 / H.265 视频并回传操作，也可以切换到原生控件重排。项目包括 Swift 桌面桥接、Python 本地服务、原生 Android 客户端、浏览器客户端和测试。
 

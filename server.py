@@ -1,6 +1,7 @@
 import socket, socketserver, hashlib, os, json, ssl, secrets, subprocess as sp, time, threading, ipaddress, tempfile, base64, sys
 from pathlib import Path
 from native_view import prepare
+from transfers import Inbox, COMMANDS
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 os.chdir(Path(__file__).resolve().parent)
 os.umask(0o077)
@@ -33,6 +34,7 @@ owner=None
 phone_peer=None
 
 def issue(role):
+ if role=="ios":inbox.reset()
  credential=secrets.token_urlsafe(32)
  sessions[role]=(credential,time.monotonic())
  return credential
@@ -56,6 +58,12 @@ def release(role):
   owner=None
 
 lock=threading.Lock()
+inbox=Inbox(Path.home()/'Downloads'/'掌桌接收')
+def expire_uploads():
+ while True:
+  time.sleep(30)
+  with lock:inbox.expire()
+if lan:threading.Thread(target=expire_uploads,daemon=True).start()
 from live_host import LiveHost
 live=LiveHost(lock) if native else None
 watch_lock=threading.Lock()
@@ -127,6 +135,15 @@ class Handler(BaseHTTPRequestHandler):
    if native:q['native']=True
    auth=self.headers.get('Authorization')
    cmd=q.get('cmd')
+   if isinstance(cmd,str) and cmd.startswith('macClipboard'):return self.reply({},403)
+   if cmd in COMMANDS:
+    if not secure or not iphone:return self.reply({},403)
+    with lock:
+     role=identify(auth)
+     if not role:return self.reply({},401)
+     if role!='ios':return self.reply({},403)
+     output=inbox.run(q,rpc)
+    return self.reply(output)
    if secure and push and cmd=='webAlert':
     with lock:
      if identify(auth)!='ios':return self.reply({},401)
@@ -190,6 +207,7 @@ class Handler(BaseHTTPRequestHandler):
      release(role)
      sessions.pop(role,None)
      if role=='ios':
+      inbox.reset()
       if iphone:iphone.revoke()
       if phone_peer:phone_peer.stop()
      else:
@@ -386,6 +404,7 @@ with tempfile.TemporaryDirectory() as tmp:
   if relay:
    relay.close();public.shutdown();public.server_close()
   if net:net.shutdown();net.server_close()
+  inbox.reset()
   if native:live.stop()
   for observer in observers.values():observer.terminate()
   worker.terminate();srv.server_close()

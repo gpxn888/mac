@@ -7,6 +7,7 @@ import AVFoundation
         let p=try JSONDecoder().decode(Pair.self,from:Data(readLine()!.utf8))
         var client=try Link(p,wan:false)
         defer{client.close()}
+        guard try await client.exchange(["cmd":"clipboardRead"]).0==401 else{throw Problem("unauthorized clipboard")}
         let r=try await client.post(["cmd":"iosPair","ticket":p.ticket!])
         guard let grant=r["grant"] as? String else{throw Problem("pair")}
         let resumed=try await client.post(["cmd":"resume","grant":grant])
@@ -20,6 +21,22 @@ import AVFoundation
         defer{relay.close();Direct.stop()}
         print("WebRTC peer authenticated")
         #endif
+        let sender=Transfers()
+        let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:2,pixelsHigh:2,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+        let image=bitmap.representation(using:.png,properties:[:])!
+        for (kind,data) in [("text",Data("掌桌 test🙂".utf8)),("image",image)]{
+            try await sender.sendBytes(client,data,name:"",kind:kind)
+            let reply=try await client.post(["cmd":"clipboardRead"])
+            guard reply["kind"] as? String==kind,reply["data"] as? String==data.base64EncodedString() else{throw Problem("clipboard round trip")}
+        }
+        try await sender.sendBytes(client,Data(repeating:123,count:260000),name:"test.bin")
+        guard let receipt=sender.receipts.first,receipt.name=="test.bin",
+              try await client.post(["cmd":"clipboardFile","transfer":receipt.id])["ok"] as? Bool==true else{throw Problem("file receipt")}
+        do{
+            _=try await client.post(["cmd":"macClipboardRead"])
+            throw Problem("raw clipboard access")
+        }catch let e as Problem where e.localizedDescription.contains("403"){}
+        print("Transfer text, PNG and chunked file OK")
         let id="test.palm.text"
         let catalog=try await client.post(["cmd":"apps","compactIcons":true])
         guard (catalog["apps"] as? [Row])?.contains(where:{$0["id"] as? String==id})==true else{throw Problem("fixture missing")}
@@ -46,6 +63,10 @@ import AVFoundation
         for _ in 0..<3 {
             let other=try await tablet.post(["cmd":"resume","grant":"fixture-android"])
             tablet.auth=other["token"] as! String
+            do{
+                _=try await tablet.post(["cmd":"clipboardRead"])
+                throw Problem("wrong device")
+            }catch let e as Problem where e.localizedDescription.contains("403"){}
             _=try await tablet.post(["cmd":"apps","compactIcons":true])
             _=try await tablet.post(["cmd":"leave"])
         }

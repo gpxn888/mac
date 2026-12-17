@@ -926,7 +926,46 @@ func mirror(_ q:Row)->Row{
  return windowFrame(w,a,q,windows.count)
 }
 
+// Only invoked by the paired iOS transfer handler. Never read a file from
+// a path supplied by the phone or implicitly open a received item.
+func transferClipboard(_ cmd:String,_ q:Row)->Row{
+ let board=NSPasteboard.general
+ let limit=20*1024*1024
+ if cmd=="macClipboardRead"{
+  let change=board.changeCount
+  let data:Data,kind:String
+  if let text=board.string(forType:.string),!text.isEmpty{
+   data=Data(text.utf8);kind="text"
+  }else if let bytes=board.data(forType:.png) ?? board.data(forType:NSPasteboard.PasteboardType("public.jpeg")) ?? board.data(forType:.tiff){
+   data=bytes;kind="image"
+  }else{return fail("Mac 剪贴板中没有文字或图片")}
+  guard data.count<=limit else{return fail("剪贴板内容超过 20 MB")}
+  guard board.changeCount==change else{return fail("Mac 剪贴板已变化，请重试")}
+  return ["data":data.base64EncodedString(),"kind":kind]
+ }
+ if cmd=="macClipboardFile",let path=q["path"] as? String{
+  let url=URL(fileURLWithPath:path)
+  guard url.deletingLastPathComponent().lastPathComponent=="掌桌接收",FileManager.default.fileExists(atPath:path) else{return fail("接收的文件已移动")}
+  board.clearContents()
+  return board.writeObjects([url as NSURL]) ? ["ok":true]:fail("复制文件失败")
+ }
+ guard cmd=="macClipboardWrite",let payload=q["data"] as? String,
+       let data=Data(base64Encoded:payload),!data.isEmpty,data.count<=limit else{return fail("剪贴板数据无效")}
+ let item=NSPasteboardItem()
+ if q["kind"] as? String=="text",let text=String(data:data,encoding:.utf8){
+  guard item.setString(text,forType:.string) else{return fail("无法复制文字")}
+ }else if q["kind"] as? String=="image",data.starts(with:[137,80,78,71,13,10,26,10]),
+          let source=CGImageSourceCreateWithData(data as CFData,nil),
+          let info=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+          let w=info[kCGImagePropertyPixelWidth] as? Int,let h=info[kCGImagePropertyPixelHeight] as? Int,
+          w>0,h>0,w<=64000000/h{
+  guard item.setData(data,forType:.png) else{return fail("无法复制图片")}
+ }else{return fail("不支持的剪贴板内容")}
+ board.clearContents()
+ return board.writeObjects([item]) ? ["ok":true]:fail("写入剪贴板失败")
+}
 func run(_ q:Row)->Row{
+ if let cmd=q["cmd"] as? String,cmd.hasPrefix("macClipboard"){return transferClipboard(cmd,q)}
  if q["cmd"] as? String=="open"{copySource=nil;inputFocus=nil}
  if let cmd=q["cmd"] as? String,["frame","touch","cycle","live"].contains(cmd){return mirror(q)}
  if q["cmd"] as? String=="appState",q["native"] as? Bool==true,let id=q["id"] as? String,catalog[id] != nil{

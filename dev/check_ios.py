@@ -4,12 +4,26 @@ from pathlib import Path
 
 with tempfile.TemporaryDirectory() as tmp:
     base=Path(tmp)
-    for name in ('bridge','display','stream','watcher','live_host.py','relay.py','native_view.py','ios_pair.py','ios_push.py','web_push.py','peer_link.py','palm-peer'):
+    for name in ('display','stream','watcher','live_host.py','transfers.py','relay.py','native_view.py','ios_pair.py','ios_push.py','web_push.py','peer_link.py','palm-peer'):
         (base/name).symlink_to(Path(name).resolve())
+    # Only the transfer API uses this private board. Normal remote Cmd-C
+    # still needs to share a pasteboard with the disposable text app.
+    bridge=Path('Bridge.swift').read_text()
+    key='func transferClipboard(_ cmd:String,_ q:Row)->Row{\n let board=NSPasteboard.general'
+    assert key in bridge
+    board='NSPasteboard(name:NSPasteboard.Name("PalmTest-'+base.name+'"))'
+    (base/'Bridge.swift').write_text(bridge.replace(key,key.replace('NSPasteboard.general',board)))
+    sp.run(['swiftc','-suppress-warnings',base/'Bridge.swift','-o',base/'bridge'],check=True)
+    # Exercise the actual iOS sender without SwiftUI/UIKit presentation.
+    transfer=Path('ios/Transfer.swift').read_text()
+    (base/'Sender.swift').write_text('import Foundation\nimport CryptoKit\nimport Combine\n'+
+        transfer[transfer.index('struct Receipt'):transfer.index('    func start(')]+
+        transfer[transfer.index('    func send('):transfer.index('    func toMac(')]+'}\n')
     # No user grant, no SSH, no QR UI. Separate loopback-only test listeners.
     server=Path('server.py').read_text().replace("if lan:\n addr=", "if False:\n addr=",1)
     server=server.replace("if ios_mode:sp.Popen([sys.executable,'ios_pair.py'])","")
     server=server.replace('port=18995','port=19995').replace('18996','19996')
+    server=server.replace("Path.home()/'Downloads'/'掌桌接收'",f"Path({tmp!r})/'掌桌接收'")
     # Simulate the second paired device on the loopback-only disposable host.
     server=server.replace("  iphone=IOSPair(state,pin)", "  grant='fixture-android';grant_end=time.monotonic()+120\n  iphone=IOSPair(state,pin)")
     flags=[]
@@ -23,7 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (base/'server.py').write_text(server)
     (base/'Link.swift').write_text(Path('ios/Link.swift').read_text().replace('18996','19996').replace('18995','19995'))
     (base/'Video.swift').write_text(Path('ios/Video.swift').read_text()+'\nextension DecoderH264 {var testFormat:CMVideoFormatDescription? {format}}\n')
-    sp.run(['swiftc',*flags,base/'Link.swift',base/'Video.swift','dev/CheckIOS.swift','-o',base/'check'],check=True)
+    sp.run(['swiftc',*flags,base/'Link.swift',base/'Video.swift',base/'Sender.swift','dev/CheckIOS.swift','-o',base/'check'],check=True)
     service=sp.Popen([sys.executable,base/'server.py','--native','--lan','127.0.0.1','--ios'],env=dict(os.environ,HOME=tmp))
     fixture=sp.Popen([sys.executable,'dev/check_text.py','--tablet'],stdout=sp.PIPE,start_new_session=True)
     try:
@@ -32,7 +46,8 @@ with tempfile.TemporaryDirectory() as tmp:
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(path);s.sendall(b'ios!');invite=s.recv(1024)
         time.sleep(.8)
-        sp.run([base/'check'],input=invite+b'\n',check=True,timeout=55)
+        sp.run([base/'check'],input=invite+b'\n',check=True,timeout=90)
+        assert (base/'掌桌接收'/'test.bin').read_bytes()==bytes([123])*260000
     finally:
         import signal
         if fixture.poll() is None:os.killpg(fixture.pid,signal.SIGTERM)

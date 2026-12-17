@@ -1,0 +1,123 @@
+"""iOS transfers. Call only after authenticating, under the server's RPC lock."""
+import base64
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import tempfile
+import time
+import unicodedata
+
+COMMANDS={'transferBegin','transferChunk','transferCancel','transferFinish','clipboardRead','clipboardFile'}
+CHUNK=120*1024
+FILE_LIMIT=512*1024*1024
+CLIP_LIMIT=20*1024*1024
+
+def filename(value):
+    if not isinstance(value,str):raise ValueError()
+    name=unicodedata.normalize('NFC',value).strip()
+    if (not name or name.startswith('.') or len(name.encode())>220 or
+        any(c in '/\\:' or unicodedata.category(c) in ('Cc','Cs') or
+            unicodedata.bidirectional(c) in ('RLO','LRO','RLE','LRE','PDF') for c in name)):
+        raise ValueError()
+    return name
+
+class Inbox:
+    def __init__(self,root):
+        self.root=Path(root)
+        self.active=None
+        self.files={}
+
+    def cancel(self):
+        item,self.active=self.active,None
+        if not item:return
+        item['sink'].close()
+        if item['part']:item['part'].unlink(missing_ok=True)
+
+    def expire(self):
+        now=time.monotonic()
+        if self.active and now>self.active['expires']:self.cancel()
+        self.files={k:v for k,v in self.files.items() if now<v[3]}
+
+    def reset(self):
+        self.cancel()
+        self.files.clear()
+
+    def run(self,q,rpc):
+        try:
+            self.expire()
+            return self.handle(q,rpc)
+        except (ValueError,TypeError,KeyError,OverflowError):
+            return {'error':'传送参数无效，请检查文件名或重新选择'}
+        except OSError:
+            self.cancel()
+            return {'error':'Mac 无法保存，请检查下载目录权限和可用空间'}
+
+    def handle(self,q,rpc):
+        cmd=q['cmd']
+        if cmd=='clipboardRead':return rpc({'cmd':'macClipboardRead'})
+        if cmd=='transferBegin':
+            kind=q['kind']
+            if kind not in ('file','text','image'):raise ValueError()
+            name=filename(q['name']) if kind=='file' else ''
+            size=q['size']
+            if type(size)!=int or not 0<=size<=(FILE_LIMIT if name else CLIP_LIMIT):raise ValueError()
+            self.cancel()
+            part=None
+            if name:
+                self.root.mkdir(parents=True,mode=0o700,exist_ok=True)
+                if self.root.is_symlink():raise ValueError()
+                sink=tempfile.NamedTemporaryFile(dir=self.root,prefix='.palmdesk-',suffix='.part',delete=False)
+                part=Path(sink.name)
+            else:sink=tempfile.TemporaryFile()
+            key=secrets.token_urlsafe(24)
+            self.active=dict(id=key,kind=kind,name=name,size=size,offset=0,part=part,sink=sink,
+                             digest=hashlib.sha256(),expires=time.monotonic()+120)
+            return {'transfer':key}
+        key=q['transfer']
+        if cmd=='clipboardFile':
+            if key not in self.files:return {'error':'传送记录已过期，请在 Mac 下载目录中查看'}
+            path,dev,ino,_=self.files[key]
+            if self.root.is_symlink() or not path.is_file() or path.is_symlink():raise ValueError()
+            st=path.stat()
+            if (st.st_dev,st.st_ino)!=(dev,ino):return {'error':'文件已更换，请在 Mac 上确认'}
+            return rpc({'cmd':'macClipboardFile','path':str(path)})
+        a=self.active
+        if not a or key!=a['id']:return {'error':'传送已过期，请重新发送'}
+        if cmd=='transferCancel':
+            self.cancel()
+            return {'ok':True}
+        if cmd=='transferChunk':
+            data=base64.b64decode(q['data'],validate=True)
+            if (not 0<len(data)<=CHUNK or type(q['offset'])!=int or
+                q['offset']!=a['offset'] or a['offset']+len(data)>a['size']):raise ValueError()
+            a['sink'].write(data)
+            a['digest'].update(data)
+            a['offset']+=len(data)
+            a['expires']=time.monotonic()+120
+            return {'offset':a['offset']}
+        if cmd!='transferFinish':raise ValueError()
+        try:
+            if a['offset']!=a['size'] or a['digest'].hexdigest()!=q['sha256']:
+                return {'error':'完整性校验未通过，未保存，请重试'}
+            if not a['name']:
+                a['sink'].seek(0)
+                return rpc(dict(cmd='macClipboardWrite',kind=a['kind'],
+                                data=base64.b64encode(a['sink'].read()).decode('ascii')))
+            a['sink'].flush()
+            os.fsync(a['sink'].fileno())
+            if self.root.is_symlink():raise ValueError()
+            st=os.fstat(a['sink'].fileno())
+            if not os.path.samestat(a['part'].lstat(),st):raise ValueError()
+            if hasattr(os,'setxattr') and os.uname().sysname=='Darwin':
+                os.setxattr(a['part'],'com.apple.quarantine',f'0081;{int(time.time()):x};PalmDesk;'.encode())
+            name=Path(a['name'])
+            for i in range(10000):
+                target=self.root/(name.name if not i else f'{name.stem} ({i+1}){name.suffix}')
+                try:os.link(a['part'],target,follow_symlinks=False)
+                except FileExistsError:continue
+                self.files[key]=(target,st.st_dev,st.st_ino,time.monotonic()+3600)
+                if len(self.files)>20:del self.files[next(iter(self.files))]
+                return {'ok':True,'name':target.name}
+            return {'error':'同名文件太多，请换一个名称'}
+        finally:self.cancel()
