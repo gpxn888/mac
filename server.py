@@ -160,7 +160,7 @@ class Handler(BaseHTTPRequestHandler):
      mobile=identify(auth)=='ios'
      q['_session']=auth
     result=monitor(q)
-    if mobile and q.get('active') and not q.get('press'):
+    if mobile and q.get('active') and not q.get('press') and not q.get('watch'):
      result['dialogs']=[item for item in result.get('dialogs',[]) if item.get('id')!=q['active']]
     if secure and push and push.current and q.get('watch'):
      result['iosPushError']=push.failure
@@ -250,7 +250,7 @@ class Handler(BaseHTTPRequestHandler):
      if q.get('cmd')=='live' and q.get('regions') is True:
       return self.reply(rpc(dict(cmd='live',id=q.get('id'),regions=True)))
      if q.get('cmd')=='live':
-      d=rpc(dict(cmd='live',id=q.get('id'),native=True,originalUI=owner=='ios'))
+      d=rpc(dict(cmd='live',id=q.get('id'),native=True,originalUI=owner=='ios',editor=q.get('editor') if owner=='ios' else None))
       if d.get('waitingWindow'):return self.reply(d)
       if 'error' in d or d.get('closed') or d.get('missingWindow'):
        live.stop()

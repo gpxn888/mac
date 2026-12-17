@@ -678,6 +678,31 @@ func matchesCanvas(_ rect:CGRect,_ w:AppWindow,_ pid:pid_t,_ desktop:Bool,_ orig
  guard original,bounds.contains(rect),let front=windowsFor(pid).first else{return false}
  return front.number != w.number && front.rect.equalTo(rect)
 }
+// Ask for geometry only. Do not read the text or the selected string.
+func insertionPoint(_ field:AX,_ w:AppWindow)->CGPoint?{
+ guard let raw=get(field,"AXSelectedTextRange"),CFGetTypeID(raw as CFTypeRef)==AXValueGetTypeID() else{return nil}
+ var selection=CFRange(),rect=CGRect.zero
+ guard AXValueGetValue(raw as! AXValue,.cfRange,&selection),selection.location>=0 else{return nil}
+ selection.length=0
+ var result:CFTypeRef?
+ guard let range=AXValueCreate(.cfRange,&selection),
+       AXUIElementCopyParameterizedAttributeValue(field,"AXBoundsForRange" as CFString,range,&result) == .success,
+       let result,CFGetTypeID(result)==AXValueGetTypeID(),
+       AXValueGetValue(result as! AXValue,.cgRect,&rect),rect.height>0,rect.height<200 else{return nil}
+ let point=CGPoint(x:rect.midX,y:rect.midY)
+ return w.rect.contains(point) ? point:nil
+}
+func editorGeometry(_ q:Row,_ w:AppWindow,_ pid:pid_t)->Row{
+ guard let key=q["editor"] as? String,let focus=inputFocus,key==focus.key,
+       focus.pid==pid,focus.stamp==w.stamp,ws.frontmostApplication?.processIdentifier==pid else{return [:]}
+ let app=AXUIElementCreateApplication(pid)
+ AXUIElementSetMessagingTimeout(app,0.06)
+ guard let current=get(app,"AXFocusedUIElement"),CFEqual(current as CFTypeRef,focus.field),
+       allowsInput(focus.field,focus.manual) else{return [:]}
+ let point=insertionPoint(focus.field,w) ?? caretLine(focus.field).map{CGPoint(x:$0.midX,y:$0.midY)}
+ guard let point,w.rect.contains(point) else{return [:]}
+ return ["anchorX":(point.x-w.rect.minX)/w.rect.width,"anchorY":(point.y-w.rect.minY)/w.rect.height]
+}
 func armEditor(_ pid:pid_t,_ w:AppWindow,_ point:CGPoint?,_ desktop:Bool,original:Bool=false,manual:Bool=false)->Row {
  inputFocus=nil
  let app=AXUIElementCreateApplication(pid)
@@ -695,7 +720,8 @@ func armEditor(_ pid:pid_t,_ w:AppWindow,_ point:CGPoint?,_ desktop:Bool,origina
  inputFocus=focus
  var data:Row=["focus":focus.key,"editable":true]
  if let b=axBox(field){
-  let x=point?.x ?? b.midX,y=point?.y ?? b.midY
+  let insertion=insertionPoint(field,w) ?? point
+  let x=insertion?.x ?? b.midX,y=insertion?.y ?? b.midY
   data["anchorX"]=Double((x-w.rect.minX)/w.rect.width)
   data["anchorY"]=Double((y-w.rect.minY)/w.rect.height)
  }
@@ -901,10 +927,11 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  if kind=="double"{usleep(60000);mouse(.leftMouseDown,start,2);mouse(.leftMouseUp,start,2)}
  if q["detectEditor"] as? Bool==true && (kind=="tap" || kind=="double"){
   RunLoop.current.run(until:Date(timeIntervalSinceNow:0.065))
-  let first=armEditor(pid,w,start,desktop,original:originalUI)
+  let editorPID=desktop ? (ws.frontmostApplication?.processIdentifier ?? pid):pid
+  let first=armEditor(editorPID,w,start,desktop,original:originalUI)
   if !first.isEmpty{return first}
   RunLoop.current.run(until:Date(timeIntervalSinceNow:0.11))
-  return armEditor(pid,w,start,desktop,original:originalUI)
+  return armEditor(editorPID,w,start,desktop,original:originalUI)
  }
  }
  return [:]
@@ -953,7 +980,8 @@ func mirror(_ q:Row)->Row{
   guard CGPreflightScreenCaptureAccess(),let front=ws.frontmostApplication,front.activationPolicy == .regular else{return fail("请解锁 Mac 并切换到普通应用")}
   if q["cmd"] as? String=="live"{
    lastFrame=w.stamp;lastTime=Date()
-   return ["stamp":w.stamp,"pid":0,"window":did,"width":Int(r.width),"height":Int(r.height)]
+   let frame:Row=["stamp":w.stamp,"pid":0,"window":did,"width":Int(r.width),"height":Int(r.height)]
+   return frame.merging(editorGeometry(q,w,front.processIdentifier)){first,_ in first}
   }
   if q["cmd"] as? String=="touch"{return interact(front,w,q,desktop:true)}
   return fail("桌面模式不支持此操作")
@@ -984,7 +1012,8 @@ func mirror(_ q:Row)->Row{
  }
  if q["regions"] as? Bool==true{return ["regions":regions(a,w),"stamp":w.stamp]}
  lastFrame=w.stamp;lastTime=Date()
- return ["stamp":w.stamp,"pid":a.processIdentifier,"window":w.number,"x":Int(w.rect.minX),"y":Int(w.rect.minY),"width":Int(w.rect.width),"height":Int(w.rect.height),"count":windows.count]
+ let frame:Row=["stamp":w.stamp,"pid":a.processIdentifier,"window":w.number,"x":Int(w.rect.minX),"y":Int(w.rect.minY),"width":Int(w.rect.width),"height":Int(w.rect.height),"count":windows.count]
+ return frame.merging(editorGeometry(q,w,a.processIdentifier)){first,_ in first}
  }
  if q["cmd"] as? String=="touch"{return interact(a,w,q)}
  if q["cmd"] as? String=="cycle",let next=windows.last,windows.count>1{

@@ -1,16 +1,25 @@
-# 掌桌 iOS 0.24 · 图片粘贴与窗口恢复
+# 掌桌 iOS 0.25 · 小窗与全屏桌面
 
 适用 iOS 16.2 及以上。需要支持实况文本扫描的设备完成首次配对。动态岛显示取决于 iPhone 机型，其他支持实时活动的设备可在锁屏查看。使用同版 Mac 服务。
 
 ## 签名安装
 
-[下载可重签的 PalmDesk.ipa](https://github.com/gpxn888/mac/releases/download/v0.24-ios-preview/PalmDesk.ipa)。包含 arm64 主应用和 PalmIsland.appex。发布包使用占位签名，未包含个人证书、配对信息或推送密钥。
+[下载可重签的 PalmDesk.ipa](https://github.com/gpxn888/mac/releases/download/v0.25-ios-preview/PalmDesk.ipa)。包含 arm64 主应用和 PalmIsland.appex。发布包使用占位签名，未包含个人证书、配对信息或推送密钥。
 
 1. iPhone 用 USB 连接并信任 Mac，开启「设置 → 隐私与安全性 → 开发者模式」，按系统提示重启确认。
 2. 本地账号签名可用 [AltServer](https://faq.altstore.io/release-notes/altserver)。按住 Option 点菜单栏菱形图标，选 Sideload .ipa、设备及安装包。请保留应用扩展，移除扩展将无法显示实时活动。仅在本机登录，不在聊天或仓库里提供密码、验证码或私钥。
 3. [个人团队](https://developer.apple.com/support/compare-memberships/)的描述文件通常七天到期。免费签名可尝试窗口控制和本地实时活动，无法提供 APNs 后台推送权限。实际可用能力取决于最终签名和系统授权。
 
 已有付费团队签名材料时，将发布包放到 ios 目录，在钥匙串安装开发证书及私钥，并执行 `bash ios/sign.sh 主应用.mobileprovision 灵动岛.mobileprovision`。两份描述文件须来自同一团队、包含目标设备、匹配同一证书，扩展标识以前者加点开头。主应用启用 Push Notifications。将生成的个人包 ios/PalmDesk-signed.ipa 安装到注册设备。配有 Xcode 和 Go 1.25 的 Mac 可用 `bash ios/build.sh` 重新构建。
+
+## 画面、输入与多任务
+
+- 打开应用仍默认显示单个窗口。在控制页右上角点小窗图标，可以选择「应用内小窗」「系统画中画」「全屏桌面」或「隐藏工具栏」。
+- 应用内小窗可以点击、滚动，拖动标题可移动，点输入框自动展开。选另一个应用会切换当前会话。系统画中画用于切出掌桌继续观看，点系统还原按钮回到掌桌操作。仅主动开启画中画时保留后台视频，受系统、网络和设备支持情况限制。请注意切换到其他应用时画面仍可见。
+- 首页电脑图标可直接查看 Mac 主显示器。全屏桌面会显示其他应用和通知，请注意隐私。右上角窗口图标或左边缘右滑可返回原应用。无法找到独立窗口时也会提供这个入口，不会自动分享整个桌面。
+- 底栏倍率键在 1×、1.5×、2× 之间循环，长按可选全览或 3×。双击放大局部或恢复全览，双指移动和捏合可平移、缩放到 5×。
+- 键盘出现后，掌桌保留画面比例，按 Mac 光标位置移动视野。应用不提供光标时以点按位置为准。键盘上方显示本次输入预览，预览不代表 Mac 已接收，切换焦点或收起键盘会清空。
+- 长按灵动岛展开，点「打开窗口」返回原窗口，点「已阅」会打开掌桌并在手机上标记这条提醒。新内容出现后可再次标记。不会自动点击 Mac 上的授权或拒绝按钮。网页推送用于通知，实时活动的后台远程更新仍需 Apple 推送配置。
 
 ## 剪贴板与文件传送
 
@@ -25,7 +34,7 @@
 
 - 先停止旧服务。局域网使用「掌桌 iOS.command」。已有异地中继时先启动「掌桌异地.command」，再双击「掌桌 iOS.command」。两端连接同一私人 Wi-Fi，在掌桌里扫码并允许本地网络访问。二维码三分钟内单次有效，勿分享。重新生成会替换旧码。
 - 已配对后点「异地连接」，先在固定证书的 HTTPS 链路上交换 WebRTC 信令，直连验证通过后切换至 WebRTC 数据通道。无法直连时使用中继。掉线时不自动重放未确认的输入。安卓和 iOS 各保留一份配对，可同时登录。后台监测、登录和刷新列表不会抢走另一端的控制权。主动打开应用或桌面才切换控制权。闲置 30 分钟后，iOS 使用已保存的配对凭据自动续期。输入、点击、审批等操作不会自动重发。
-- 默认尝试把当前 Mac 窗口移到临时高清显示器，并按手机可用区域调整尺寸。返回首页自动还原，右上角铃铛菜单也可恢复原始窗口。横竖屏都会根据窗口最小尺寸再次调整。比例相差较大时默认全览，避免裁掉侧边控件。点“铺满”或“全览”后会记住每个应用的选择。控件仍由 Mac 绘制。
+- 默认尝试把当前 Mac 窗口移到临时高清显示器，并按手机可用区域调整尺寸。返回首页自动还原，右上角铃铛菜单也可恢复原始窗口。横竖屏都会根据窗口最小尺寸再次调整。比例相差较大时默认全览，避免裁掉侧边控件。控件仍由 Mac 绘制。
 - 打开应用时尝试取消隐藏、恢复最小化窗口，或请求应用重新显示窗口。启动较慢时等待最多约 8 秒，只有菜单栏图标的应用可能没有可操作窗口。
 - 点左上角返回或从左边缘右滑会立即显示首页。Mac 在后台恢复窗口原位置，空闲虚拟屏暂留约 18 秒供下次打开复用，其间不会继续传输上一窗口画面。
 - 长按可读取的静态文字后点“复制”。长按并拖动可框选，松手后使用原生菜单，还能拖动蓝色端点修改选区。长按输入框粘贴，也可点底部系统粘贴按钮。输入框直接粘贴支持 32 KB 以内的文字。图片、文件和更长的文字请使用「传送」。实时预览取决于 Mac 控件能否提供文字范围。
@@ -58,3 +67,15 @@ iOS 16.4 及以上可用 [Web Push](https://webkit.org/blog/13878/web-push-for-w
 开发环境使用 sandbox，生产环境用 production，须与描述文件匹配。重启 Mac 服务后在手机上重新关注，允许通知和实时活动。未配置时仅支持前台状态更新。关注开启后，Mac 会通过 APNs 发送窗口名、状态、最多 280 字的可访问原文及相关弹窗或系统提示，可能包含敏感信息。无需提醒时请取消关注。系统可能限制更新频率，网络或设备策略会影响送达。
 
 关注登记在 Mac 内存中保留最多 8 小时。Mac 重启后需重新连接。锁屏不持续传输桌面视频。可运行 `python3 -m unittest test_push test_ios test_remote test_native_view test_relay` 和 `python3 dev/check_ios.py --rtc` 验证，后者需要 Go、已编译的 Mac 组件和辅助功能、屏幕录制授权。
+
+
+## 方案参考
+
+| 参考实现 | 掌桌中的做法 |
+| --- | --- |
+| [RustDesk 移动端远控页](https://github.com/rustdesk/rustdesk/blob/master/flutter/lib/mobile/pages/remote_page.dart) | 分开处理键盘焦点、触控和远程画布。掌桌用 Swift 保留原生输入与 Mac 焦点校验。 |
+| [KeyboardLayoutGuide](https://github.com/johnpatrickmorgan/KeyboardLayoutGuide) | 使用可见区域计算输入位置。掌桌根据 SwiftUI 可用尺寸及 Mac 插入点重算画面偏移。 |
+| [Pipify](https://github.com/getsidetrack/swiftui-pipify/blob/main/Sources/PipifyController.swift) 与 [Apple 的视频源接口](https://developer.apple.com/documentation/avkit/avpictureinpicturecontroller/contentsource-swift.class) | 复用既有 H.264 显示层，按需启动画中画，停播时释放音频会话。 |
+| [Apple 实时活动交互](https://developer.apple.com/documentation/widgetkit/adding-interactivity-to-widgets-and-live-activities) | 通过链接打开掌桌，核对会话和消息摘要后标记已阅，防止旧提醒影响新内容。 |
+
+以上为设计参考，本版没有引入这些项目的源文件或运行依赖。

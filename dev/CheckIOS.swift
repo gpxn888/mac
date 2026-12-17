@@ -126,6 +126,12 @@ import AVFoundation
         try await Task.sleep(nanoseconds:100_000_000)
         _=try await client.post(["cmd":"touch","id":id,"kind":"type","stamp":stamp,"focus":key,"text":"Hello"])
         try await Task.sleep(nanoseconds:150_000_000)
+        let geometry=try await client.post(["cmd":"live","id":id,"editor":key])
+        guard let x=geometry["anchorX"] as? Double,let y=geometry["anchorY"] as? Double,
+              (0...1).contains(x),(0...0.3).contains(y) else{throw Problem("keyboard geometry")}
+        let stale=try await client.post(["cmd":"live","id":id,"editor":"old"])
+        guard stale["anchorX"]==nil else{throw Problem("stale editor")}
+        print("Remote caret geometry and focus isolation OK")
         _=try await client.post(["cmd":"touch","id":id,"kind":"selectAll","stamp":stamp,"focus":key])
         try await Task.sleep(nanoseconds:150_000_000)
         let copy=try await client.post(["cmd":"touch","id":id,"kind":"copy","stamp":stamp,"focus":key])
@@ -149,6 +155,22 @@ import AVFoundation
         guard tap["focus"] as? String != nil else{throw Problem("portrait tap")}
         print("Remote portrait field OK")
         client.stop()
+        _=try await client.post(["cmd":"desktop"])
+        let desktop=try await client.post(["cmd":"live","id":"@desktop"])
+        guard desktop["pid"] as? Int==0,let screenStamp=desktop["stamp"] as? String else{throw Problem("desktop")}
+        let screen=DecoderH264(layer)
+        received=false;screen.ready={received=true}
+        try client.play("@desktop",screenStamp,screen){}
+        for _ in 0..<60 where !received{try await Task.sleep(nanoseconds:100_000_000)}
+        guard received,layer.status != .failed else{throw Problem("desktop video")}
+        client.stop()
+        _=try await client.post(["cmd":"open","id":id,"picture":true,"fast":true])
+        guard try await client.post(["cmd":"live","id":id])["window"] as? Int==original else{throw Problem("desktop return")}
+        do{
+            _=try await client.post(["cmd":"live","id":"@desktop"])
+            throw Problem("desktop still accessible")
+        }catch let e as Problem where e.localizedDescription.contains("403"){}
+        print("H264 full desktop, return to app and revoked desktop stream OK")
         _=try await tablet.post(["cmd":"open","id":id,"picture":true])
         do{
             _=try await client.post(["cmd":"live","id":id])

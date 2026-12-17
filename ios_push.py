@@ -65,7 +65,16 @@ class Push:
                     type(target.get(k)) is int and target[k]>0 for k in ('pid','window')):
                 return {'error':'窗口无效'}
             tokens=[q.get(k,'') for k in ('device','activity')]
-            if web:tokens=['web','']
+            if web:
+                # Web alerts and ActivityKit updates are separate channels.
+                # Only forward the activity token for the configured bundle.
+                live=''
+                if tokens[1] and isinstance(tokens[1],str) and re.fullmatch('[a-f0-9]{32,512}',tokens[1]):
+                    try:
+                        if (self.state/'apns.p8').is_file() and json.loads((self.state/'apns.json').read_text())['bundle']==q.get('bundle'):
+                            live=tokens[1]
+                    except (OSError,KeyError,ValueError,TypeError):pass
+                tokens=['web',live]
             elif not any(tokens) or not all(isinstance(t,str) and (not t or re.fullmatch('[a-f0-9]{32,512}',t)) for t in tokens):
                 return {'error':'请检查推送权限'}
             self.current=(time.monotonic()+8*3600,self.pair.active_digest(),target,
