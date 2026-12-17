@@ -33,14 +33,16 @@ struct Home:View{
         .onAppear{Notifications.desk=d;d.returnToWatch()}
         .onOpenURL{url in if url.absoluteString=="palmdesk://watch"{Notifications.pending=true;d.returnToWatch()}}
     }
-    var body:some View{
+    var monitoredPage:some View{
         page.task(id:taskKey){
             if phase == .active && d.connected{await d.watch()}
         }
         .onChange(of:phase){state in
             if state == .background{d.link?.stop();d.ready=false;d.focus="";d.layer.flushAndRemoveImage()}
         }
-        .sheet(isPresented:$webAlerts){WebAlerts(desk:d)}
+    }
+    var sheets:some View{
+        monitoredPage.sheet(isPresented:$webAlerts){WebAlerts(desk:d)}
         .sheet(isPresented:$scan){
             ZStack(alignment:.top){
                 Scanner{code in
@@ -51,10 +53,17 @@ struct Home:View{
                 Button("取消扫码"){scan=false}.buttonStyle(.borderedProminent).padding()
             }
         }
-        .alert("掌桌",isPresented:Binding(get:{!d.error.isEmpty},set:{if !$0{d.error=""}})){
+    }
+    var errors:some View{
+        let visible=Binding<Bool>(get:{!d.error.isEmpty},set:{if !$0{d.error=""}})
+        return sheets.alert("掌桌",isPresented:visible){
             Button("好",role:.cancel){}
         }message:{Text(d.error)}
-        .confirmationDialog("关闭 "+(quit?.name ?? "")+" 的所有窗口？",isPresented:Binding(get:{quit != nil},set:{if !$0{quit=nil}}),titleVisibility:.visible,presenting:quit){item in
+    }
+    var body:some View{
+        let title="关闭 "+(quit?.name ?? "")+" 的所有窗口？"
+        let visible=Binding<Bool>(get:{quit != nil},set:{if !$0{quit=nil}})
+        return errors.confirmationDialog(title,isPresented:visible,titleVisibility:.visible,presenting:quit){item in
             Button("关闭应用",role:.destructive){d.quit(item)}
         }
     }
