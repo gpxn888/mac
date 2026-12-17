@@ -30,7 +30,7 @@ DispatchQueue.global().async {
    }
    if cmd=="busy"{b.title="停止生成";note.stringValue="正在生成"}
    if cmd=="done"{b.title="询问";note.stringValue="本轮回复完成"}
-   if cmd=="question"{b.title="询问";note.stringValue="请选择色调？"}
+   if cmd=="question"{b.title="询问";note.stringValue="请选择 UI 色调？"}
    if cmd=="result"{print(field.stringValue=="已拒绝" ? "rejected":"pending");fflush(stdout)}
   }
  }
@@ -69,6 +69,7 @@ app.run()"""))
                 trigger(state)
                 states=scan()['states']
                 assert states and states[0]['state']==state,(state,[r['state'] for r in states])
+                if state=='question':assert states[0]['preview']=='请选择 UI 色调？'
                 print(state,'OK',flush=True)
             trigger('ask')
             item=popup()

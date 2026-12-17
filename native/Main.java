@@ -59,10 +59,16 @@ public class Main extends Activity {
   pad(v,13,9);v.setOnClickListener(listener);return v;
  }
  void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
- Monitor monitor;Dashboard dashboard;
+ Monitor monitor;Dashboard dashboard;boolean keyboardVisible;
  void setup(){
   base=box(false);base.setBackgroundColor(BG);setContentView(base);
-  base.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
+  base.setOnApplyWindowInsetsListener((v,i)->{
+   boolean visible=Build.VERSION.SDK_INT>=30?i.isVisible(WindowInsets.Type.ime()):i.getSystemWindowInsetBottom()>dp(92);
+   if(visible!=keyboardVisible){
+    keyboardVisible=visible;
+    if(live!=null)live.post(()->{if(live!=null)live.layoutImage();});
+   }
+   v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
   bar=box(true);pad(bar,12,9);base.addView(bar,-1,-2);
   title=label("掌桌",20,INK,true);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);
   status=label("连接中",12,GREEN,true);
@@ -414,11 +420,13 @@ public class Main extends Activity {
     add(row,b,0,dp(48),1,4);
    }
   }
-  panel.addView(listAction("打开输入法",v->{dismiss();inputText();}));
+  panel.addView(listAction("实时键盘",v->{dismiss();if(live!=null)live.text.keyboard();}));
+  panel.addView(listAction("整段输入",v->{dismiss();inputText();}));
   panel.addView(label("复制将 Mac 选中文字放到本机。粘贴会将本机剪贴板文字写到 Mac，最多 32 KB。回车可能发送消息。",14,SECOND,false));
   showPanel(panel);
  }
- void remoteKey(String kind){
+ void remoteKey(String kind){remoteKey(kind,"");}
+ void remoteKey(String kind,String focusKey){
   if(live==null||!live.ready){toast("请等待画面就绪");return;}
   android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
   JSONObject q=obj("kind",kind);
@@ -433,6 +441,7 @@ public class Main extends Activity {
    try{q.put("kind","scroll").put("dy",("swipeUp".equals(kind)?-1:1)*Math.max(100,Math.round(live.getHeight()*.65f/live.scale)));}
    catch(JSONException e){return;}
   }
+  if(!focusKey.isEmpty())Monitor.put(q,"focus",focusKey);
   enqueue(q,r->{
    if(r.has("error")){toast(r.optString("error"));return;}
    if("copy".equals(kind)&&r.has("clipboard")&&running){
@@ -485,6 +494,21 @@ public class Main extends Activity {
   getSharedPreferences("mode",0).edit().putBoolean(key,picture).apply();
   home();open(key,text);
  }
+ Button fitButton;
+ void fitWindow(){
+  WindowView owner=live;
+  if(owner==null||owner.getHeight()==0||latest==null||!owner.ready)return;
+  owner.viewSize(2);
+  if("virtual".equals(latest.optString("layout"))){enableHD();return;}
+  request(obj("cmd","live","id",id,"dimensions",true),limits->{
+   if(owner!=live||!owner.stamp.equals(limits.optString("stamp")))return;
+   if(!limits.optBoolean("writable")){toast("窗口尺寸固定，可用铺满后双指平移");return;}
+   float ratio=owner.getWidth()/(float)owner.getHeight();
+   int w=Math.round(Math.min(limits.optInt("maxW")-8,(limits.optInt("maxH")-8)*ratio));
+   if(w<120||w/ratio<120){toast("当前屏幕空间不足");return;}
+   refreshLive(obj("cmd","live","id",id,"fit",true,"layout","local","stamp",owner.stamp,"fitW",w,"fitH",Math.round(w/ratio)));
+  });
+ }
  boolean autoHD;
  void showWindow(){
   autoHD=!isDesktop()&&getSharedPreferences("mode",0).getBoolean("hd",false);
@@ -493,7 +517,13 @@ public class Main extends Activity {
   stage.setBackgroundColor(0xffe8edf3);live=new WindowView(this);add(stage,live,-1,0,1,0);
   foot.removeAllViews();foot.setBackgroundColor(WHITE);pad(foot,7,7);
   LinearLayout row=box(true);foot.addView(row,-1,-2);
-  add(row,pill("全览",GRAY,DARK,v->live.focus(-1)),0,dp(46),1,4);
+  fitButton=pill("铺满",GRAY,DARK,v->{
+   if(live==null)return;
+   if(live.zoom>1.01f)live.viewSize(2);
+   else{live.viewSize(3);if(live.zoom>1.01f)toast("双指平移查看边缘，点全览恢复");}
+  });
+  add(row,fitButton,0,dp(46),1,4);
+  if(!isDesktop())add(row,pill("贴合",GRAY,DARK,v->fitWindow()),0,dp(46),1,4);
   if(!isDesktop())add(row,pill("分区",GRAY,DARK,v->{
    request(obj("cmd","live","id",id,"regions",true),d->{
     if(live==null||!live.stamp.equals(d.optString("stamp")))return;
@@ -514,9 +544,11 @@ public class Main extends Activity {
    });
   }),0,dp(46),1,4);
   if(!isDesktop())add(row,pill("尺寸",GRAY,DARK,v->sizePanel()),0,dp(46),1,4);
-  add(row,pill("键盘",GRAY,DARK,v->inputText()),0,dp(46),1,4);
+  Button keyboard=pill("键盘",GRAY,DARK,v->live.text.keyboard());
+  keyboard.setOnLongClickListener(v->{inputText();return true;});
+  add(row,keyboard,0,dp(46),1,4);
   add(row,pill("操作",TINT,BLUE,v->remotePanel()),0,dp(46),1,0);
-  for(int i=0;i<row.getChildCount();i++)pad(row.getChildAt(i),1,5);
+  for(int i=0;i<row.getChildCount();i++){pad(row.getChildAt(i),1,5);if(!wide())((Button)row.getChildAt(i)).setTextSize(13);}
   refreshLive(obj("cmd","live","id",id,"alerts",true));
  }
  void sizePanel(){
@@ -592,8 +624,8 @@ public class Main extends Activity {
    rule(l);
    TextView hint=txt("仅调整本机显示  ·  视频 "+owner.resolution,14,SECOND,false);pad(hint,10,12);l.addView(hint);
    LinearLayout row=box(true);l.addView(row,-1,-2);
-   String[] choices={"原像素","适中","铺满一边"};
-   for(int i=0;i<3;i++){
+   String[] choices={"原像素","适中","全览","铺满"};
+   for(int i=0;i<choices.length;i++){
     int index=i;
     Button b=pill(choices[i],GRAY,DARK,v->{dismiss();owner.viewSize(index);});pad(b,2,5);
     add(row,b,0,dp(44),1,4);
@@ -637,7 +669,7 @@ public class Main extends Activity {
   if(!isDesktop()&&latest!=null){
    Button quit=listAction("退出 "+name,v->{dismiss();finishRemote();});quit.setTextColor(0xffad252a);l.addView(quit);
   }
-  TextView note=txt("单指滑动滚屏，长按右键，双指缩放和平移。放大后仍可单指滚动。",14,SECOND,false);pad(note,12,10);l.addView(note);
+  TextView note=txt("轻点输入框打字，长按拖选后复制，长按输入框粘贴。长按菜单也可点右键。贴合会临时调整 Mac 窗口，铺满后可双指平移。",14,SECOND,false);pad(note,12,10);l.addView(note);
   showPanel(l);
  }
 
@@ -872,7 +904,7 @@ public class Main extends Activity {
     String s=set==0?NAMES[i]:apps.optJSONObject(i).optString("name");
     if(!icons.containsKey(key)||(!query.isEmpty()&&!s.toLowerCase().contains(query)&&!key.contains(query)))continue;
     if(j%n==0){row=box(true);add(appList,row,-1,-2,0,8);}
-    LinearLayout item=box(false);item.setGravity(Gravity.CENTER);item.setOnClickListener(v->{hideKeyboard();open(key,s);});item.setContentDescription(s);
+    LinearLayout item=box(false);item.setGravity(Gravity.CENTER);item.setOnClickListener(v->{hideKeyboard();open(key,s);});item.setContentDescription(s);item.setOnLongClickListener(v->appMenu(key,s));
     round(item,set==0?WHITE:0,17,0);item.addView(icon(key,60));TextView title=txt(s,13,DARK,set==0);cut(title,1);title.setGravity(Gravity.CENTER);pad(title,4,5);
     item.addView(title,-1,-2);add(row,item,0,dp(106),1,4);j++;
    }
@@ -1154,6 +1186,31 @@ public class Main extends Activity {
    HorizontalScrollView sc=new HorizontalScrollView(this);sc.setFillViewport(true);
    sc.addView(keys,dp(cols*68),-2);add(content,sc,-1,-2,0,12);
   }else add(content,keys,-1,-2,0,12);
+ }
+ boolean appMenu(String key,String label){
+  if(blocking||!id.isEmpty())return true;
+  hideKeyboard();
+  request(obj("cmd","appState","id",key),state->{
+   if(!id.isEmpty())return;
+   LinearLayout menu=panel(label);
+   menu.addView(listAction("打开应用",v->{dismiss();open(key,label);}));
+   if(state.optBoolean("running")){
+    int pid=state.optInt("pid");
+    Button exit=listAction("关闭应用",v->{
+     dismiss();
+     new AlertDialog.Builder(this).setTitle("关闭 "+label+"？")
+      .setMessage("将请求 Mac 退出该应用的全部窗口。若有未保存的内容，请在弹窗中处理。")
+      .setNegativeButton("取消",null).setPositiveButton("关闭应用",(d,i)->{
+       if(!id.isEmpty())return;
+       request(obj("cmd","quit","fromHome",true,"id",key,"pid",pid),reply->{
+        toast("已请求关闭 "+label);monitor.catalog="";
+       });
+      }).show();
+    });exit.setTextColor(0xffb13a29);menu.addView(exit);
+   }else{TextView idle=txt("应用未运行",14,SECOND,false);pad(idle,16,12);menu.addView(idle);}
+   showPanel(menu);
+  });
+  return true;
  }
  void finishRemote(){
   if(latest==null||id.isEmpty())return;

@@ -38,27 +38,52 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
   }catch(Exception ignored){}
   return false;
  }
- int sizeMode=1; // -1 for manual zoom or a focused region
+ final TextTools text;
+ int sizeMode=2; // -1 for manual zoom or a focused region
  WindowView(Main h){
-  super(h);host=h;setOpaque(false);setSurfaceTextureListener(this);
+  super(h);host=h;text=new TextTools(this);setOpaque(false);setSurfaceTextureListener(this);
+ }
+ @Override public boolean onCheckIsTextEditor(){return text!=null&&text.active();}
+ @Override public android.view.inputmethod.InputConnection onCreateInputConnection(android.view.inputmethod.EditorInfo info){return text.connect(info);}
+ @Override public boolean onKeyDown(int code,KeyEvent event){
+  if(text.active()&&code!=KeyEvent.KEYCODE_BACK&&!event.isCtrlPressed()&&!event.isAltPressed()&&
+     (event.isPrintingKey()||code==KeyEvent.KEYCODE_SPACE||code==KeyEvent.KEYCODE_DEL||code==KeyEvent.KEYCODE_ENTER)){
+   return text.new RemoteConnection(text.focus).sendKeyEvent(event);
+  }
+  return super.onKeyDown(code,event);
+ }
+ @Override public boolean onKeyPreIme(int code,KeyEvent e){
+  if(code==KeyEvent.KEYCODE_BACK&&e.getAction()==KeyEvent.ACTION_UP)text.close();
+  return super.onKeyPreIme(code,e);
  }
  public void onSurfaceTextureAvailable(SurfaceTexture t,int w,int h){layoutImage();start();}
  public void onSurfaceTextureSizeChanged(SurfaceTexture t,int w,int h){layoutImage();}
  public boolean onSurfaceTextureDestroyed(SurfaceTexture t){stop();return true;}
  public void onSurfaceTextureUpdated(SurfaceTexture t){}
  void stop(){
-  host.stopInput();revision++;ready=false;
+  text.close();host.stopInput();revision++;ready=false;
   HttpURLConnection h=active;active=null;
   if(h!=null)new Thread(h::disconnect).start();
  }
  void update(JSONObject d){
   if(stamp.equals(d.optString("stamp")))return;
   stop();stamp=d.optString("stamp");width=d.optInt("width");height=d.optInt("height");
-  if(sizeMode<0)sizeMode=1;
+  if(sizeMode<0)sizeMode=2;
   // Keep the previous frame's transform until the new decoder has a frame.
   sourceWidth=sourceHeight=0;zoom=1;retries=0;start();
  }
+ int expandedHeight;
+ boolean keyboardOpen(){
+  return host.keyboardVisible || (text.active() && expandedHeight-getHeight()>host.dp(95));
+ }
+ @Override protected void onSizeChanged(int w,int h,int oldW,int oldH){
+  super.onSizeChanged(w,h,oldW,oldH);
+  if(oldW!=w||!text.active())expandedHeight=h;
+  else expandedHeight=Math.max(h,expandedHeight);
+  layoutImage();
+ }
  void viewSize(int option){
+  text.keepOverview=option==2&&keyboardOpen();
   sizeMode=option;
   layoutImage();
  }
@@ -68,14 +93,25 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
   // Recompute pixel scale from the current viewport after rotation or a relayout.
   if(sizeMode>=0&&sourceWidth>0&&sourceHeight>0){
    float pixel=Math.min(sourceWidth/(float)width,sourceHeight/(float)height);
-   float target=sizeMode==0?pixel:sizeMode==1?Math.min(fit,pixel*2):fit;
+   float target=sizeMode==0?pixel:sizeMode==1?Math.min(fit,pixel*2):sizeMode==3?Math.max(getWidth()/(float)width,getHeight()/(float)height):fit;
    zoom=target/fit;
   }
+  boolean editing=text.active()&&keyboardOpen()&&!text.keepOverview;
+  if(editing&&sizeMode==2){
+   float fill=Math.max(getWidth()/(float)width,getHeight()/(float)height);
+   zoom=Math.max(1,Math.min(5,fill/fit));
+  }
   scale=fit*zoom;
-  left=(getWidth()-width*scale)/2;top=(getHeight()-height*scale)/2;transform();
+  left=(getWidth()-width*scale)/2;top=(getHeight()-height*scale)/2;
+  if(editing){
+   if(height*scale>getHeight())top=getHeight()*.55f-text.anchor*height*scale;
+   if(width*scale>getWidth())left=getWidth()*.5f-text.anchorX*width*scale;
+  }
+  transform();
  }
  float bound(float x,float delta){return delta>=0?delta/2:Math.max(delta,Math.min(0,x));}
  void transform(){
+  if(host.fitButton!=null&&host.live==this)host.fitButton.setText(zoom>1.01f?"全览":"铺满");
   left=bound(left,getWidth()-width*scale);top=bound(top,getHeight()-height*scale);
   Matrix m=new Matrix();m.setScale(width*scale/getWidth(),height*scale/getHeight());m.postTranslate(left,top);setTransform(m);
  }
@@ -104,12 +140,15 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
   if(!ready||scale<=0)return true;
   float x=e.getX(),y=e.getY();
   int a=e.getActionMasked();
+  if(a==MotionEvent.ACTION_CANCEL){text.cancel();return true;}
   if(a==MotionEvent.ACTION_DOWN){
    scrolling=false;sentX=sentY=0;lastScroll=0;
    multi=false;downStamp=stamp;downX=x;downY=y;oldLeft=left;oldTop=top;
    since=e.getEventTime();path=new JSONArray();
    if(x<left||x>left+width*scale||y<top||y>top+height*scale)downStamp=null;
+   text.down();
   }else if(e.getPointerCount()>1){
+   text.cancel();
    float dx=x-e.getX(1),dy=y-e.getY(1),distance=(float)Math.hypot(dx,dy);
    x-=dx/2;y-=dy/2;
    if(!multi||a==MotionEvent.ACTION_POINTER_DOWN){pinch=distance;centerX=x;centerY=y;multi=true;}
@@ -120,6 +159,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
     scale*=ratio;zoom=next;pinch=distance;centerX=x;centerY=y;transform();
    }
   }else if(!multi&&stamp.equals(downStamp)){
+   if(text.gesture(e,x,y))return true;
    float dx=x-downX,dy=y-downY;
    if(!drag&&(!multi&&e.getPointerCount()==1)&&(scrolling||Math.hypot(dx,dy)>=host.dp(8))&&
       (a==MotionEvent.ACTION_MOVE||a==MotionEvent.ACTION_UP)){
@@ -143,7 +183,7 @@ final class WindowView extends TextureView implements TextureView.SurfaceTexture
      if(Math.hypot(dx,dy)<host.dp(8))target.put("kind",e.getEventTime()-since>480?"right":reverseClick?"double":"tap");
      else if(drag)target.put("kind","drag").put("path",path.put(point(x,y)));
      else return true;
-     host.touch(target);
+     if("tap".equals(target.optString("kind"))||"double".equals(target.optString("kind")))text.tap(target);else host.touch(target);
     }catch(JSONException ignored){}
    }
   }

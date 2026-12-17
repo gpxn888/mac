@@ -549,16 +549,86 @@ func pasteText(_ text:String,_ pid:pid_t,_ field:AX)->Row{
  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.24))
  return [:]
 }
+// Remote IME commits are bound to the field, process and window that armed it.
+struct TextFocus {
+ let pid:pid_t
+ let stamp:String
+ let field:AX
+ let key=UUID().uuidString
+}
+var inputFocus:TextFocus?
+func ordinaryEditor(_ field:AX)->Bool{
+ if str(field,"AXSubrole").contains("Secure") || get(field,"AXProtectedContent") as? Bool==true{return false}
+ if ["AXTextArea","AXTextField","AXComboBox"].contains(role(field)) || get(field,"AXEditable") as? Bool==true{return true}
+ var flag=DarwinBoolean(false)
+ return AXUIElementIsAttributeSettable(field,kAXSelectedTextAttribute as CFString,&flag) == .success && flag.boolValue
+}
+func editorAt(_ pos:CGPoint,_ pid:pid_t)->AX?{
+ var item:AX?
+ guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(pos.x),Float(pos.y),&item) == .success else{return nil}
+ for _ in 0..<9{
+  guard let el=item else{break}
+  var owner:pid_t=0
+  AXUIElementGetPid(el,&owner)
+  if owner != pid || str(el,"AXSubrole").contains("Secure") || get(el,"AXProtectedContent") as? Bool==true{return nil}
+  if ordinaryEditor(el){return el}
+  if ["AXWindow","AXButton","AXLink","AXMenuItem"].contains(role(el)){break}
+  guard let parent=get(el,"AXParent"),CFGetTypeID(parent as CFTypeRef)==AXUIElementGetTypeID() else{break}
+  item=(parent as! AX)
+ }
+ return nil
+}
+func armEditor(_ pid:pid_t,_ w:AppWindow,_ point:CGPoint?,_ desktop:Bool)->Row {
+ inputFocus=nil
+ let app=AXUIElementCreateApplication(pid)
+ AXUIElementSetMessagingTimeout(app,0.15)
+ guard ws.frontmostApplication?.processIdentifier==pid,
+ let rawWin=get(app,"AXFocusedWindow"),CFGetTypeID(rawWin as CFTypeRef)==AXUIElementGetTypeID(),
+ let rect=axBox(rawWin as! AX),desktop ? rect.intersects(w.rect):rect.equalTo(w.rect),
+ let raw=get(app,"AXFocusedUIElement"),CFGetTypeID(raw as CFTypeRef)==AXUIElementGetTypeID() else{return [:]}
+ let field=raw as! AX
+ guard ordinaryEditor(field) else{return [:]}
+ if let pos=point{
+  guard axBox(field)?.insetBy(dx:-3,dy:-3).contains(pos)==true || editorAt(pos,pid).map({CFEqual($0,field)})==true else{return [:]}
+ }
+ let focus=TextFocus(pid:pid,stamp:w.stamp,field:field)
+ inputFocus=focus
+ var data:Row=["focus":focus.key,"editable":true]
+ if let b=axBox(field){
+  let x=point?.x ?? b.midX,y=point?.y ?? b.midY
+  data["anchorX"]=Double((x-w.rect.minX)/w.rect.width)
+  data["anchorY"]=Double((y-w.rect.minY)/w.rect.height)
+ }
+ return data
+}
+func rangeIndex(_ field:AX,_ p:CGPoint)->Int?{
+ var pos=p,raw:CFTypeRef?,r=CFRange()
+ guard let value=AXValueCreate(.cgPoint,&pos),
+ AXUIElementCopyParameterizedAttributeValue(field,kAXRangeForPositionParameterizedAttribute as CFString,value,&raw) == .success,
+ let raw=raw,CFGetTypeID(raw)==AXValueGetTypeID(),AXValueGetValue(raw as! AXValue,.cfRange,&r),r.location>=0 else{return nil}
+ return r.location
+}
 func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=false,desktop:Bool=false)->Row{
  guard AXIsProcessTrusted() else{return fail("请先授予辅助功能权限")}
  guard nativePoint || (lastFrame==w.stamp && q["stamp"] as? String==lastFrame && Date().timeIntervalSince(lastTime)<4) else{return fail("窗口位置已变，请再点一次")}
  let pid=a.processIdentifier
+ if q["focus"] != nil && ws.frontmostApplication?.processIdentifier != pid{return fail("已切换应用，请重新点击输入框")}
  if ws.frontmostApplication?.processIdentifier != pid{
  a.activate(options:[])
  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.13))
  }
  guard ws.frontmostApplication?.processIdentifier==pid,desktop || windowsFor(pid).first?.stamp==w.stamp else{return fail("请等待目标窗口回到前台")}
  let kind=q["kind"] as? String ?? ""
+ if let key=q["focus"] as? String{
+  let ax=AXUIElementCreateApplication(pid)
+  guard let focus=inputFocus,focus.key==key,focus.pid==pid,focus.stamp==w.stamp,
+   let f=get(ax,"AXFocusedUIElement"),CFEqual(f as CFTypeRef,focus.field),ordinaryEditor(focus.field)
+   else{return fail("输入位置已改变，请重新点选")}
+ }
+ if kind=="keyboard"{
+  let result=armEditor(pid,w,nil,desktop)
+  return result.isEmpty ? fail("请先点选 Mac 的普通输入框"):result
+ }
  if q["native"] as? Bool==true,["copy","paste","selectAll","undo","enter","escape","left","arrowRight","up","down","pageUp","pageDown","tab"].contains(kind){
   let ax=AXUIElementCreateApplication(pid)
   guard let win=get(ax,"AXFocusedWindow"),CFGetTypeID(win as CFTypeRef)==AXUIElementGetTypeID(),
@@ -593,7 +663,7 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  let ax=AXUIElementCreateApplication(pid)
  guard let item=get(ax,"AXFocusedUIElement"),CFGetTypeID(item as CFTypeRef)==AXUIElementGetTypeID() else{return fail("请先点击窗口内的输入框")}
  let field=item as! AX
- guard ["AXTextArea","AXTextField","AXComboBox"].contains(role(field)),!str(field,"AXSubrole").contains("Secure"),get(field,"AXProtectedContent") as? Bool != true else{return fail("请先点击普通输入框")}
+ guard ordinaryEditor(field) else{return fail("请先点击普通输入框")}
  let text=q["text"] as? String ?? ""
  guard kind=="delete" || (!text.isEmpty && text.utf16.count<=1500 && !text.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)})) else{return fail("请输入 1500 字符以内的单行文字")}
  guard let win=get(ax,"AXFocusedWindow"),CFGetTypeID(win as CFTypeRef)==AXUIElementGetTypeID(),
@@ -649,6 +719,33 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  }
  ev?.post(tap:.cghidEventTap)
  }
+ if kind=="context"{
+  guard editorAt(start,pid) != nil else{return [:]}
+  mouse(.mouseMoved,start,0);mouse(.leftMouseDown,start);mouse(.leftMouseUp,start)
+  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.07))
+  return armEditor(pid,w,start,desktop)
+ }
+ if kind=="selectText"{
+  guard let target=q["end"] as? Row,let end=point(target),hit(end) else{return fail("请在同一个窗口内选择")}
+  if let field=editorAt(start,pid),let a=rangeIndex(field,start),let b=rangeIndex(field,end),a != b{
+   var range=CFRange(location:min(a,b),length:abs(a-b))
+   AXUIElementSetAttributeValue(field,kAXFocusedAttribute as CFString,kCFBooleanTrue)
+   if let value=AXValueCreate(.cfRange,&range),AXUIElementSetAttributeValue(field,kAXSelectedTextRangeAttribute as CFString,value) == .success{return [:]}
+  }
+  if q["preview"] as? Bool==true{return [:]}
+  var hitItem:AX?
+  guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(start.x),Float(start.y),&hitItem) == .success,
+   let hitItem=hitItem,!str(hitItem,"AXSubrole").contains("Secure"),get(hitItem,"AXProtectedContent") as? Bool != true,
+   !["AXButton","AXToolbar","AXTitleBar","AXImage","AXWindow","AXMenuItem","AXLink"].contains(role(hitItem)) else{return fail("此处无法选择文字")}
+  mouse(.mouseMoved,start,0);mouse(.leftMouseDown,start)
+  for i in 1...10{
+   let t=CGFloat(i)/10
+   mouse(.leftMouseDragged,CGPoint(x:start.x+(end.x-start.x)*t,y:start.y+(end.y-start.y)*t));usleep(5500)
+  }
+  mouse(.leftMouseUp,end)
+  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.045))
+  return [:]
+ }
  if kind=="scroll"{
  let dy=Int32(clamping:max(-1400,min(1400,q["dy"] as? Int ?? 0)))
  let dx=Int32(clamping:max(-1400,min(1400,q["dx"] as? Int ?? 0)))
@@ -664,6 +761,10 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  if kind != "tap"{usleep(16000)}
  mouse(right ? .rightMouseUp:.leftMouseUp,end)
  if kind=="double"{usleep(60000);mouse(.leftMouseDown,start,2);mouse(.leftMouseUp,start,2)}
+ if q["detectEditor"] as? Bool==true && (kind=="tap" || kind=="double"){
+  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.065))
+  return armEditor(pid,w,start,desktop)
+ }
  }
  return [:]
 }
@@ -751,6 +852,16 @@ func mirror(_ q:Row)->Row{
 
 func run(_ q:Row)->Row{
  if let cmd=q["cmd"] as? String,["frame","touch","cycle","live"].contains(cmd){return mirror(q)}
+ if q["cmd"] as? String=="appState",q["native"] as? Bool==true,let id=q["id"] as? String,catalog[id] != nil{
+  let a=NSRunningApplication.runningApplications(withBundleIdentifier:id).first{$0.activationPolicy == .regular && !$0.isTerminated}
+  return ["running":a != nil,"pid":a?.processIdentifier ?? 0]
+ }
+ if q["cmd"] as? String=="quit",q["native"] as? Bool==true,q["fromHome"] as? Bool==true{
+  guard let id=q["id"] as? String,catalog[id] != nil,let pid=q["pid"] as? Int32,pid>0,
+   let a=NSRunningApplication(processIdentifier:pid),a.bundleIdentifier==id,a.activationPolicy == .regular,!a.isTerminated else{return fail("应用已关闭或已重新启动，请刷新")}
+  guard a.terminate() else{return fail("应用未接受关闭请求，请检查 Mac 上的提示")}
+  return ["quitting":true]
+ }
  if q["cmd"] as? String=="quit"{
  guard let a=current,let id=q["id"] as? String,!id.isEmpty,a.bundleIdentifier==id,let pid=q["pid"] as? Int32,pid==a.processIdentifier,a.activationPolicy == .regular,!a.isTerminated else{return fail("目标程序已经变化，未退出")}
  guard a.terminate() else{return fail("应用未接受退出请求，请检查 Mac 提示")}

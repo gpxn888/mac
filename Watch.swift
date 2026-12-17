@@ -53,9 +53,9 @@ func popup(_ a:NSRunningApplication,_ root:AX,_ win:Int,_ banner:Bool)->Row?{
  let title=text(root,"AXTitle")
  let until=ProcessInfo.processInfo.systemUptime+0.15
  walk(root,180,until){x,r in
-  if r=="AXStaticText",lines.count<12{
-   let t=text(x,"AXValue"),v=t.isEmpty ? text(x,"AXTitle"):t
-   if !v.isEmpty && !lines.contains(v){lines.append(String(v.prefix(500)))}
+  if ["AXStaticText","AXHeading","AXLink"].contains(r),lines.count<20{
+   let t=text(x,"AXValue"),v=t.isEmpty ? buttonName(x):t
+   if !v.isEmpty && !lines.contains(v){lines.append(String(v.prefix(1600)))}
   }
   if r=="AXButton" && buttons.count<10{
    let label=buttonName(x)
@@ -79,14 +79,16 @@ func popup(_ a:NSRunningApplication,_ root:AX,_ win:Int,_ banner:Bool)->Row?{
 }
 func task(_ window:AX)->Row{
  var busy=false,approval=false,question=false,done=false,found=false,embedded:AX?
- var sample=[String]()
+ var sample=[String](),original=[String](),prompt=""
  let until=ProcessInfo.processInfo.systemUptime+0.24
  walk(window,700,until){x,r in
   if text(x,"AXSubrole").contains("Dialog") || r=="AXSheet"{embedded=x;return false}
   if r=="AXProgressIndicator"{busy=true;found=true}
   if r=="AXButton",["stop-button","stop-generating","stop-streaming","composer-stop-button"].contains(text(x,"AXIdentifier").lowercased()){busy=true;found=true}
   guard r=="AXButton" || r=="AXStaticText" || r=="AXHeading" else{return true}
-  let t=(r=="AXButton" ? buttonName(x):text(x,"AXValue")).trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+  let value=r=="AXButton" ? buttonName(x):text(x,"AXValue")
+  let raw=(value.isEmpty ? text(x,"AXTitle"):value).trimmingCharacters(in:.whitespacesAndNewlines)
+  let t=raw.lowercased()
   if t.isEmpty{return true}
   found=true
   if r=="AXButton"{
@@ -95,16 +97,22 @@ func task(_ window:AX)->Row{
    if ["重新生成","重新回答","regenerate","retry response"].contains(t){done=true}
   }else if sample.count<14{
    sample.append(String(t.suffix(240)))
+   if !["复制","copy","like","dislike","重新生成","分享","send","发送"].contains(t) && original.count<6{
+    original.append(String(raw.prefix(2400)))
+   }
    if ["正在生成","正在思考","思考中","thinking","working","generating"].contains(t.trimmingCharacters(in:CharacterSet(charactersIn:"…."))){busy=true}
    if ["本轮回复完成","任务已完成","response complete","task completed"].contains(t){done=true}
-   if ["需要审批","等待批准","是否允许","需要你的确认","approval required","waiting for approval"].contains(where:t.hasPrefix){approval=true}
-   if ["需要补充信息","等待你的回答","请补充","请选择","请告诉我","请提供","waiting for input","please provide","which option"].contains(where:t.hasPrefix) || (sample.count<=2 && (t.hasSuffix("？") || t.hasSuffix("?"))){question=true}
+   if ["需要审批","等待批准","是否允许","需要你的确认","approval required","waiting for approval"].contains(where:t.hasPrefix){approval=true;if prompt.isEmpty{prompt=String(raw.prefix(2400))}}
+   if ["需要补充信息","等待你的回答","请补充","请选择","请告诉我","请提供","waiting for input","please provide","which option"].contains(where:t.hasPrefix) || (sample.count<=2 && (t.hasSuffix("？") || t.hasSuffix("?"))){question=true;if prompt.isEmpty{prompt=String(raw.prefix(2400))}}
   }
   return true
  }
  if embedded != nil{approval=true}
  let state=approval ? "approval":busy ? "busy":question ? "question":done ? "done":found ? "idle":"unknown"
- return ["state":state,"revision":String(sample.hashValue)]
+ // Retain original casing and line breaks. Never collect text from an editor.
+ let body=original.first(where:{$0.count>=12}) ?? original.first ?? ""
+ let preview=state=="question" || state=="approval" ? (prompt.isEmpty ? body:prompt):body
+ return ["state":state,"revision":String(sample.hashValue),"preview":preview]
 }
 func scan(_ q:Row)->Row{
  actions.removeAll()

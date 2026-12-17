@@ -2,9 +2,9 @@
 
 Mac 应用在电脑上运行，Android 客户端通过 USB、局域网、WebRTC 直连或 VPS 中继接收单窗口 H.264 / H.265 视频并回传操作，也可以切换到原生控件重排。项目包括 Swift 桌面桥接、Python 本地服务、原生 Android 客户端、浏览器客户端和测试。
 
-[全应用方案调研与窗口实测](native/UNIVERSAL.md) · [0.6 设计参考与验证记录](native/RESEARCH.md) · [Android 安装包](https://github.com/gpxn888/mac/releases/tag/v0.13-preview)
+[全应用方案调研与窗口实测](native/UNIVERSAL.md) · [0.6 设计参考与验证记录](native/RESEARCH.md) · [Android 安装包](https://github.com/gpxn888/mac/releases/tag/v0.14-preview)
 
-[0.13 关注窗口、通知和回执](native/WATCH.md) · [0.12 直连与画质指南](native/DIRECT.md) · [免 VPN 初始配对](native/REMOTE.md)
+[0.14 实时输入与原文通知](native/INPUT.md) · [0.13 关注窗口、通知和回执](native/WATCH.md) · [0.12 直连与画质指南](native/DIRECT.md) · [免 VPN 初始配对](native/REMOTE.md)
 
 ## 原生版快速启动
 

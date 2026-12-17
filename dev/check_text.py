@@ -1,0 +1,60 @@
+"""Text, focus and lifecycle checks using a disposable AppKit application."""
+from pathlib import Path
+import json, plistlib, subprocess as sp, sys, tempfile, time
+from window_check import call
+
+with tempfile.TemporaryDirectory() as tmp:
+    app=Path(tmp)/'AAPalmText.app/Contents'
+    bid='test.palm.text'
+    (app/'MacOS').mkdir(parents=True)
+    (app/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=bid,CFBundleExecutable='AAPalmText',CFBundlePackageType='APPL')))
+    path=app/'MacOS/AAPalmText'
+    src=Path(tmp)/'main.swift'
+    src.write_text(Path('Mapping.swift').read_text().replace('[.borderless]','[.borderless,.resizable]').replace(
+        'w.contentView!.addSubview(field)','''field.frame=NSRect(x:80,y:30,width:640,height:60)
+ field.font=NSFont.monospacedSystemFont(ofSize:28,weight:.regular)
+ w.contentView!.addSubview(field)
+ let second=NSTextField(frame:NSRect(x:80,y:350,width:640,height:60))
+ w.contentView!.addSubview(second)
+ let password=NSSecureTextField(frame:NSRect(x:80,y:425,width:640,height:60))
+ w.contentView!.addSubview(password)''').replace('print(value=="掌桌 Test" ? "inserted" : value=="掌桌 Tes" ? "deleted" : "unexpected")','print("length",value.count,value=="Hello" ? "match":"")'))
+    sp.run(['swiftc',src,'-o',path],check=True)
+    proc=sp.Popen([path,'--input','--text'])
+    try:
+        if '--tablet' in sys.argv:
+            print('ready',flush=True)
+            proc.wait(timeout=540)
+        else:
+            for _ in range(20):
+                if any(a['id']==bid for a in call('apps')['apps']):break
+                time.sleep(.25)
+            assert call('appState',id=bid)['pid']==proc.pid
+            call('open',id=bid,mirror=True)
+            def send(kind,**kw):
+                stamp=call('live',id=bid)['stamp']
+                return call('touch',id=bid,kind=kind,stamp=stamp,**kw)
+            f=send('tap',x=.25,y=.11,detectEditor=True)
+            assert f.get('editable'),f.get('error')
+            for part in ['Hello','掌桌','🙂']:
+                assert not send('type',text=part,focus=f['focus'])
+            time.sleep(.1)
+            assert not send('selectAll',focus=f['focus'])
+            time.sleep(.1)
+            assert send('copy')['clipboard']=='Hello掌桌🙂'
+            assert not send('tap',x=.76,y=.11)
+            assert not send('selectText',x=.104,y=.11,end=dict(x=.235,y=.11))
+            time.sleep(.15)
+            first=send('copy').get('clipboard','')
+            assert first=="Hello",(len(first),"Hello掌桌🙂".find(first))
+            print('IME + selection OK')
+            assert send('context',x=.3,y=.76).get('editable')
+            assert 'error' in send('type',text='blocked',focus=f['focus'])
+            assert 'editable' not in send('tap',x=.3,y=.9,detectEditor=True)
+            assert 'error' in send('keyboard')
+            print('Focus and password guards OK')
+            assert 'error' in call('quit',id=bid,pid=-1,fromHome=True)
+            assert call('quit',id=bid,pid=proc.pid,fromHome=True).get('quitting')
+            proc.wait(timeout=4)
+            print('Guarded app exit OK')
+    finally:
+        if proc.poll() is None:proc.terminate();proc.wait(timeout=5)

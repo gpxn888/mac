@@ -106,6 +106,7 @@ final class Monitor {
   JSONObject w=primary();
   String headline=offline?"掌桌 · 连接中断":w==null?"掌桌 · Mac 已连接":w.optString("name")+" · "+label(w.optString("state"));
   String sub=offline?"打开掌桌重新连接":watches.size()+" 个关注窗口   ·   "+dialogs.size()+" 个弹窗   ·   "+receipts.size()+" 条未读";
+  if(!offline&&w!=null&&!w.optString("preview").isEmpty()&&Arrays.asList("approval","question","done").contains(w.optString("state")))sub=w.optString("preview");
   Notification.Builder b=new Notification.Builder(m,WatchService.QUIET).setSmallIcon(WatchService.bell(m)).setColor(0xff078674)
     .setContentTitle(headline).setContentText(sub).setOnlyAlertOnce(true).setOngoing(true).setShowWhen(false)
     .setContentIntent(tap("focus")).setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -118,18 +119,40 @@ final class Monitor {
   if(ref==null)return;
   receipts.remove(ref);nm.cancel(ref,411);changed();
  }
+ static String original(JSONObject target){
+  LinkedHashSet<String> lines=new LinkedHashSet<>();
+  String title=target.optString("title").trim();
+  if(!title.isEmpty()&&!title.equals(target.optString("source")))lines.add(title);
+  JSONArray text=target.optJSONArray("lines");
+  if(text!=null)for(int i=0;i<text.length();i++){
+   String line=text.optString(i).trim();
+   if(!line.isEmpty()&&!line.equals(target.optString("source")))lines.add(line);
+  }
+  if(lines.isEmpty())return target.optString("preview").trim();
+  return android.text.TextUtils.join("\n",lines);
+ }
  void emit(String title,JSONObject target,String event){
+  String body=original(target);
+  if(body.isEmpty())body=event.isEmpty()?"轻触返回关注窗口":"轻触查看 Mac 提示";
+  String headline=target.optString("name")+" · "+title;
+  if(!event.isEmpty()){
+   String[] parts=body.split("\\n",2);
+   if(parts.length==2&&parts[0].length()<=72){
+    headline=target.optBoolean("banner")?parts[0]:target.optString("name")+" · "+parts[0];
+    body=parts[1];
+   }else if(target.optBoolean("banner"))headline="Mac 通知";
+  }
   String ref=UUID.randomUUID().toString();
-  JSONObject r=Main.obj("title",title,"target",target,"event",event,"at",System.currentTimeMillis());
+  JSONObject r=Main.obj("title",title,"target",target,"event",event,"body",body,"headline",headline,"at",System.currentTimeMillis());
   receipts.put(ref,r);
   if(receipts.size()>24)mark(receipts.keySet().iterator().next());
   if(m.running){
-   if(event.isEmpty())m.toast(target.optString("name")+" · "+title);
+   if(event.isEmpty())m.toast(headline+"\n"+body.substring(0,Math.min(100,body.length())));
   }else if(serving&&nm.areNotificationsEnabled()){
    boolean strong=prefs.getBoolean("strong",true);
    Notification.Builder b=new Notification.Builder(m,strong?WatchService.LOUD:WatchService.NORMAL)
-    .setSmallIcon(WatchService.bell(m)).setContentTitle(target.optString("name")+" · "+title)
-    .setContentText(event.isEmpty()?"轻触返回关注窗口":"轻触查看 Mac 提示").setColor(0xffaf7123)
+    .setSmallIcon(WatchService.bell(m)).setContentTitle(headline)
+    .setContentText(body).setStyle(new Notification.BigTextStyle().bigText(body).setSummaryText("掌桌 · 点击返回窗口")).setColor(0xffaf7123)
     .setCategory(Notification.CATEGORY_REMINDER).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE)
     .setContentIntent(tap(ref)).addAction(new Notification.Action.Builder(null,"已阅",action("read",ref)).build());
    nm.notify(ref,411,b.build());
@@ -237,7 +260,7 @@ final class Monitor {
    next.put(event,item);
    if(!dialogs.containsKey(event)&&!m.running&&prefs.getBoolean("popups",true)){
     JSONObject w=watches.get(key(item));
-    if(w==null||w.optBoolean("approval",true))emit("有新提示",item,event);
+    if(w==null||w.optBoolean("approval",true))emit(item.optBoolean("system")?"系统提示":"需要处理",item,event);
    }
   }
   dialogs.clear();dialogs.putAll(next);deferred.retainAll(next.keySet());
@@ -261,7 +284,7 @@ final class Monitor {
      else now="busy";
     }else if(before.equals("done"))now="done";
    }else if("question".equals(now)||"approval".equals(now))w.remove("busyAt");
-   put(w,"revision",rev);put(w,"state",now);
+   put(w,"revision",rev);put(w,"state",now);put(w,"preview",state.optString("preview"));
    boolean alsoDialog=false;
    for(JSONObject item:dialogs.values())if(key(w).equals(key(item)))alsoDialog=true;
    if(!before.equals(now)&&w.optBoolean(now,false)&&!alsoDialog&&(!now.equals("done")||before.equals("busy")))emit(label(now),w,"");

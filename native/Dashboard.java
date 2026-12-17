@@ -84,7 +84,7 @@ final class Dashboard {
   for(JSONObject a:open){
    String key=a.optString("id"),name=a.optString("name");
    LinearLayout card=m.box(true);m.pad(card,12,9);card.setContentDescription("正在运行 · "+name);
-   card.setOnClickListener(v->{m.hideKeyboard();m.open(key,name);});m.round(card,Color.WHITE,18,0xffe6e9e4);
+   card.setOnClickListener(v->{m.hideKeyboard();m.open(key,name);});card.setOnLongClickListener(v->m.appMenu(key,name));m.round(card,Color.WHITE,18,0xffe6e9e4);
    m.add(card,m.icon(key,36),m.dp(36),m.dp(36),0,9);
    LinearLayout words=m.box(false);
    TextView label=m.txt(name,14,INK,true);m.cut(label,1);words.addView(label);
@@ -151,7 +151,7 @@ final class Dashboard {
    LinearLayout pending=group(l,"待处理弹窗");
    for(String event:mon.dialogs.keySet()){
     JSONObject d=mon.dialogs.get(event);
-    pending.addView(m.listAction(d.optString("source")+"  ·  查看提示   ›",v->mon.reveal(event)));
+    pending.addView(m.listAction(d.optString("source")+"  ·  查看提示   ›\n"+Monitor.original(d),v->mon.reveal(event)));
    }
   }
   if(!mon.receipts.isEmpty()){
@@ -159,7 +159,14 @@ final class Dashboard {
    ArrayList<String> keys=new ArrayList<>(mon.receipts.keySet());Collections.reverse(keys);
    for(String ref:keys){
     JSONObject receipt=mon.receipts.get(ref);
-    events.addView(m.listAction(receipt.optJSONObject("target").optString("name")+"  ·  "+receipt.optString("title")+"   ›",v->{m.dismiss();mon.handle(ref);}));
+    Button entry=m.listAction(receipt.optString("headline")+"   ›\n"+receipt.optString("body"),v->{m.dismiss();mon.handle(ref);});
+    entry.setOnLongClickListener(v->{
+     TextView detail=m.label(receipt.optString("body"),16,INK,false);detail.setTextIsSelectable(true);m.pad(detail,20,16);
+     ScrollView scroll=new ScrollView(m);scroll.addView(detail);
+     new AlertDialog.Builder(m).setTitle(receipt.optString("headline")).setView(scroll)
+      .setPositiveButton("前往窗口",(d,i)->{m.dismiss();mon.handle(ref);}).setNegativeButton("返回",null).show();
+     return true;
+    });events.addView(entry);
    }
    events.addView(m.listAction("全部标为已阅",v->{for(String ref:keys)mon.mark(ref);center();}));
   }
