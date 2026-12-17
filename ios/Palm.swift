@@ -39,6 +39,7 @@ struct Home:View{
         .onChange(of:d.connected){connected in
             if !connected{transfers.job?.cancel();sharing=false;transfers.receipts=[];transfers.result="";transfers.failure=""}
         }
+        .onChange(of:d.busy){busy in if !busy && d.connected{d.returnToWatch()}}
         .onChange(of:d.ticket){_ in chrome=false}
         .onAppear{Notifications.desk=d;d.returnToWatch()}
         .task{await DeviceCheck.run(d)}

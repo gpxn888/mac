@@ -36,9 +36,25 @@ enum DeviceCheck {
                 for _ in 0..<140 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
                 log("video=\(d.ready) attached=\(d.canvas.window != nil) size=\(Int(d.viewport.width))x\(Int(d.viewport.height))")
                 if d.ready{d.floating.start()}
-                try? await Task.sleep(nanoseconds:6_000_000_000)
+                for _ in 0..<90 where !d.pipStarted && d.inPiP{try? await Task.sleep(nanoseconds:100_000_000)}
+                try? await Task.sleep(nanoseconds:4_000_000_000)
                 log("pip=\(d.pipStarted) error=\(d.error.prefix(100))")
+                let target=d.currentTarget
                 d.floating.stop();d.home()
+                await d.navigation?.value
+                if var dest=target,dest["id"] as? String==fixture.id{
+                    let key=UUID().uuidString
+                    dest["expiry"]=Date().addingTimeInterval(30)
+                    let defaults=UserDefaults.standard
+                    var routes=defaults.dictionary(forKey:"watchRoutes") ?? [:]
+                    routes[key]=dest;defaults.set(routes,forKey:"watchRoutes")
+                    d.handleWatchLink(URL(string:"palmdesk://watch/"+key)!)
+                    routes.removeValue(forKey:key);defaults.set(routes,forKey:"watchRoutes")
+                    for _ in 0..<100 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+                    let match=d.currentTarget?["window"] as? Int==dest["window"] as? Int && d.currentTarget?["pid"] as? Int==dest["pid"] as? Int
+                    log("watchLink=\(match && d.ready) app=\(d.active?.id==fixture.id)")
+                    d.home();await d.navigation?.value
+                }
             }else{log("fixture unavailable")}
         }
         log("activities=\(WindowLive.activities.count) active=\(WindowLive.activities.contains{$0.activityState == .active})")

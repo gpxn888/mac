@@ -29,7 +29,7 @@ typealias WindowLive = Activity<WindowAttributes>
         let route=response.notification.request.content.userInfo["route"] as? String
         Task{@MainActor in
             if read {
-                if let a=WindowLive.activities.first{await Desk.markRead(a)}
+                if let route,let a=WindowLive.activities.first(where:{$0.attributes.session==route}){await Desk.markRead(a)}
             }else{
                 Self.routeID=route;Self.pending=true;Self.desk?.returnToWatch()
             }
@@ -110,7 +110,7 @@ extension Desk {
         }catch{liveInfo="实时活动启动失败 · "+error.localizedDescription}
     }
     func startWatch(){
-        guard let item=active,let target=currentTarget,let win=target["window"] as? Int,ready else{return}
+        guard let item=active,let target=currentTarget,target["window"] is Int,ready else{return}
         Task{
             await endWatch()
             followed=target;watchInfo="正在登记提醒…"

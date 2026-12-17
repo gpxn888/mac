@@ -25,6 +25,7 @@ final class VideoCanvas:UIView{
     private var startTask:Task<Void,Never>?
     private var audioActive=false
     private var paused=false
+    private var starting=false
     init(_ desk:Desk){self.desk=desk}
     func prepare(){
         guard controller==nil,let desk,desk.canvas.window != nil,
@@ -47,15 +48,20 @@ final class VideoCanvas:UIView{
         }catch{desk.error="无法启用画中画音频会话";return}
         desk.focus="";paused=false;desk.inPiP=true
         startTask=Task{[weak self] in
-            for _ in 0..<60{
-                if Task.isCancelled{return}
-                if pip.isPictureInPicturePossible{
+            // Audio category changes can briefly leave AVKit's platform adapter
+            // prohibited even after isPictureInPicturePossible first returns true.
+            // Wait for a stable signal. Retry only if AVKit silently ignored start.
+            var stable=0,attempts=0
+            for _ in 0..<80{
+                try? await Task.sleep(nanoseconds:100_000_000)
+                guard !Task.isCancelled,self?.controller===pip,!pip.isPictureInPictureActive else{return}
+                if self?.starting==true{continue}
+                stable=pip.isPictureInPicturePossible ? stable+1:0
+                if stable>=3 && attempts<3 {
+                    attempts+=1
+                    stable = -6
                     pip.startPictureInPicture()
-                    try? await Task.sleep(nanoseconds:3_000_000_000)
-                    if Task.isCancelled || pip.isPictureInPictureActive{return}
-                    break
                 }
-                try? await Task.sleep(nanoseconds:80_000_000)
             }
             self?.finish("画中画未就绪，请确认视频正在播放并检查系统设置")
         }
@@ -70,12 +76,16 @@ final class VideoCanvas:UIView{
             try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
             audioActive=false
         }
-        controller?.delegate=nil;controller=nil;paused=false
+        controller?.delegate=nil;controller=nil;paused=false;starting=false
         desk?.inPiP=false;desk?.pipPaused=false;desk?.pipStarted=false
         if let message{desk?.error=message}
         if UIApplication.shared.applicationState == .background{desk?.blankVideo()}
     }
+    func pictureInPictureControllerWillStartPictureInPicture(_ pip:AVPictureInPictureController){
+        if pip===controller{starting=true}
+    }
     func pictureInPictureControllerDidStartPictureInPicture(_ pip:AVPictureInPictureController){
+        guard pip===controller else{return}
         startTask?.cancel();desk?.pipStarted=true
     }
     func pictureInPictureControllerDidStopPictureInPicture(_ pip:AVPictureInPictureController){
