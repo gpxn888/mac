@@ -26,6 +26,7 @@ struct AppItem:Identifiable {
     @Published var aspect:CGFloat=1
     @Published var fill=false
     let layer=AVSampleBufferDisplayLayer()
+    var fallback:Link?
     var link:Link?,stamp="",ignored=""
     var input:Task<Void,Never>?
     @Published var ticket=0
@@ -51,9 +52,17 @@ struct AppItem:Identifiable {
                 }
                 guard let auth=r["token"] as? String else{throw Problem("连接已失效")}
                 client.auth=auth
-                try await list(client)
-                status=wan ? "异地中继":"局域网";connected=true
-            }catch{status="连接失败";report(error)}
+                if wan && r["peer"] as? Bool==true{
+                    status="尝试 WebRTC 直连…"
+                    if let direct=await Direct.connect(client,pair){fallback=client;link=direct}
+                }
+                do{try await list(link ?? client)}catch{
+                    guard useRelay() else{throw error}
+                    try await list(client)
+                }
+                status=fallback != nil ? "WebRTC 直连":(wan ? "异地中继":"局域网")
+                connected=true
+            }catch{disconnect();status="连接失败";report(error)}
         }
     }
     func list(_ client:Link)async throws{
@@ -64,8 +73,14 @@ struct AppItem:Identifiable {
         scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
         active=nil;ready=false;stamp="";focus="";dialog=nil;menu=false;fill=false
     }
+    func useRelay()->Bool{
+        guard let relay=fallback else{return false}
+        link?.close();Direct.stop();link=relay;fallback=nil
+        stamp="";ready=false;focus="";status="异地中继";ticket+=1
+        return true
+    }
     func disconnect(){
-        reset();link?.close();link=nil;connected=false;apps=[];status="已断开"
+        reset();link?.close();fallback?.close();fallback=nil;Direct.stop();link=nil;connected=false;apps=[];status="已断开"
     }
     func home(){
         guard let client=link,!busy else{return}
@@ -129,6 +144,7 @@ struct AppItem:Identifiable {
                 failures=0
             }catch{
                 guard !Task.isCancelled,generation==ticket else{return}
+                if useRelay(){return}
                 failures+=1
                 if failures>=4{disconnect();report(error);return}
             }

@@ -39,11 +39,11 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     var stream:URLSessionDataTask?
     var decoder:DecoderH264?
     var failed:(()->Void)?
-    init(_ pair:Pair,wan:Bool)throws {
-        let host=wan ? pair.remote ?? "":pair.host
+    init(_ pair:Pair,wan:Bool,loopback:Int?=nil)throws {
+        let host=loopback != nil ? "127.0.0.1":(wan ? pair.remote ?? "":pair.host)
         guard host.range(of:"^[A-Za-z0-9.-]{1,253}$",options:.regularExpression) != nil,
-              pair.pin.count==64, let endpoint=URL(string:"https://\(host):18996/api") else{throw Problem("配对地址无效")}
-        url=endpoint;pin=pair.pin;profile=wan ? "remote":"lan"
+              pair.pin.count==64, let endpoint=URL(string:"https://\(host):\(loopback ?? 18996)/api") else{throw Problem("配对地址无效")}
+        url=endpoint;pin=pair.pin;profile=loopback != nil ? "direct":(wan ? "remote":"lan")
     }
     func urlSession(_ session:URLSession,didReceive challenge:URLAuthenticationChallenge,completionHandler done:@escaping(URLSession.AuthChallengeDisposition,URLCredential?)->Void){
         guard challenge.protectionSpace.authenticationMethod==NSURLAuthenticationMethodServerTrust,
