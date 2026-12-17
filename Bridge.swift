@@ -1,5 +1,6 @@
 import Cocoa
 import CoreImage
+import UniformTypeIdentifiers
 typealias AX = AXUIElement
 typealias Row = [String:Any]
 let ws=NSWorkspace.shared
@@ -390,15 +391,78 @@ struct AppWindow {
  let rect:CGRect
  var stamp:String{"\(number):\(Int(rect.minX)),\(Int(rect.minY)),\(Int(rect.width)),\(Int(rect.height))"}
 }
-func windowsFor(_ pid:pid_t)->[AppWindow]{
- let info=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [Row] ?? []
- return info.compactMap{w in
- guard w["kCGWindowOwnerPID"] as? Int32==pid,w["kCGWindowLayer"] as? Int==0,
- let id=w["kCGWindowNumber"] as? UInt32,let b=w["kCGWindowBounds"] as? Row,
- let r=CGRect(dictionaryRepresentation:b as CFDictionary),r.width>90,r.height>60,
- (w["kCGWindowAlpha"] as? Double ?? 1)>0 else{return nil}
- return AppWindow(number:id,rect:r)
+func windowsFor(_ pid:pid_t,includeHidden:Bool=false)->[AppWindow]{
+ let options:CGWindowListOption=includeHidden ? [.excludeDesktopElements]:[.optionOnScreenOnly,.excludeDesktopElements]
+ let info=CGWindowListCopyWindowInfo(options,kCGNullWindowID) as? [Row] ?? []
+ var normal=[AppWindow](),panels=[AppWindow]()
+ for w in info where w["kCGWindowOwnerPID"] as? Int32==pid{
+  guard let layer=w["kCGWindowLayer"] as? Int,layer>=0,layer<20,
+        let id=w["kCGWindowNumber"] as? UInt32,let b=w["kCGWindowBounds"] as? Row,
+        let r=CGRect(dictionaryRepresentation:b as CFDictionary),r.width>90,r.height>60,
+        includeHidden || (w["kCGWindowAlpha"] as? Double ?? 1)>0 else{continue}
+  let window=AppWindow(number:id,rect:r)
+  if layer==0{normal.append(window)}else{panels.append(window)}
  }
+ // Accept an app's floating main panel, never an unrelated overlay.
+ if normal.isEmpty,!panels.isEmpty{
+  let ax=AXUIElementCreateApplication(pid)
+  AXUIElementSetMessagingTimeout(ax,0.1)
+  let frames=(get(ax,"AXWindows") as? [AX] ?? []).compactMap(axBox)
+  return panels.filter{panel in frames.contains(panel.rect)}
+ }
+ return normal
+}
+struct WindowRecovery{
+ var since=Date()
+ var attempted=false
+ var reopened=false
+ var opening=true
+}
+var windowRecovery=WindowRecovery()
+func restoreWindow(_ app:NSRunningApplication,target:CGWindowID?=nil){
+ let pid=app.processIdentifier
+ if app.isHidden{app.unhide()}
+ app.activate(options:[])
+ let ax=AXUIElementCreateApplication(pid)
+ AXUIElementSetMessagingTimeout(ax,0.15)
+ var candidates=(get(ax,"AXWindows") as? [AX] ?? []).filter{win in
+  guard let rect=axBox(win) else{return get(win,"AXMinimized") as? Bool==true}
+  return rect.width>90 && rect.height>60
+ }
+ if let target{
+  guard let rect=windowsFor(pid,includeHidden:true).first(where:{$0.number==target})?.rect else{return}
+  candidates=candidates.filter{axBox($0)==rect}
+  guard candidates.count==1 else{return}
+ }
+ let window=candidates.first{get($0,"AXMain") as? Bool==true} ??
+            candidates.first{get($0,"AXMinimized") as? Bool==true} ?? candidates.first
+ if let win=window{
+  if get(win,"AXMinimized") as? Bool==true{
+   AXUIElementSetAttributeValue(win,"AXMinimized" as CFString,kCFBooleanFalse)
+  }
+  AXUIElementPerformAction(win,"AXRaise" as CFString)
+ }
+}
+func recoverWindow(_ app:NSRunningApplication)->Row{
+ if !windowRecovery.opening && !windowRecovery.attempted{windowRecovery.since=Date()}
+ let age=Date().timeIntervalSince(windowRecovery.since)
+ if !windowRecovery.attempted{
+  windowRecovery.attempted=true
+  restoreWindow(app)
+ }else if age>0.8,windowRecovery.opening,!windowRecovery.reopened,app.isFinishedLaunching,
+          let url=app.bundleURL{
+  // One Dock-style reopen on an explicit launch only. Never create documents
+  // or reopen an app after the user has closed the last visible window.
+  windowRecovery.reopened=true
+  let config=NSWorkspace.OpenConfiguration()
+  config.createsNewApplicationInstance=false
+  ws.openApplication(at:url,configuration:config,completionHandler:nil)
+ }
+ if age<(windowRecovery.opening ? 8:2){
+  return ["waitingWindow":windowRecovery.opening ? "正在打开窗口…":"正在恢复窗口…"]
+ }
+ let name=app.localizedName ?? "应用"
+ return ["missingWindow":name+" 没有提供可操作的窗口。请稍后重试。仅在菜单栏运行的应用可能没有独立窗口。"]
 }
 func waitResult<T>(_ work:(@escaping (T?)->Void)->Void)->T?{
  let sem=DispatchSemaphore(value:0)
@@ -682,7 +746,7 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
   let result=armEditor(pid,w,nil,desktop,original:q["originalUI"] as? Bool==true,manual:q["manual"] as? Bool==true)
   return result.isEmpty ? fail("请先点选 Mac 的普通输入框"):result
  }
- if q["native"] as? Bool==true,["copy","paste","selectAll","undo","enter","escape","left","arrowRight","up","down","pageUp","pageDown","tab"].contains(kind){
+ if q["native"] as? Bool==true,["copy","paste","pasteMac","selectAll","undo","enter","escape","left","arrowRight","up","down","pageUp","pageDown","tab"].contains(kind){
   let ax=AXUIElementCreateApplication(pid)
   guard let win=get(ax,"AXFocusedWindow"),CFGetTypeID(win as CFTypeRef)==AXUIElementGetTypeID(),
         let bounds=axBox(win as! AX),matchesCanvas(bounds,w,pid,desktop,q["originalUI"] as? Bool==true),
@@ -691,6 +755,7 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
   let field=item as! AX
   guard !str(field,"AXSubrole").contains("Secure"),get(field,"AXProtectedContent") as? Bool != true,
         ws.frontmostApplication?.processIdentifier==pid else{return fail("受保护的输入框或已切换焦点")}
+  if kind=="pasteMac"{return pasteTransfer(q,pid)}
   if kind=="paste"{return pasteText(q["text"] as? String ?? "",pid,field)}
   if kind=="copy"{
    var text=str(field,"AXSelectedText")
@@ -898,7 +963,11 @@ func mirror(_ q:Row)->Row{
  guard let a=current,a.bundleIdentifier==q["id"] as? String,!a.isTerminated else{return fail("应用已关闭，请返回重开")}
  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.002))
  let windows=windowsFor(a.processIdentifier)
- guard let w=canvas(windows,q["originalUI"] as? Bool==true) else{return fail("没有可见窗口，请在 Mac 展开窗口")}
+ guard let w=canvas(windows,q["originalUI"] as? Bool==true) else{
+  if q["cmd"] as? String=="live",q["originalUI"] as? Bool==true{return recoverWindow(a)}
+  return fail("窗口暂不可用，请稍后重试")
+ }
+ if q["cmd"] as? String=="live"{windowRecovery=WindowRecovery(opening:false)}
  if q["cmd"] as? String=="live"{
  guard CGPreflightScreenCaptureAccess() else{return fail("请授予 Mac 屏幕录制权限，或切换到控件模式")}
  if q["dimensions"] as? Bool==true{
@@ -926,10 +995,47 @@ func mirror(_ q:Row)->Row{
  return windowFrame(w,a,q,windows.count)
 }
 
+// Bind paste to the exact item copied by this bridge, never arbitrary
+// contents that another app may have placed on the clipboard meanwhile.
+var transferPaste:(token:String,revision:Int)?
+func transferBoard()->NSPasteboard{NSPasteboard.general}
+func putTransfer(_ board:NSPasteboard,_ item:NSPasteboardWriting,_ kind:String)->Row{
+ board.clearContents()
+ guard board.writeObjects([item]) else{return fail("写入剪贴板失败")}
+ let token=UUID().uuidString
+ transferPaste=(token,board.changeCount)
+ return ["ok":true,"kind":kind,"pasteToken":token]
+}
+func pasteTransfer(_ q:Row,_ pid:pid_t)->Row{
+ let board=transferBoard()
+ guard let last=transferPaste,last.token==q["pasteToken"] as? String,
+       last.revision==board.changeCount else{return ["expired":true]}
+ transferPaste=nil
+ macKey(pid,9,.maskCommand)
+ return ["ok":true]
+}
+func copyReceived(_ url:URL,_ board:NSPasteboard)->Row{
+ // Inspect actual data. A picker can provide JPEG data under a HEIC name.
+ let hint=UTType(filenameExtension:url.pathExtension)
+ guard let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+       let type=CGImageSourceGetType(source),UTType(type as String)?.conforms(to:.image)==true else{
+  if hint?.conforms(to:.image)==true && hint != .svg{return fail("图片无法读取，原文件仍在下载目录")}
+  return putTransfer(board,url as NSURL,"file")
+ }
+ // Limit the rendered copy, not the original on disk. Apply camera rotation.
+ let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
+   kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:4096]
+ guard let image=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else{return fail("图片解码失败，原文件仍在下载目录")}
+ let bitmap=NSBitmapImageRep(cgImage:image),item=NSPasteboardItem()
+ guard let bytes=bitmap.representation(using:.png,properties:[:]),item.setData(bytes,forType:.png)
+ else{return fail("图片转换失败，原文件仍在下载目录")}
+ if let tiff=bitmap.tiffRepresentation{item.setData(tiff,forType:.tiff)}
+ return putTransfer(board,item,"image")
+}
 // Only invoked by the paired iOS transfer handler. Never read a file from
 // a path supplied by the phone or implicitly open a received item.
 func transferClipboard(_ cmd:String,_ q:Row)->Row{
- let board=NSPasteboard.general
+ let board=transferBoard()
  let limit=20*1024*1024
  if cmd=="macClipboardRead"{
   let change=board.changeCount
@@ -946,8 +1052,7 @@ func transferClipboard(_ cmd:String,_ q:Row)->Row{
  if cmd=="macClipboardFile",let path=q["path"] as? String{
   let url=URL(fileURLWithPath:path)
   guard url.deletingLastPathComponent().lastPathComponent=="掌桌接收",FileManager.default.fileExists(atPath:path) else{return fail("接收的文件已移动")}
-  board.clearContents()
-  return board.writeObjects([url as NSURL]) ? ["ok":true]:fail("复制文件失败")
+  return copyReceived(url,board)
  }
  guard cmd=="macClipboardWrite",let payload=q["data"] as? String,
        let data=Data(base64Encoded:payload),!data.isEmpty,data.count<=limit else{return fail("剪贴板数据无效")}
@@ -961,12 +1066,11 @@ func transferClipboard(_ cmd:String,_ q:Row)->Row{
           w>0,h>0,w<=64000000/h{
   guard item.setData(data,forType:.png) else{return fail("无法复制图片")}
  }else{return fail("不支持的剪贴板内容")}
- board.clearContents()
- return board.writeObjects([item]) ? ["ok":true]:fail("写入剪贴板失败")
+ return putTransfer(board,item,q["kind"] as? String ?? "text")
 }
 func run(_ q:Row)->Row{
  if let cmd=q["cmd"] as? String,cmd.hasPrefix("macClipboard"){return transferClipboard(cmd,q)}
- if q["cmd"] as? String=="open"{copySource=nil;inputFocus=nil}
+ if q["cmd"] as? String=="open"{copySource=nil;inputFocus=nil;windowRecovery=WindowRecovery()}
  if let cmd=q["cmd"] as? String,["frame","touch","cycle","live"].contains(cmd){return mirror(q)}
  if q["cmd"] as? String=="appState",q["native"] as? Bool==true,let id=q["id"] as? String,catalog[id] != nil{
   let a=NSRunningApplication.runningApplications(withBundleIdentifier:id).first{$0.activationPolicy == .regular && !$0.isTerminated}
@@ -1007,7 +1111,14 @@ func run(_ q:Row)->Row{
  if q["native"] as? Bool==true,let pid=q["targetPid"] as? Int32{
   guard let target=NSRunningApplication(processIdentifier:pid),target.bundleIdentifier==id,!target.isTerminated,target.activationPolicy == .regular else{return fail("目标应用已关闭")}
   if let n=q["targetWindow"] as? UInt32,n>0 {
-   guard let window=windowsFor(pid).first(where:{$0.number==n}) else{return fail("关注窗口已关闭或最小化")}
+   if !windowsFor(pid).contains(where:{$0.number==n}){
+    restoreWindow(target,target:n)
+    for _ in 0..<25{
+     RunLoop.current.run(until:Date(timeIntervalSinceNow:0.04))
+     if windowsFor(pid).contains(where:{$0.number==n}){break}
+    }
+   }
+   guard let window=windowsFor(pid).first(where:{$0.number==n}) else{return fail("无法恢复原关注窗口，请从首页打开应用")}
    target.activate(options:[])
    if windowsFor(pid).first?.number != n && !cycleWindow(target,window){return fail("无法定位关注窗口")}
    RunLoop.current.run(until:Date(timeIntervalSinceNow:0.16))
@@ -1019,15 +1130,16 @@ func run(_ q:Row)->Row{
  guard let u=catalog[id] else{return fail("请刷新应用列表")}
  lastFrame="";activeFilter=nil;visualTargets.removeAll()
  refs.removeAll()
- if let a=NSRunningApplication.runningApplications(withBundleIdentifier:id).first{
- current=a;a.unhide();a.activate(options:[])
- let host=AXUIElementCreateApplication(a.processIdentifier)
- if let windows=get(host,"AXWindows") as? [AX],windows.isEmpty{
- ws.openApplication(at:u,configuration:NSWorkspace.OpenConfiguration(),completionHandler:nil)
- }else if let wins=get(host,"AXWindows") as? [AX],wins.allSatisfy({get($0,"AXMinimized") as? Bool==true}),let w=wins.first{
- AXUIElementSetAttributeValue(w,"AXMinimized" as CFString,kCFBooleanFalse)
- }
-
+ let running=NSRunningApplication.runningApplications(withBundleIdentifier:id).filter{!$0.isTerminated}
+ if let a=running.first(where:{!windowsFor($0.processIdentifier).isEmpty}) ?? running.first(where:{$0.activationPolicy == .regular}) ?? running.first{
+ current=a
+ if windowsFor(a.processIdentifier).isEmpty{
+  restoreWindow(a)
+  if windowsFor(a.processIdentifier,includeHidden:true).isEmpty && a.isFinishedLaunching{
+   windowRecovery.reopened=true
+   ws.openApplication(at:u,configuration:NSWorkspace.OpenConfiguration(),completionHandler:nil)
+  }
+ }else{a.unhide();a.activate(options:[])}
  }else{
  guard let a=try? ws.launchApplication(at:u,options:[],configuration:[:]) else{return fail("无法启动")}
  current=a

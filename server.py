@@ -240,6 +240,7 @@ class Handler(BaseHTTPRequestHandler):
      if q.get('cmd') not in ('nativeSync','apps','icons','appState','open','action','alerts','quit','menu','visual','live','touch','cycle'):return self.reply({},400)
      q['native']=True
      if cmd=='touch':
+      if q.get('kind')=='pasteMac' and role!='ios':return self.reply({},403)
       q['originalUI']=role=='ios'
       if role=='ios' and q.get('kind')=='type':q['keyEvents']=True
       if role=='ios' and q.get('kind')=='keyboard':q['manual']=True
@@ -250,7 +251,8 @@ class Handler(BaseHTTPRequestHandler):
       return self.reply(rpc(dict(cmd='live',id=q.get('id'),regions=True)))
      if q.get('cmd')=='live':
       d=rpc(dict(cmd='live',id=q.get('id'),native=True,originalUI=owner=='ios'))
-      if 'error' in d or d.get('closed'):
+      if d.get('waitingWindow'):return self.reply(d)
+      if 'error' in d or d.get('closed') or d.get('missingWindow'):
        live.stop()
        return self.reply(d)
       if q.get('fit') is not None:
@@ -260,6 +262,7 @@ class Handler(BaseHTTPRequestHandler):
         if not live.move(d,q):return self.reply({'error':'窗口或显示器不支持此次调整，请检查 Mac 窗口状态'})
        else:live.stop()
        d=rpc(dict(cmd='live',id=q.get('id'),native=True,originalUI=owner=='ios'))
+      if 'stamp' not in d:return self.reply(d)
       if q.get('alerts') and not desktop:
        popup=rpc(dict(cmd='alerts',native=True,quick=True))
        if popup:d['popup']=popup

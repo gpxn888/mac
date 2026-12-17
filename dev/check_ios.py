@@ -9,9 +9,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # Only the transfer API uses this private board. Normal remote Cmd-C
     # still needs to share a pasteboard with the disposable text app.
     bridge=Path('Bridge.swift').read_text()
-    key='func transferClipboard(_ cmd:String,_ q:Row)->Row{\n let board=NSPasteboard.general'
+    key='func transferBoard()->NSPasteboard{NSPasteboard.general}'
     assert key in bridge
-    board='NSPasteboard(name:NSPasteboard.Name("PalmTest-'+base.name+'"))'
+    name='PalmTest-'+base.name
+    board='NSPasteboard(name:NSPasteboard.Name("'+name+'"))'
     (base/'Bridge.swift').write_text(bridge.replace(key,key.replace('NSPasteboard.general',board)))
     sp.run(['swiftc','-suppress-warnings',base/'Bridge.swift','-o',base/'bridge'],check=True)
     # Exercise the actual iOS sender without SwiftUI/UIKit presentation.
@@ -40,7 +41,7 @@ with tempfile.TemporaryDirectory() as tmp:
     sp.run(['swiftc',*flags,base/'Link.swift',base/'Video.swift',base/'Sender.swift','dev/CheckIOS.swift','-o',base/'check'],check=True)
     service=sp.Popen([sys.executable,base/'server.py','--native','--lan','127.0.0.1','--ios'],env=dict(os.environ,HOME=tmp))
     only="--transfers-only" in sys.argv
-    fixture=None if only else sp.Popen([sys.executable,'dev/check_text.py','--tablet'],stdout=sp.PIPE,start_new_session=True)
+    fixture=None if only else sp.Popen([sys.executable,'dev/check_text.py','--tablet'],stdout=sp.PIPE,start_new_session=True,env=dict(os.environ,PALM_TEST_BOARD=name,PALM_TEST_RECEIPT=str(base/'image-pasted')))
     try:
         if fixture:assert fixture.stdout.readline().strip()==b'ready'
         path=str(base/'.local/share/palmdesk/reconnect.sock')
@@ -50,7 +51,8 @@ with tempfile.TemporaryDirectory() as tmp:
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(path);s.sendall(b'ios!');invite=s.recv(1024)
         time.sleep(.8)
-        sp.run([base/'check']+(['--transfers-only'] if only else []),input=invite+b'\n',check=True,timeout=90)
+        sp.run([base/'check']+(['--transfers-only'] if only else [base/'image-pasted']),input=invite+b'\n',check=True,timeout=90)
+        if fixture:assert (base/'image-pasted').read_text()=='image'
         assert (base/'掌桌接收'/'test.bin').read_bytes()==bytes([255])*260000
     finally:
         import signal

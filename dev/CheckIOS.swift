@@ -36,6 +36,12 @@ import AVFoundation
             _=try await client.post(["cmd":"macClipboardRead"])
             throw Problem("raw clipboard access")
         }catch let e as Problem where e.localizedDescription.contains("403"){}
+        try await sender.sendBytes(client,image,name:"photo.heic")
+        let copied=try await client.post(["cmd":"clipboardFile","transfer":sender.receipts[0].id])
+        let reread=try await client.post(["cmd":"clipboardRead"])
+        guard let token=copied["pasteToken"] as? String,copied["kind"] as? String=="image",
+              reread["kind"] as? String=="image",let png=Data(base64Encoded:reread["data"] as? String ?? ""),
+              NSBitmapImageRep(data:png)?.pixelsWide==2 else{throw Problem("received photo")}
         print("Transfer text, PNG and chunked file OK")
         if CommandLine.arguments.contains("--transfers-only"){return}
         let id="test.palm.text"
@@ -47,7 +53,26 @@ import AVFoundation
               let png=Data(base64Encoded:result[id] ?? ""),NSBitmapImageRep(data:png)?.pixelsWide==160 else{throw Problem("icon")}
         print("Remote Retina icon 160 OK")
         let live=try await client.post(["cmd":"live","id":id])
-        let stamp=live["stamp"] as! String
+        guard let original=live["window"] as? Int else{throw Problem("fixture missing window")}
+        let command=CommandLine.arguments[1]+".window"
+        var stamp=live["stamp"] as! String
+        for op in ["hide","minimize"]{
+            try op.write(toFile:command,atomically:true,encoding:.utf8)
+            for _ in 0..<50 where FileManager.default.fileExists(atPath:command){
+                try await Task.sleep(nanoseconds:50_000_000)
+            }
+            guard !FileManager.default.fileExists(atPath:command) else{throw Problem("fixture "+op)}
+            try await Task.sleep(nanoseconds:400_000_000)
+            _=try await client.post(["cmd":"open","id":id,"picture":true,"fast":true])
+            var visible=try await client.post(["cmd":"live","id":id])
+            for _ in 0..<15 where visible["waitingWindow"] != nil{
+                try await Task.sleep(nanoseconds:200_000_000)
+                visible=try await client.post(["cmd":"live","id":id])
+            }
+            guard visible["window"] as? Int==original,let next=visible["stamp"] as? String else{throw Problem("restore "+op)}
+            stamp=next
+            print("Remote window restored after",op)
+        }
         let layer=AVSampleBufferDisplayLayer()
         let decoder=DecoderH264(layer)
         var received=false
@@ -89,6 +114,10 @@ import AVFoundation
         guard second["stamp"] as? String==stamp else{throw Problem("window changed")}
         let f=try await client.post(["cmd":"touch","id":id,"kind":"tap","x":0.25,"y":0.11,"detectEditor":true,"stamp":stamp])
         guard let key=f["focus"] as? String else{throw Problem("focus")}
+        let paste:Row=["cmd":"touch","id":id,"kind":"pasteMac","pasteToken":token,"focus":key,"stamp":stamp]
+        guard try await client.post(paste)["ok"] as? Bool==true,
+              try await client.post(paste)["expired"] as? Bool==true else{throw Problem("paste replay")}
+        print("Remote image paste and replay protection OK")
         _=try await client.post(["cmd":"resume","grant":grant])
         do{
             _=try await client.post(["cmd":"touch","id":id,"kind":"type","stamp":stamp,"focus":key,"text":"DO-NOT-REPLAY"])

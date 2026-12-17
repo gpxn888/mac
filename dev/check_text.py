@@ -1,6 +1,6 @@
 """Text, focus and lifecycle checks using a disposable AppKit application."""
 from pathlib import Path
-import json, plistlib, subprocess as sp, sys, tempfile, time
+import os, json, plistlib, subprocess as sp, sys, tempfile, time
 from window_check import call
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -21,6 +21,28 @@ with tempfile.TemporaryDirectory() as tmp:
  w.contentView!.addSubview(second)
  let password=NSSecureTextField(frame:NSRect(x:80,y:425,width:640,height:60))
  w.contentView!.addSubview(password)''').replace('print(value=="掌桌 Test" ? "inserted" : value=="掌桌 Tes" ? "deleted" : "unexpected")','print("length",value.count,value=="Hello" ? "match":"")'))
+    if os.getenv('PALM_TEST_BOARD'):
+        src.write_text(src.read_text().replace('[.borderless,.resizable]', '[.borderless,.resizable,.miniaturizable]').replace('w.makeKeyAndOrderFront(nil)','''
+let testBoard=NSPasteboard(name:NSPasteboard.Name(ProcessInfo.processInfo.environment["PALM_TEST_BOARD"]!))
+let command=ProcessInfo.processInfo.environment["PALM_TEST_RECEIPT"]!+".window"
+let timer=Timer.scheduledTimer(withTimeInterval:0.04,repeats:true){_ in
+ guard let op=try? String(contentsOfFile:command,encoding:.utf8) else{return}
+ if op=="hide"{app.hide(nil)}
+ if op=="minimize"{w.miniaturize(nil)}
+ if (op=="hide" && app.isHidden) || (op=="minimize" && w.isMiniaturized){
+  try? FileManager.default.removeItem(atPath:command)
+ }
+}
+let monitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown){event in
+ if event.keyCode==9 && event.modifierFlags.contains(.command){
+  if NSImage(pasteboard:testBoard) != nil,testBoard.string(forType:.string)==nil,testBoard.data(forType:.fileURL)==nil{
+   try? "image".write(toFile:ProcessInfo.processInfo.environment["PALM_TEST_RECEIPT"]!,atomically:true,encoding:.utf8)
+  }
+  return nil
+ }
+ return event
+}
+w.makeKeyAndOrderFront(nil)'''))
     sp.run(['swiftc',src,'-o',path],check=True)
     proc=sp.Popen([path,'--input','--text'])
     try:
