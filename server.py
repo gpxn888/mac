@@ -1,7 +1,7 @@
 import socket, socketserver, hashlib, os, json, ssl, secrets, subprocess as sp, time, threading, ipaddress, tempfile, base64, sys
 from pathlib import Path
 from native_view import prepare
-from transfers import Inbox, COMMANDS
+from transfers import Inbox, COMMANDS, CHUNK
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 os.chdir(Path(__file__).resolve().parent)
 os.umask(0o077)
@@ -130,10 +130,16 @@ class Handler(BaseHTTPRequestHandler):
   if self.path!='/api' or self.headers.get('Origin')!=origin or self.headers.get('Content-Type')!='application/json':return self.reply({},403)
   try:
    n=int(self.headers.get('Content-Length',0))
-   if self.headers.get('Transfer-Encoding') or not 0<n<180000:raise ValueError()
-   q=json.loads(self.rfile.read(n))
-   if native:q['native']=True
    auth=self.headers.get('Authorization')
+   # Foundation can JSON-escape every slash in a base64 chunk of 0xff bytes.
+   if self.headers.get('Transfer-Encoding') or not 0<n<=CHUNK//3*8+1024:raise ValueError()
+   if n>=180000:
+    if not secure or not iphone:return self.reply({},403)
+    with lock:
+     if identify(auth)!='ios':return self.reply({},401)
+   q=json.loads(self.rfile.read(n))
+   if n>=180000 and q.get('cmd')!='transferChunk':raise ValueError()
+   if native:q['native']=True
    cmd=q.get('cmd')
    if isinstance(cmd,str) and cmd.startswith('macClipboard'):return self.reply({},403)
    if cmd in COMMANDS:

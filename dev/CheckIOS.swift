@@ -29,7 +29,7 @@ import AVFoundation
             let reply=try await client.post(["cmd":"clipboardRead"])
             guard reply["kind"] as? String==kind,reply["data"] as? String==data.base64EncodedString() else{throw Problem("clipboard round trip")}
         }
-        try await sender.sendBytes(client,Data(repeating:123,count:260000),name:"test.bin")
+        try await sender.sendBytes(client,Data(repeating:255,count:260000),name:"test.bin")
         guard let receipt=sender.receipts.first,receipt.name=="test.bin",
               try await client.post(["cmd":"clipboardFile","transfer":receipt.id])["ok"] as? Bool==true else{throw Problem("file receipt")}
         do{
@@ -37,6 +37,7 @@ import AVFoundation
             throw Problem("raw clipboard access")
         }catch let e as Problem where e.localizedDescription.contains("403"){}
         print("Transfer text, PNG and chunked file OK")
+        if CommandLine.arguments.contains("--transfers-only"){return}
         let id="test.palm.text"
         let catalog=try await client.post(["cmd":"apps","compactIcons":true])
         guard (catalog["apps"] as? [Row])?.contains(where:{$0["id"] as? String==id})==true else{throw Problem("fixture missing")}

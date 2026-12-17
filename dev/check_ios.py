@@ -39,19 +39,24 @@ with tempfile.TemporaryDirectory() as tmp:
     (base/'Video.swift').write_text(Path('ios/Video.swift').read_text()+'\nextension DecoderH264 {var testFormat:CMVideoFormatDescription? {format}}\n')
     sp.run(['swiftc',*flags,base/'Link.swift',base/'Video.swift',base/'Sender.swift','dev/CheckIOS.swift','-o',base/'check'],check=True)
     service=sp.Popen([sys.executable,base/'server.py','--native','--lan','127.0.0.1','--ios'],env=dict(os.environ,HOME=tmp))
-    fixture=sp.Popen([sys.executable,'dev/check_text.py','--tablet'],stdout=sp.PIPE,start_new_session=True)
+    only="--transfers-only" in sys.argv
+    fixture=None if only else sp.Popen([sys.executable,'dev/check_text.py','--tablet'],stdout=sp.PIPE,start_new_session=True)
     try:
-        assert fixture.stdout.readline().strip()==b'ready'
+        if fixture:assert fixture.stdout.readline().strip()==b'ready'
         path=str(base/'.local/share/palmdesk/reconnect.sock')
+        for _ in range(100):
+            if Path(path).exists():break
+            time.sleep(.05)
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(path);s.sendall(b'ios!');invite=s.recv(1024)
         time.sleep(.8)
-        sp.run([base/'check'],input=invite+b'\n',check=True,timeout=90)
-        assert (base/'掌桌接收'/'test.bin').read_bytes()==bytes([123])*260000
+        sp.run([base/'check']+(['--transfers-only'] if only else []),input=invite+b'\n',check=True,timeout=90)
+        assert (base/'掌桌接收'/'test.bin').read_bytes()==bytes([255])*260000
     finally:
         import signal
-        if fixture.poll() is None:os.killpg(fixture.pid,signal.SIGTERM)
-        fixture.wait()
+        if fixture:
+            if fixture.poll() is None:os.killpg(fixture.pid,signal.SIGTERM)
+            fixture.wait()
         if service.poll() is None:
             with socket.socket(socket.AF_UNIX) as s:
                 s.connect(path);s.sendall(b'stop');s.recv(128)
