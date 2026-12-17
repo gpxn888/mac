@@ -1,10 +1,10 @@
-# 掌桌 iOS 0.16 · 关注窗口与 WebRTC
+# 掌桌 iOS 0.17 · 关注窗口与 WebRTC
 
 适用 iOS 16.2 及以上。需要支持实况文本扫描的设备完成首次配对。动态岛显示取决于 iPhone 机型，其他支持实时活动的设备可在锁屏查看。使用同版 Mac 服务。
 
 ## 签名安装
 
-[下载可重签的 PalmDesk.ipa](https://github.com/gpxn888/mac/releases/download/v0.16-ios-preview/PalmDesk.ipa)。包含 arm64 主应用和 PalmIsland.appex。发布包使用占位签名，未包含个人证书、配对信息或推送密钥。
+[下载可重签的 PalmDesk.ipa](https://github.com/gpxn888/mac/releases/download/v0.17-ios-preview/PalmDesk.ipa)。包含 arm64 主应用和 PalmIsland.appex。发布包使用占位签名，未包含个人证书、配对信息或推送密钥。
 
 1. iPhone 用 USB 连接并信任 Mac，开启「设置 → 隐私与安全性 → 开发者模式」，按系统提示重启确认。
 2. 本地账号签名可用 [AltServer](https://faq.altstore.io/release-notes/altserver)。按住 Option 点菜单栏菱形图标，选 Sideload .ipa、设备及安装包。请保留应用扩展，移除扩展将无法显示实时活动。仅在本机登录，不在聊天或仓库里提供密码、验证码或私钥。
@@ -20,7 +20,17 @@
 - 在窗口右上角点铃铛，选择「关注当前窗口」。同时关注一个窗口。可在首页菜单取消关注。灵动岛或通知点开后按原窗口定位。通知「已阅」仅更新手机回执，Mac 弹窗仍需单独处理。
 - 丢失设备时停止服务，删除 Mac 上的 `~/.local/share/palmdesk/iphone-pair.json` 后重启。手机移除配对只清除本机凭据。
 
-## 后台推送
+## 个人签名的锁屏提醒
+
+iOS 16.4 及以上可用 [Web Push](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)，无需 Apple 开发者推送密钥。Mac 需用 Go 1.24 或更新版构建 webalert 组件。启动时自动尝试编译，也可运行 `bash webalert/build.sh`。保持 Mac 联网、服务运行并唤醒。
+
+1. 在 Safari 打开 [掌桌提醒](https://gpxn888.github.io/mac/)，点分享 → 添加到主屏幕，保持「作为网页 App 打开」开启。
+2. 打开已配对的掌桌，在首页「··· → 后台提醒」复制 Mac 绑定码。从主屏幕打开掌桌提醒，粘贴绑定码，允许通知，复制回执。
+3. 回到掌桌的后台提醒页，点「粘贴回执并发送测试通知」。收到后在目标窗口右上角选择「关注当前窗口」。查看 Apple 接受状态和实际到达情况。点网页通知后可用「返回掌桌」定位窗口。
+
+默认仅发送状态，可在绑定时选择原文预览。回执仅保留在本机和 Mac 的私有目录，由掌桌加密链路传回 Mac，无需发给任何人。网页只托管静态代码，Mac 使用 VAPID 和 aes128gcm 直送 Apple Web Push。Mac 重新配对后旧订阅失效。绑定网页提醒时优先走此通道，解除绑定后再登记原生 APNs。网页推送无法更新灵动岛或绕过勿扰模式。窗口状态来自 Mac 辅助功能，内容可能截断、延迟或无法识别。
+
+## 原生后台推送
 
 [Apple 能力说明](https://developer.apple.com/help/account/reference/supported-capabilities-ios/) · [ActivityKit 推送](https://developer.apple.com/documentation/activitykit/starting-and-updating-live-activities-with-activitykit-push-notifications)
 

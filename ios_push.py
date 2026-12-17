@@ -5,6 +5,7 @@ import select
 import subprocess
 import threading
 import time
+from web_push import WebAlerts
 
 LABELS = dict(approval='等待确认', question='需要回答', busy='进行中',
               idle='等待中', done='已完成', unknown='关注中')
@@ -37,6 +38,7 @@ class Push:
     def __init__(self, state, pair):
         self.pair,self.state=pair,state
         self.current=None
+        self.web=WebAlerts(state,pair)
         self.failure=0
         self.lock=threading.Lock()
         self.stop=threading.Event()
@@ -51,10 +53,11 @@ class Push:
             if q.get('off') is True:
                 self.current=None
                 return {'ok':True}
-            if not all((self.state/f).is_file() for f in ('apns.p8','apns.json')):
+            web=bool(self.web.read().get('subscription'))
+            if not web and not all((self.state/f).is_file() for f in ('apns.p8','apns.json')):
                 return {'error':'Mac 尚未配置 APNs，当前仅前台更新'}
             try:
-                if json.loads((self.state/'apns.json').read_text())['bundle'] != q['bundle']:
+                if not web and json.loads((self.state/'apns.json').read_text())['bundle'] != q['bundle']:
                     return {'error':'签名应用标识与 APNs 配置不符'}
             except (OSError,ValueError,KeyError):return {'error':'请检查 Mac 推送配置'}
             target=q.get('target')
@@ -62,12 +65,13 @@ class Push:
                     type(target.get(k)) is int and target[k]>0 for k in ('pid','window')):
                 return {'error':'窗口无效'}
             tokens=[q.get(k,'') for k in ('device','activity')]
-            if not any(tokens) or not all(isinstance(t,str) and (not t or re.fullmatch('[a-f0-9]{32,512}',t)) for t in tokens):
+            if web:tokens=['web','']
+            elif not any(tokens) or not all(isinstance(t,str) and (not t or re.fullmatch('[a-f0-9]{32,512}',t)) for t in tokens):
                 return {'error':'请检查推送权限'}
             self.current=(time.monotonic()+8*3600,self.pair.active_digest(),target,
                           tokens,str(q.get('name','Mac'))[:48])
             self.failure=0
-            return {'ok':True}
+            return {'ok':True,'web':web}
 
     def call(self, field, binary, data):
         p=getattr(self,field)
@@ -102,8 +106,12 @@ class Push:
                         sent[i]=None;continue
                     if sent[i]==content or time.monotonic()<retry[i]:continue
                     msg=payload(content,bool(i),name)
-                    status=self.call('sender','./palm-push',dict(token=token,live=bool(i),
-                        payload=json.dumps(msg,ensure_ascii=False)))
+                    if token=='web':
+                        status=self.web.notify(name,content)
+                    else:
+                        status=self.call('sender','./palm-push',dict(token=token,live=bool(i),
+                            payload=json.dumps(msg,ensure_ascii=False)))
+                    if status in (404,410):retry[i]=expiry;self.failure=status;continue
                     self.failure=0 if status==200 else status or -1
                     if status==200:sent[i]=content
                     retry[i]=time.monotonic()+(15 if status==200 else 120)

@@ -98,6 +98,12 @@ class Handler(BaseHTTPRequestHandler):
    if self.headers.get('Transfer-Encoding') or not 0<n<180000:raise ValueError()
    q=json.loads(self.rfile.read(n))
    if native:q['native']=True
+   if secure and push and q.get('cmd')=='webAlert':
+    with lock:
+     if not token or time.monotonic()-last>=1800 or self.headers.get('Authorization')!='Bearer '+token:
+      return self.reply({},401)
+     last=time.monotonic()
+    return self.reply(push.web.configure(q))
    if native and q.get('cmd')=='monitor':
     with lock:
      if not token or time.monotonic()-last>=1800 or self.headers.get('Authorization')!='Bearer '+token:

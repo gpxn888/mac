@@ -6,4 +6,5 @@ export PATH="$HOME/Library/Android/sdk/platform-tools:$PATH"
 [[ -x display && display -nt Display.m ]] || clang -fobjc-arc -framework Cocoa -framework ApplicationServices Display.m -o display || exit 1
 [[ -x watcher && watcher -nt Watch.swift ]] || swiftc Watch.swift -o watcher || exit 1
 [[ -x palm-push && palm-push -nt Push.swift ]] || swiftc Push.swift -o palm-push || exit 1
+[[ -x palm-webpush && palm-webpush -nt webalert/main.go ]] || bash webalert/build.sh || echo '网页推送组件未能编译，请检查 Go 安装'
 exec /usr/bin/python3 server.py --native "$@"

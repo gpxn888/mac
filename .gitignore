@@ -32,3 +32,4 @@ __pycache__/
 *.p8
 
 /palm-push
+/palm-webpush

@@ -43,3 +43,31 @@ class PushTests(unittest.TestCase):
                 self.assertIsNone(p.current)
             finally:
                 p.close()
+
+    def test_web_enrollment(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp,patch('web_push.invoke') as call:
+            pair=IOSPair(Path(tmp),'pin')
+            p=Push(Path(tmp),pair)
+            try:
+                q=dict(grant=pair.issue(),action='status')
+                call.return_value=dict(private='secret',public='public')
+                status=p.web.configure(q)
+                self.assertNotIn('secret',str(status))
+                self.assertFalse(status['bound'])
+                self.assertEqual(p.web.path.stat().st_mode & 0o777,0o600)
+                q.update(action='bind',data=json.dumps(dict(key='public',subscription={'test':1})))
+                call.return_value=503
+                self.assertIn('error',p.web.configure(q))
+                self.assertFalse(p.web.read().get('subscription'))
+                call.return_value=201
+                self.assertTrue(p.web.configure(q)['bound'])
+                self.assertTrue(p.configure(dict(grant=q['grant'],target=self.target))['web'])
+                self.assertEqual(p.web.notify('private-name',dict(state='等待确认',preview='private-text')),200)
+                self.assertNotIn('private-text',str(call.call_args))
+                self.assertNotIn('private-name',str(call.call_args))
+                pair.revoke()
+                self.assertEqual(p.web.notify('a',{}),410)
+                self.assertIn('error',p.web.configure(q))
+            finally:
+                p.close()
