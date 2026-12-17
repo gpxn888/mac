@@ -26,3 +26,7 @@ __pycache__/
 /stream
 /palm-peer
 /watcher
+
+*.ipa
+*.mobileprovision
+*.p8
