@@ -1,26 +1,35 @@
-# 掌桌 iOS 0.15 预览版
+# 掌桌 iOS 0.16 · 关注窗口与 WebRTC
 
-适用 iOS / iPadOS 16 及以上，首次配对需要支持实况文本扫描的设备。使用掌桌 0.15 或更新的 Mac 服务。此版本使用 SwiftUI、UIKit、AVFoundation 和系统钥匙串。
+适用 iOS 16.2 及以上。需要支持实况文本扫描的设备完成首次配对。动态岛显示取决于 iPhone 机型，其他支持实时活动的设备可在锁屏查看。使用同版 Mac 服务。
 
-## 个人签名安装
+## 签名安装
 
-发布页的 PalmDesk.ipa 为 arm64 真机包，带占位签名，未包含 Apple 开发者身份、个人描述文件或配对信息。
+[下载可重签的 PalmDesk.ipa](https://github.com/gpxn888/mac/releases/download/v0.16-ios-preview/PalmDesk.ipa)。包含 arm64 主应用和 PalmIsland.appex。发布包使用占位签名，未包含个人证书、配对信息或推送密钥。
 
-1. 下载 [PalmDesk.ipa](https://github.com/gpxn888/mac/releases/download/v0.15-ios-preview/PalmDesk.ipa) 和 [Sideloadly](https://sideloadly.io/)。
-2. 用数据线连接并信任自己的 iPhone 或 iPad。在 Sideloadly 里选择设备，导入 IPA，使用自己的 Apple ID 签名安装。只在本地工具中完成登录。
-3. 按设备提示信任开发者并开启开发者模式。免费个人签名通常 7 天到期，续签时使用相同账号和应用标识以便保留配对。[Apple 个人团队说明](https://developer.apple.com/support/compare-memberships/)
+1. iPhone 用 USB 连接并信任 Mac，开启「设置 → 隐私与安全性 → 开发者模式」，按系统提示重启确认。
+2. 本地账号签名可用 [AltServer](https://faq.altstore.io/release-notes/altserver)。按住 Option 点菜单栏菱形图标，选 Sideload .ipa、设备及安装包。请保留应用扩展，移除扩展将无法显示实时活动。仅在本机登录，不在聊天或仓库里提供密码、验证码或私钥。
+3. [个人团队](https://developer.apple.com/support/compare-memberships/)的描述文件通常七天到期。免费签名可尝试窗口控制和本地实时活动，无法提供 APNs 后台推送权限。实际可用能力取决于最终签名和系统授权。
 
-已有开发证书及其私钥、包含目标设备的开发描述文件时，可将 IPA 放在 ios 目录，运行 `bash ios/sign.sh /路径/开发描述文件.mobileprovision`。生成的 PalmDesk-signed.ipa 仅供个人使用。也可在装有 Xcode 的 Mac 上运行 `bash ios/build.sh` 构建待签包。
+已有付费团队签名材料时，将发布包放到 ios 目录，在钥匙串安装开发证书及私钥，并执行 `bash ios/sign.sh 主应用.mobileprovision 灵动岛.mobileprovision`。两份描述文件须来自同一团队、包含目标设备、匹配同一证书，扩展标识以前者加点开头。主应用启用 Push Notifications。将生成的个人包 ios/PalmDesk-signed.ipa 安装到注册设备。配有 Xcode 和 Go 1.25 的 Mac 可用 `bash ios/build.sh` 重新构建。
 
-## 连接
+## 连接与操作
 
-- 已运行旧版服务时，先停止再启动新版。首次局域网使用双击「掌桌 iOS.command」。已配置异地中继的 Mac 可先启动「掌桌异地.command」，再双击「掌桌 iOS.command」。
-- 两端接入同一私人 Wi-Fi。在掌桌里扫描 Mac 弹出的二维码，允许相机与本地网络访问。配对码只可用一次，三分钟到期，关闭二维码窗口后仍可能在有效期内使用。重新生成会替换未使用的旧码。
-- 配对成功后选择局域网或异地连接。二维码中须有中继地址才会提供异地入口。Mac 地址变化时请重新扫码。重新配对会替换旧 iOS 授权，安卓和 iOS 可各保留一个配对，后连接的设备接管会话。
-- 丢失设备时停止服务，删除 Mac 上的 `~/.local/share/palmdesk/iphone-pair.json` 后重启。手机移除配对只清除本地凭据。
+- 先停止旧服务。局域网使用「掌桌 iOS.command」。已有异地中继时先启动「掌桌异地.command」，再双击「掌桌 iOS.command」。两端连接同一私人 Wi-Fi，在掌桌里扫码并允许本地网络访问。二维码三分钟内单次有效，勿分享。重新生成会替换旧码。
+- 已配对后点「异地连接」，先在固定证书的 HTTPS 链路上交换 WebRTC 信令，直连验证通过后切换至 WebRTC 数据通道。无法直连时使用中继。掉线时不自动重放未确认的输入。两端可各保留一个安卓和 iOS 配对，后连接设备接管会话。
+- 首页可搜索、查看运行中的应用、长按请求正常退出。窗口支持点按、滚动、双指缩放和平移、实时输入、长按拖选复制、长按输入框粘贴。
+- 在窗口右上角点铃铛，选择「关注当前窗口」。同时关注一个窗口。可在首页菜单取消关注。灵动岛或通知点开后按原窗口定位。通知「已阅」仅更新手机回执，Mac 弹窗仍需单独处理。
+- 丢失设备时停止服务，删除 Mac 上的 `~/.local/share/palmdesk/iphone-pair.json` 后重启。手机移除配对只清除本机凭据。
 
-## 操作与限制
+## 后台推送
 
-首页支持搜索、运行中列表、长按打开或请求正常退出。窗口支持点按、单指滚动、双指缩放和平移、铺满和全览。轻点普通输入框即可打字，长按拖选后复制，长按输入框后粘贴。弹窗可在前台查看和处理。
+[Apple 能力说明](https://developer.apple.com/help/account/reference/supported-capabilities-ios/) · [ActivityKit 推送](https://developer.apple.com/documentation/activitykit/starting-and-updating-live-activities-with-activitykit-push-notifications)
 
-目前使用 HTTPS 上的 H.264 窗口流，未接入 WebRTC 直连、后台推送和灵动岛。应用切到后台会暂停画面。Mac 端的测试程序可运行 `python3 dev/check_ios.py`，在独立回环服务和临时窗口验证传输、解码、点击与输入。测试不能替代真机验收。
+后台通知和灵动岛远程更新需要带 aps-environment 的签名及苹果推送密钥。仅在 Mac 的 `~/.local/share/palmdesk/` 中保存 apns.p8 和 apns.json，权限设为 600，切勿放进项目或 IPA。配置结构如下。
+
+```json
+{"team":"团队ID","keyID":"密钥ID","bundle":"签名后的主应用标识","environment":"sandbox"}
+```
+
+开发环境使用 sandbox，生产环境用 production，须与描述文件匹配。重启 Mac 服务后在手机上重新关注，允许通知和实时活动。未配置时仅支持前台状态更新。关注开启后，Mac 会通过 APNs 发送窗口名、状态、最多 280 字的可访问原文及相关弹窗或系统提示，可能包含敏感信息。无需提醒时请取消关注。系统可能限制更新频率，网络或设备策略会影响送达。
+
+关注登记在 Mac 内存中保留最多 8 小时。Mac 重启后需重新连接。锁屏不持续传输桌面视频。可运行 `python3 -m unittest test_push test_ios test_remote test_native_view test_relay` 和 `python3 dev/check_ios.py --rtc` 验证，后者需要 Go、已编译的 Mac 组件和辅助功能、屏幕录制授权。
