@@ -42,7 +42,7 @@ struct Home:View{
         }
     }
     var sheets:some View{
-        monitoredPage.sheet(isPresented:$webAlerts){WebAlerts(desk:d)}
+        monitoredPage.sheet(isPresented:$webAlerts){WebAlerts(d:d)}
         .sheet(isPresented:$scan){
             ZStack(alignment:.top){
                 Scanner{code in
