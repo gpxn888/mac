@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="./app.webmanifest"><link rel="apple-touch-icon" href="icon.png">
+<title>掌桌提醒</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#061e27;color:#eefefc;font:17px/1.6 -apple-system,sans-serif}
+main{margin:auto;max-width:480px;padding:calc(44px + env(safe-area-inset-top)) 24px 40px}
+img{border-radius:21%}small{display:block;letter-spacing:.18em;color:#6ae1cd;margin-top:20px}
+h1{font-size:34px;margin:0 0 18px}p,footer{color:#afd0d4}button,input,a{display:block;width:100%;border:0;border-radius:14px;padding:15px;margin:14px 0;font:inherit}
+input{background:#113741;color:white;border:1px solid #32636b}button{background:#73ebd0;color:#052831;font-weight:650}
+a{color:#80eada;text-align:center;background:#10343e;text-decoration:none}button:disabled{opacity:.5}
+footer{font-size:14px;border-top:1px solid #28505a;padding-top:20px;margin-top:30px}
+[hidden]{display:none}#status{color:#ffe5ae}
+</style>
+<main>
+<img src="icon.png" width="72" height="72" alt="">
+<small>PALMDESK</small><h1>掌桌提醒</h1>
+<section id="guide"><p>在 iPhone 的 Safari 中点「分享」→「添加到主屏幕」，保持「作为网页 App 打开」开启。然后从主屏幕打开「掌桌提醒」。</p><p>在掌桌首页点右上角「···」→「后台提醒」，复制 Mac 绑定码。</p></section>
+<section id="form" hidden>
+<label for="key">粘贴掌桌提供的 Mac 绑定码</label>
+<input id="key" placeholder="长按此处粘贴" autocapitalize="off" spellcheck="false" autocomplete="off">
+<button id="allow">开启通知</button>
+<button id="copy" hidden>复制回执</button>
+</section>
+<p role="status" id="status"></p>
+<a href="palmdesk://watch">返回掌桌</a>
+<footer>提醒由你的 Mac 加密后发送到 Apple 推送服务。本站不接收绑定码、回执或窗口内容。请勿分享回执。可在掌桌中解除绑定。</footer>
+</main>
+<script src="setup.js"></script></html>
