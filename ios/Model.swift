@@ -29,6 +29,11 @@ struct AppItem:Identifiable {
     @Published var menu=false
     @Published var dialog:Row?
     @Published var aspect:CGFloat=1
+    @Published var icons=[String:UIImage]()
+    var wanted=Set<String>(),iconJob:Task<Void,Never>?
+    var viewport=CGSize.zero,fitKey="",wasVirtual=false
+    @Published var autoFit=true
+    @Published var recovery=""
     @Published var fill=false
     let layer=AVSampleBufferDisplayLayer()
     var fallback:Link?
@@ -75,24 +80,24 @@ struct AppItem:Identifiable {
         if link===client{apps=(r["apps"] as? [Row] ?? []).compactMap(AppItem.init)}
     }
     func reset(){
-        currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
+        viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
         active=nil;ready=false;stamp="";focus="";dialog=nil;menu=false;fill=false
     }
     func useRelay()->Bool{
         guard let relay=fallback else{return false}
-        link?.close();Direct.stop();link=relay;fallback=nil
+        iconJob?.cancel();iconJob=nil;link?.close();Direct.stop();link=relay;fallback=nil
         stamp="";ready=false;focus="";status="异地中继";ticket+=1
         return true
     }
     func disconnect(){
-        reset();link?.close();fallback?.close();fallback=nil;Direct.stop();link=nil;connected=false;apps=[];status="已断开"
+        iconJob?.cancel();iconJob=nil;wanted.removeAll();icons.removeAll();reset();link?.close();fallback?.close();fallback=nil;Direct.stop();link=nil;connected=false;apps=[];status="已断开"
     }
     func home(){
         guard let client=link,!busy else{return}
         reset();busy=true
         Task{
             defer{busy=false}
-            do{try await list(client)}catch{disconnect();report(error)}
+            do{try await list(client)}catch{report(error)}
         }
     }
     func open(_ item:AppItem,focusPID:Int?=nil,focusWindow:Int?=nil){
@@ -131,7 +136,7 @@ struct AppItem:Identifiable {
             do {
                 if busy {try await Task.sleep(nanoseconds:250_000_000);continue}
                 if let item=active {
-                    let r=try await client.post(["cmd":"live","id":item.id])
+                    let r=try await frame(client,item.id)
                     guard generation==ticket,!Task.isCancelled else{return}
                     guard let key=r["stamp"] as? String,let w=r["width"] as? Double,let h=r["height"] as? Double,h>0 else{home();return}
                     if let pid=r["pid"] as? Int,let win=r["window"] as? Int{currentTarget=["id":item.id,"window":win,"pid":pid]}
@@ -142,7 +147,7 @@ struct AppItem:Identifiable {
                         try client.play(item.id,key,decoder){[weak self] in self?.ready=false}
                     }
                 }
-                if dialog==nil && !menu {
+                if !menu {
                     let r=try await client.post(["cmd":"monitor","active":active?.id ?? "","watch":followed.map{[$0]} ?? []])
                     if followed != nil,let failure=r["iosPushError"] as? Int,failure != 0{
                         watchInfo="推送未送达，请检查 Mac 配置（"+String(failure)+"）"
@@ -151,31 +156,37 @@ struct AppItem:Identifiable {
                     guard generation==ticket,!Task.isCancelled else{return}
                     let events=r["dialogs"] as? [Row] ?? []
                     if !events.contains(where:{$0["event"] as? String==ignored}){ignored=""}
-                    if let first=events.first(where:{$0["event"] as? String != ignored}){dialog=first;focus=""}
+                    if dialog==nil,let first=events.first(where:{$0["event"] as? String != ignored}){dialog=first;focus=""}
                 }
-                failures=0
+                failures=0;recovery=""
             }catch{
                 guard !Task.isCancelled,generation==ticket else{return}
                 if let issue=error as? Problem,issue.localizedDescription.contains("控制权"){
                     home();report(issue);return
                 }
-                if useRelay(){return}
+                if let issue=error as? Problem,issue.localizedDescription.contains("重新扫码"){
+                    disconnect();report(issue);return
+                }
                 failures+=1
-                if failures>=4{disconnect();report(error);return}
+                if failures>=2 && error is URLError && useRelay(){return}
+                recovery=(error is URLError) ? "网络波动，正在重连…":error.localizedDescription
+                if failures>=2 && error is URLError{client.stop();ready=false;focus=""}
+                try? await Task.sleep(nanoseconds:UInt64(min(failures,4))*400_000_000)
             }
             try? await Task.sleep(nanoseconds:850_000_000)
         }
     }
     func choose(_ key:String?){
-        ignored=dialog?["event"] as? String ?? "";dialog=nil
-        guard let key,let client=link,!busy else{return}
+        guard !busy,let client=link else{return}
+        guard let key else{ignored=dialog?["event"] as? String ?? "";dialog=nil;return}
         busy=true
         Task{
             do{
-                let r=try await client.post(["cmd":"monitor","press":key])
-                busy=false
+                let r=try await client.post(["cmd":"monitor","press":key,"active":active?.id ?? "","watch":followed.map{[$0]} ?? []])
+                guard r["ok"] as? Bool==true else{throw Problem("未收到 Mac 确认，请查看原窗口")}
+                busy=false;dialog=nil
                 if let id=r["jump"] as? String,let app=apps.first(where:{$0.id==id}){open(app)}
-            }catch{busy=false;ignored="";report(error)}
+            }catch{busy=false;dialog=nil;report(error)}
         }
     }
     func touch(_ kind:String,_ args:Row=[:]){

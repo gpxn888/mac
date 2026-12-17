@@ -110,7 +110,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         }
         try Task.checkCancellation()
         // Never repeat an input, dialog press, app launch or other mutation.
-        guard ["probe","appState","apps","live","monitor"].contains(cmd),
+        guard ["probe","appState","apps","icons","live","monitor"].contains(cmd),
               row["press"]==nil,row["fit"]==nil else{
             throw Problem("连接已恢复，请重新确认刚才的操作")
         }

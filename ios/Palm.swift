@@ -24,6 +24,7 @@ struct Home:View{
                 if !d.connected{pairing}
                 else if let selected=d.active{control(selected)}
                 else{catalog}
+                if !d.recovery.isEmpty{Text(d.recovery).font(.caption).padding(8).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
                 if d.busy{ProgressView().padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))}
                 if let r=d.dialog{prompt(r)}
                 if phase == .background{Color(uiColor:.systemBackground).ignoresSafeArea()}
@@ -108,7 +109,7 @@ struct Home:View{
                 ForEach(apps){app in
                     Button{d.open(app)}label:{
                         VStack(spacing:5){
-                            Image(uiImage:app.icon ?? UIImage(systemName:"app")!).resizable().scaledToFit().frame(width:53,height:53)
+                            Image(uiImage:d.icons[app.id] ?? app.icon ?? UIImage(systemName:"app")!).resizable().interpolation(.high).scaledToFit().frame(width:53,height:53).onAppear{d.iconFor(app.id)}
                             Text(app.name).font(.caption).lineLimit(1).foregroundStyle(.primary)
                         }.frame(maxWidth:.infinity)
                     }.buttonStyle(.plain).contextMenu{
@@ -122,7 +123,12 @@ struct Home:View{
     func control(_ item:AppItem)->some View{
         VStack(spacing:6){
             if d.followed != nil{Text(d.watchInfo).font(.caption).foregroundStyle(.secondary)}
-            Surface(desk:d).overlay{if !d.ready{ProgressView("正在连接窗口…")}}
+            GeometryReader{geo in
+                Surface(desk:d)
+                    .onAppear{d.viewport=geo.size}
+                    .onChange(of:geo.size.width){_ in d.viewport=geo.size}
+                    .overlay{if !d.ready && d.recovery.isEmpty{ProgressView(d.autoFit ? "正在适配窗口…":"正在连接窗口…")}}
+            }
             HStack{
                 Button(d.fill ? "全览":"铺满"){d.fill.toggle()}
                 Spacer()
@@ -135,6 +141,7 @@ struct Home:View{
         .toolbar{
             ToolbarItem(placement:.navigationBarLeading){Button{d.home()}label:{Label("返回",systemImage:"chevron.left")}}
             ToolbarItem(placement:.navigationBarTrailing){Menu{
+                Button(d.autoFit ? "恢复原始窗口":"按手机屏幕适配"){d.autoFit.toggle();d.focus="";d.fill=false;d.fitKey=""}
                 Button("关注当前窗口"){d.startWatch()}.disabled(!d.ready)
                 if d.followed != nil{Button("取消关注"){Task{await d.endWatch()}}}
                 Button("重连"){d.link?.stop();d.ready=false}
@@ -148,18 +155,35 @@ struct Home:View{
     }
     func paste(){if let text=UIPasteboard.general.string{d.touch("paste",["text":text])}}
     func prompt(_ r:Row)->some View{
-        ZStack{
+        let title=r["title"] as? String ?? ""
+        let lines=r["lines"] as? [String] ?? []
+        let app=d.apps.first{$0.id==r["id"] as? String}
+        return ZStack{
             Color.black.opacity(0.32).ignoresSafeArea()
-            VStack(spacing:14){
-                Text(r["source"] as? String ?? "Mac").font(.headline)
-                Text(r["title"] as? String ?? "").bold()
-                ScrollView{Text((r["lines"] as? [String] ?? []).joined(separator:"\n")).textSelection(.enabled)}.frame(maxHeight:180)
-                ForEach(r["buttons"] as? [Row] ?? [],id:\.selfKey){b in
-                    Button(b["title"] as? String ?? "查看"){d.choose(b["key"] as? String)}.buttonStyle(.borderedProminent)
-                }
-                Button("稍后处理"){d.choose(nil)}
-            }.padding(22).frame(maxWidth:400).background(.regularMaterial,in:RoundedRectangle(cornerRadius:24)).padding()
+            ViewThatFits(in:.vertical){
+                promptBody(r,title,lines,app)
+                ScrollView{promptBody(r,title,lines,app)}
+            }.padding(20).frame(maxWidth:400).background(.regularMaterial,in:RoundedRectangle(cornerRadius:24)).padding()
         }
+    }
+    func promptBody(_ r:Row,_ title:String,_ lines:[String],_ app:AppItem?)->some View{
+        VStack(spacing:14){
+            Text(r["source"] as? String ?? "Mac").font(.headline)
+            if !title.isEmpty{Text(title).bold()}
+            if lines.isEmpty && title.isEmpty{Text("Mac 未提供弹窗说明，请先查看原窗口。")}
+            if !lines.isEmpty{Text(lines.joined(separator:"\n")).textSelection(.enabled)}
+            if d.busy{ProgressView("等待 Mac 确认…")}
+            ForEach(r["buttons"] as? [Row] ?? [],id:\.selfKey){b in
+                Button(b["title"] as? String ?? "查看"){d.choose(b["key"] as? String)}.buttonStyle(.borderedProminent)
+            }
+            if let app{
+                Button("查看原窗口"){
+                    d.choose(nil)
+                    if d.active?.id != app.id{d.open(app,focusPID:r["pid"] as? Int,focusWindow:r["window"] as? Int)}
+                }
+            }
+            Button("稍后处理"){d.choose(nil)}
+        }.disabled(d.busy).fixedSize(horizontal:false,vertical:true)
     }
 }
 extension Dictionary where Key==String,Value==Any{

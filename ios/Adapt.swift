@@ -1,0 +1,62 @@
+import UIKit
+
+extension Desk {
+    func iconFor(_ id:String){
+        guard icons[id]==nil,let client=link else{return}
+        wanted.insert(id)
+        guard iconJob==nil else{return}
+        iconJob=Task{
+            defer{if link===client{iconJob=nil}}
+            try? await Task.sleep(nanoseconds:50_000_000)
+            while !wanted.isEmpty && link===client && !Task.isCancelled {
+                let batch=Array(wanted.prefix(10))
+                wanted.subtract(batch)
+                guard let r=try? await client.post(["cmd":"icons","ids":batch]),
+                      link===client,let data=r["icons"] as? [String:String] else{continue}
+                icons.merge(data.compactMapValues{ value -> UIImage? in
+                    guard let bytes=Data(base64Encoded:value) else{return nil}
+                    return UIImage(data:bytes)
+                }){_,v in v}
+            }
+        }
+    }
+
+    func frame(_ client:Link,_ id:String) async throws -> Row {
+        let request:Row=["cmd":"live","id":id]
+        let g=ticket
+        var r=try await client.post(request)
+        guard g==ticket,!Task.isCancelled,dialog==nil,!menu,focus.isEmpty,
+              let win=r["window"] as? Int,viewport.width>100,viewport.height>100 else{return r}
+        let layout=r["layout"] as? String ?? "original"
+        let key="\(win)-\(Int(viewport.width))-\(autoFit)"
+        if key==fitKey && !(wasVirtual && layout=="original"){return r}
+        let ratio=Double(viewport.width/viewport.height)
+        ready=false;client.stop()
+        if !autoFit {
+            if layout != "original"{r=try await client.post(["cmd":"live","id":id,"fit":false])}
+            fitKey=key;wasVirtual=false
+            return r
+        }
+        func resize(_ width:Int,_ height:Int,_ stamp:String) async throws -> Row {
+            try await client.post(["cmd":"live","id":id,"fit":true,"layout":"virtual",
+                                   "fitW":width,"fitH":height,"stamp":stamp])
+        }
+        let width=min(1400,max(480,Int(viewport.width*1.2)))
+        let height=min(1440,max(380,Int(Double(width)/ratio)))
+        guard let stamp=r["stamp"] as? String else{return r}
+        do{
+            r=try await resize(width,height,stamp)
+            // Some apps impose a minimum width. Extend the canvas to match it.
+            if ticket==g,!Task.isCancelled,r["window"] as? Int==win,
+               let w=r["width"] as? Double,let h=r["height"] as? Double,
+               let next=r["stamp"] as? String,w>Double(width)+8,w<=1440,
+               h+24<min(1440,w/ratio){
+                r=try await resize(Int(w),min(1440,Int(w/ratio)),next)
+            }
+        }catch let problem as Problem where problem.localizedDescription.contains("不支持此次调整"){
+            r=try await client.post(request)
+        }
+        if ticket==g{fitKey=key;wasVirtual=r["layout"] as? String=="virtual"}
+        return r
+    }
+}
