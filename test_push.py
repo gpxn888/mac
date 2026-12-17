@@ -32,13 +32,16 @@ class PushTests(unittest.TestCase):
             p=Push(base,pair)
             try:
                 grant=pair.issue()
-                q=dict(grant=grant,device='0'*64,target=self.target,bundle='example.app')
+                q=dict(grant=grant,device='0'*64,target=self.target,bundle='example.app',
+                       route='01234567-1234-4321-ABCD-0123456789ab')
                 self.assertIn('error',p.configure(q))
                 (base/'apns.json').write_text(json.dumps(dict(bundle=q['bundle'])))
                 (base/'apns.p8').touch()
-                for invalid in (dict(grant=''),dict(bundle='other'),dict(device='!')):
+                for invalid in (dict(grant=''),dict(bundle='other'),dict(device='!'),
+                                dict(route='file:///test'),dict(route=['test'])):
                     self.assertIn('error',p.configure({**q,**invalid}))
                 self.assertTrue(p.configure(q)['ok'])
+                self.assertEqual(p.current[-1],q['route'])
                 self.assertTrue(p.configure(dict(off=True,grant=grant))['ok'])
                 self.assertIsNone(p.current)
             finally:
@@ -71,7 +74,9 @@ class PushTests(unittest.TestCase):
                 self.assertEqual(p.current[3],['web','a'*64])
                 self.assertTrue(p.configure(dict(both,bundle='other'))['web'])
                 self.assertEqual(p.current[3],['web',''])
-                self.assertEqual(p.web.notify('private-name',dict(state='等待确认',preview='private-text')),200)
+                route='01234567-1234-4321-ABCD-0123456789ab'
+                self.assertEqual(p.web.notify('private-name',dict(state='等待确认',preview='private-text'),route),200)
+                self.assertEqual(call.call_args[0][1]['route'],route)
                 self.assertNotIn('private-text',str(call.call_args))
                 self.assertNotIn('private-name',str(call.call_args))
                 pair.revoke()

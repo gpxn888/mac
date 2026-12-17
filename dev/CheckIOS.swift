@@ -138,23 +138,30 @@ import AVFoundation
         guard copy["clipboard"] as? String=="Hello" else{throw Problem("round trip")}
         print("Remote tap, typing and copy OK")
         client.stop()
-        let portrait=try await client.post(["cmd":"live","id":id,"fit":true,"layout":"virtual","fitW":540,"fitH":960,"stamp":stamp])
-        guard portrait["layout"] as? String=="virtual",let w=portrait["width"] as? Int,let h=portrait["height"] as? Int,w<h,
-              let adapted=portrait["stamp"] as? String else{throw Problem("portrait")}
-        let phone=DecoderH264(layer)
-        received=false
-        phone.ready={received=true}
-        try client.play(id,adapted,phone){}
-        for _ in 0..<60 where !received{try await Task.sleep(nanoseconds:100_000_000)}
-        guard received,layer.status != .failed else{throw Problem("portrait video")}
-        guard let format=phone.testFormat else{throw Problem("video format")}
-        let pixels=CMVideoFormatDescriptionGetDimensions(format)
-        print("H264 portrait",w,h,pixels.width,pixels.height)
-        guard pixels.width>=w*2,pixels.height>=h*2 else{throw Problem("scale")}
-        let tap=try await client.post(["cmd":"touch","id":id,"kind":"tap","x":0.33,"y":60.0/Double(h),"detectEditor":true,"stamp":adapted])
-        guard tap["focus"] as? String != nil else{throw Problem("portrait tap")}
-        print("Remote portrait field OK")
-        client.stop()
+        // Resize the same live window across rotations, including the measured
+        // compact iPhone canvas. Verify the encoded aspect ratio and hit testing.
+        var prior=stamp
+        for (orientation,width,height) in [("portrait",540,960),("landscape",837,450),("portrait",450,905)] {
+            let result=try await client.post(["cmd":"live","id":id,"fit":true,"layout":"virtual","fitW":width,"fitH":height,"stamp":prior])
+            guard result["layout"] as? String=="virtual",let w=result["width"] as? Int,let h=result["height"] as? Int,
+                  abs(w-width)<=2,abs(h-height)<=2,let adapted=result["stamp"] as? String else{throw Problem(orientation)}
+            let phone=DecoderH264(layer)
+            received=false
+            phone.ready={received=true}
+            try client.play(id,adapted,phone){}
+            for _ in 0..<60 where !received{try await Task.sleep(nanoseconds:100_000_000)}
+            guard received,layer.status != .failed else{throw Problem(orientation+" video")}
+            guard let format=phone.testFormat else{throw Problem("video format")}
+            let pixels=CMVideoFormatDescriptionGetDimensions(format)
+            print("H264",orientation,w,h,pixels.width,pixels.height)
+            guard pixels.width>=w*2,pixels.height>=h*2,
+                  abs(Double(pixels.width)/Double(pixels.height)-Double(w)/Double(h))<0.01 else{throw Problem("scale")}
+            let tap=try await client.post(["cmd":"touch","id":id,"kind":"tap","x":0.33,"y":60.0/Double(h),"detectEditor":true,"stamp":adapted])
+            guard tap["focus"] as? String != nil else{throw Problem(orientation+" tap")}
+            print("Remote",orientation,"field OK")
+            client.stop()
+            prior=adapted
+        }
         _=try await client.post(["cmd":"desktop"])
         let desktop=try await client.post(["cmd":"live","id":"@desktop"])
         guard desktop["pid"] as? Int==0,let screenStamp=desktop["stamp"] as? String else{throw Problem("desktop")}
