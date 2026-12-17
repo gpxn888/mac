@@ -12,18 +12,20 @@ struct Home:View{
     @StateObject private var transfers=Transfers()
     @State private var sharing=false
     @State private var webAlerts=false
+    @State private var chrome=true
     @State private var scan=false
     @State private var search=""
     @State private var quit:AppItem?
     var taskKey:String {
         let key=d.active?.id ?? ""
-        return "\(d.ticket)-\(d.connected)-\(key)-\(phase)"
+        return "\(d.ticket)-\(d.connected)-\(key)-\(phase == .active || d.inPiP)"
     }
     var page:some View{
         NavigationStack{
             ZStack{
                 Color(uiColor:.systemGroupedBackground).ignoresSafeArea()
                 if !d.connected{pairing}
+                else if d.small{catalog.overlay{SmallWindow(desk:d)}}
                 else if let selected=d.active{control(selected)}
                 else{catalog}
                 if !d.recovery.isEmpty{Text(d.recovery).font(.caption).padding(8).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
@@ -35,15 +37,19 @@ struct Home:View{
         .onChange(of:d.connected){connected in
             if !connected{transfers.job?.cancel();sharing=false;transfers.receipts=[];transfers.result="";transfers.failure=""}
         }
+        .onChange(of:d.ticket){_ in chrome = !d.desktop}
         .onAppear{Notifications.desk=d;d.returnToWatch()}
-        .onOpenURL{url in if url.absoluteString=="palmdesk://watch"{Notifications.pending=true;d.returnToWatch()}}
+        .onOpenURL{url in d.handleWatchLink(url)}
     }
     var monitoredPage:some View{
         page.task(id:taskKey){
-            if phase == .active && d.connected{await d.watch()}
+            if (phase == .active || d.inPiP) && d.connected{await d.watch()}
         }
         .onChange(of:phase){state in
-            if state == .background{d.link?.stop();d.ready=false;d.focus="";d.layer.flushAndRemoveImage()}
+            if state == .background{d.focus="";if !d.inPiP{d.blankVideo()}}
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.protectedDataWillBecomeUnavailableNotification)){_ in
+            d.floating.stop();d.blankVideo()
         }
     }
     var sheets:some View{
@@ -63,7 +69,8 @@ struct Home:View{
     var errors:some View{
         let visible=Binding<Bool>(get:{!d.error.isEmpty},set:{if !$0{d.error=""}})
         return sheets.alert("掌桌",isPresented:visible){
-            Button("好",role:.cancel){}
+            if d.desktopOffer{Button("查看全屏桌面"){d.showDesktop()}}
+            Button("好",role:.cancel){d.desktopOffer=false;d.previousApp=nil}
         }message:{Text(d.error)}
     }
     var body:some View{
@@ -124,6 +131,9 @@ struct Home:View{
         }.navigationTitle("掌桌").searchable(text:$search,prompt:"搜索 Mac 应用")
         .toolbar{
             ToolbarItem(placement:.navigationBarLeading){HStack(spacing:6){Circle().fill(.green).frame(width:8,height:8);Text(d.status).font(.subheadline.weight(.medium))}}
+            ToolbarItem(placement:.navigationBarTrailing){
+                Button{d.showDesktop()}label:{Label("全屏桌面",systemImage:"desktopcomputer")}
+            }
             ToolbarItem(placement:.navigationBarTrailing){Menu{
                 Button("后台提醒"){webAlerts=true}
                 Button("刷新应用"){d.refreshApps()}
@@ -180,10 +190,16 @@ struct Home:View{
     }
     var controls:some View{
         HStack(spacing:0){
-            Button{d.setFill(!d.fill)}label:{
-                Label(d.fill ? "全览":"铺满",systemImage:d.fill ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")
-                    .frame(maxWidth:.infinity,minHeight:44)
-            }.disabled(!d.ready || d.childWindow)
+            Button{
+                d.zoom=d.zoom<1.45 ? 1.5:(d.zoom<1.95 ? 2:1)
+                d.toast(d.zoom==1 ? "全览":"双指平移 · 双击全览")
+            }label:{
+                Text(String(format:"%g×",Double((d.zoom*10).rounded()/10))).font(.subheadline.bold().monospacedDigit()).frame(maxWidth:.infinity,minHeight:44)
+            }.disabled(!d.ready).contextMenu{
+                Button("全览"){d.zoom=1}
+                Button("放大到 2 倍"){d.zoom=2}
+                Button("放大到 3 倍"){d.zoom=3}
+            }
             Button{d.touch("copy")}label:{Label("复制",systemImage:"doc.on.doc").frame(maxWidth:.infinity,minHeight:44)}.disabled(!d.ready)
             if let copy=d.macCopy{
                 Button{d.pasteMac()}label:{
@@ -210,7 +226,7 @@ struct Home:View{
             if d.followed != nil{Text([d.liveInfo,d.watchInfo].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)}
             GeometryReader{geo in
                 Surface(desk:d)
-                    .onAppear{d.viewport=geo.size}
+                    .onAppear{if d.focus.isEmpty{d.viewport=geo.size}}
                     .onChange(of:geo.size){size in
                         if d.focus.isEmpty && (size.width != d.viewport.width || size.height>d.viewport.height){
                             d.viewport=size
@@ -221,13 +237,46 @@ struct Home:View{
             .overlay(alignment:.top){
                 if !d.notice.isEmpty{Text(d.notice).font(.callout).padding(10).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
             }
-            controls
-        }.navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
+            if chrome || !d.focus.isEmpty{controls}
+        }
+        .overlay(alignment:.topTrailing){
+            if !chrome{
+                HStack(spacing:0){
+                    if d.desktop{
+                        Button{d.returnFromDesktop()}label:{Image(systemName:"macwindow").frame(width:44,height:40)}
+                            .accessibilityLabel("返回单个应用")
+                    }
+                    Button{chrome=true}label:{Image(systemName:"arrow.down.right.and.arrow.up.left").frame(width:44,height:40)}
+                        .accessibilityLabel("显示工具栏")
+                }.background(.regularMaterial,in:Capsule()).padding(8)
+            }
+        }
+        .toolbar(chrome ? .visible:.hidden,for:.navigationBar)
+        .statusBarHidden(!chrome)
+        .navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
         .toolbar{
-            ToolbarItem(placement:.navigationBarLeading){Button{d.home()}label:{Label("返回",systemImage:"chevron.left")}}
+            ToolbarItem(placement:.navigationBarLeading){
+                Button{if d.desktop{d.returnFromDesktop()}else{d.home()}}label:{Label("返回",systemImage:"chevron.left")}
+            }
+            ToolbarItem(placement:.navigationBarTrailing){
+                Menu{
+                    Button{d.focus="";d.small=true}label:{Label("应用内小窗",systemImage:"macwindow")}.disabled(!d.ready || d.inPiP)
+                    Button{if d.inPiP{d.floating.stop()}else{d.floating.start()}}label:{
+                        Label(d.inPiP ? "退出画中画":"系统画中画",systemImage:"pip")
+                    }.disabled(!d.ready && !d.inPiP)
+                    if d.desktop{
+                        Button("返回应用"){d.returnFromDesktop()}
+                    }else{
+                        Button{d.showDesktop()}label:{Label("全屏桌面",systemImage:"desktopcomputer")}
+                    }
+                    Button{chrome=false}label:{Label("隐藏工具栏",systemImage:"arrow.up.left.and.arrow.down.right")}
+                }label:{Image(systemName:"pip.enter").accessibilityLabel("小窗与全屏桌面")}
+            }
             ToolbarItem(placement:.navigationBarTrailing){Menu{
-                Button(d.autoFit ? "恢复原始窗口":"按手机屏幕适配"){d.autoFit.toggle();d.focus="";d.fill=d.autoFit;d.fitKey=""}
-                Button(d.followed==nil ? "关注当前窗口":"重新关注当前窗口"){d.startWatch()}.disabled(!d.ready)
+                if !d.desktop{
+                    Button(d.autoFit ? "恢复原始窗口":"按手机屏幕适配"){d.autoFit.toggle();d.focus="";d.zoom=1;d.fitKey=""}
+                    Button(d.followed==nil ? "关注当前窗口":"重新关注当前窗口"){d.startWatch()}.disabled(!d.ready)
+                }
                 if d.followed != nil{Button("取消关注"){Task{await d.endWatch()}}}
                 Button("重连"){d.link?.stop();d.ready=false}
             }label:{Image(systemName:d.followed==nil ? "bell":"bell.fill")}}

@@ -27,11 +27,7 @@ typealias WindowLive = Activity<WindowAttributes>
         let read=response.actionIdentifier=="read"
         Task{@MainActor in
             if read {
-                for a in WindowLive.activities {
-                    var state=a.content.state
-                    state.pending=false;state.state="已阅"
-                    await a.update(ActivityContent(state:state,staleDate:Date().addingTimeInterval(300)))
-                }
+                if let a=WindowLive.activities.first{await Desk.markRead(a)}
             }else{
                 Self.pending=true;Self.desk?.returnToWatch()
             }
@@ -41,14 +37,33 @@ typealias WindowLive = Activity<WindowAttributes>
 }
 
 extension Desk {
+    static func markRead(_ a:WindowLive) async{
+        var state=a.content.state
+        guard state.pending else{return}
+        if let session=a.attributes.session{
+            UserDefaults.standard.set(session+state.fingerprint,forKey:"watchRead")
+        }
+        state.pending=false;state.state="已阅"
+        await a.update(ActivityContent(state:state,staleDate:Date().addingTimeInterval(300)))
+    }
+    func handleWatchLink(_ url:URL){
+        guard url.scheme=="palmdesk" else{return}
+        if url.host=="watch"{Notifications.pending=true;returnToWatch();return}
+        guard url.host=="read",url.pathComponents.count==3,
+              let a=WindowLive.activities.first(where:{$0.attributes.session==url.pathComponents[1]}),
+              a.content.state.fingerprint==url.lastPathComponent else{return}
+        Task{await Self.markRead(a)}
+    }
     func returnToWatch(){
         guard Notifications.pending,!busy else{return}
         Notifications.pending=false
         if !connected,let p=saved{Notifications.pending=true;connect(p,wan:UserDefaults.standard.bool(forKey:"useWAN") && p.remote != nil);return}
         if let target=UserDefaults.standard.dictionary(forKey:"watch"),let id=target["id"] as? String,
-           let item=apps.first(where:{$0.id==id}),item.running,
+           let item=apps.first(where:{$0.id==id}),
            let pid=target["pid"] as? Int,let window=target["window"] as? Int{
-            open(item,focusPID:pid,focusWindow:window)
+            if currentTarget?["pid"] as? Int==pid,currentTarget?["window"] as? Int==window{
+                small=false;if inPiP{floating.stop()}
+            }else{open(item,focusPID:pid,focusWindow:window)}
         }
     }
     func startWatch(){
@@ -60,7 +75,7 @@ extension Desk {
             UserDefaults.standard.set(item.name,forKey:"watchName")
             UserDefaults.standard.set(Date().addingTimeInterval(8*3600),forKey:"watchExpires")
             if ActivityAuthorizationInfo().areActivitiesEnabled{
-                let attributes=WindowAttributes(name:item.name,appID:item.id,window:win)
+                let attributes=WindowAttributes(name:item.name,appID:item.id,window:win,session:UUID().uuidString)
                 let state=WindowAttributes.ContentState(state:"关注中",preview:"等待窗口变化",pending:false)
                 let content=ActivityContent(state:state,staleDate:Date().addingTimeInterval(180))
                 let a = (try? WindowLive.request(attributes:attributes,content:content,pushType:.token)) ??
@@ -104,9 +119,10 @@ extension Desk {
         }catch{webEnabled=false;watchInfo=error.localizedDescription}
     }
     func endWatch()async{
-        liveInfo="";webEnabled=false;tokenTask?.cancel();activityToken="";watchInfo="";lastState=""
+        liveInfo="";webEnabled=false;tokenTask?.cancel();activityToken="";watchInfo=""
         let old=followed;followed=nil
-        UserDefaults.standard.removeObject(forKey:"watch")
+        for key in ["watch","watchName","watchExpires","watchRead"]{UserDefaults.standard.removeObject(forKey:key)}
+        previousKind=""
         for a in WindowLive.activities{await a.end(nil,dismissalPolicy:.immediate)}
         if old != nil,let client=link,let grant=saved?.grant{
             do{_=try await client.post(["cmd":"iosWatch","grant":grant,"off":true])}
@@ -119,15 +135,25 @@ extension Desk {
             if liveInfo=="实时活动已启动"{liveInfo="实时活动已结束，请点铃铛重新关注"}
             return
         }
-        let row=(r["states"] as? [Row])?.first ?? [:]
+        guard a.attributes.window==target["window"] as? Int,a.attributes.appID==target["id"] as? String else{return}
+        let row=(r["states"] as? [Row])?.first{row in
+            row["window"] as? Int==a.attributes.window && row["pid"] as? Int==target["pid"] as? Int && row["id"] as? String==a.attributes.appID
+        } ?? [:]
         let prompt=(r["dialogs"] as? [Row])?.first{($0["pid"] as? Int)==(target["pid"] as? Int) || $0["system"] as? Bool==true}
-        let kind=prompt==nil ? row["state"] as? String ?? "unknown":"approval"
-        let text=(prompt?["lines"] as? [String])?.joined(separator:"\n") ?? row["preview"] as? String ?? ""
+        var kind=prompt==nil ? row["state"] as? String ?? "unknown":"approval"
+        if kind=="idle" && ["busy","done"].contains(previousKind){kind="done"}
+        previousKind=kind
+        var lines=prompt?["lines"] as? [String] ?? []
+        if let title=prompt?["title"] as? String,!title.isEmpty,!lines.contains(title){lines.insert(title,at:0)}
+        let text=lines.isEmpty ? (row["preview"] as? String ?? ""):lines.joined(separator:"\n")
         let name=["approval":"等待确认","busy":"进行中","idle":"等待中","question":"需要回答","done":"已完成"][kind] ?? "关注中"
         let summary=String(text.prefix(280))
-        guard lastState != name+summary else{return}
-        lastState=name+summary
-        let content=WindowAttributes.ContentState(state:name,preview:summary.isEmpty ? a.attributes.name:summary,pending:["approval","question","done"].contains(kind))
+        var content=WindowAttributes.ContentState(state:name,preview:summary.isEmpty ? a.attributes.name:summary,pending:["approval","question","done"].contains(kind))
+        if let session=a.attributes.session,let read=UserDefaults.standard.string(forKey:"watchRead"){
+            if read==session+content.fingerprint{content.state="已阅";content.pending=false}
+            else{UserDefaults.standard.removeObject(forKey:"watchRead")}
+        }
+        if content==a.content.state,(a.content.staleDate?.timeIntervalSinceNow ?? 0)>90{return}
         await a.update(ActivityContent(state:content,staleDate:Date().addingTimeInterval(300)))
     }
 }

@@ -30,24 +30,32 @@ final class Keyboard:UITextField,UITextFieldDelegate{
         super.init(frame:frame);delegate=self
         autocorrectionType = .no;autocapitalizationType = .none
         smartQuotesType = .no;smartDashesType = .no
+        borderStyle = .roundedRect
+        placeholder="在 Mac 上输入"
+        font = .preferredFont(forTextStyle:.body)
         addTarget(self,action:#selector(commit),for:.editingChanged)
     }
     required init?(coder:NSCoder){fatalError()}
+    private var recent=""
+    func clearPreview(){
+        recent="";text="";placeholder="在 Mac 上输入"
+    }
     @objc func commit(){
         guard markedTextRange==nil,let value=text,!value.isEmpty else{return}
-        text=""
+        recent=String((recent+value).suffix(22))
+        text="";placeholder="已输入  "+recent
         desk?.touch(value.utf8.count>1500 || value.contains("\n") ? "paste":"type",["text":value])
     }
     override func deleteBackward(){
-        if hasText || markedTextRange != nil {super.deleteBackward()}else{desk?.touch("delete")}
+        if hasText || markedTextRange != nil {super.deleteBackward()}else{recent=String(recent.dropLast());placeholder=recent.isEmpty ? "在 Mac 上输入":"已输入  "+recent;desk?.touch("delete")}
     }
-    func textFieldShouldReturn(_ field:UITextField)->Bool{desk?.touch("enter");return false}
+    func textFieldShouldReturn(_ field:UITextField)->Bool{clearPreview();desk?.touch("enter");return false}
 }
 final class Pad:UIView {
     let desk:Desk,keyboard=Keyboard(frame:.zero)
-    var ratio:CGFloat=1,fill=false,zoom:CGFloat=1,shift=CGPoint.zero,start=CGPoint.zero,initial=""
+    var ratio:CGFloat=1,zoom:CGFloat=1,shift=CGPoint.zero,start=CGPoint.zero,initial=""
     var editorKey="",revealEditor=false
-    var savedShift=CGPoint.zero
+    var savedShift=CGPoint.zero,anchor=CGPoint.zero
     lazy var edit=UIEditMenuInteraction(delegate:self)
     var presented=0
     var handles=[UIView(),UIView()]
@@ -77,7 +85,10 @@ final class Pad:UIView {
         addGestureRecognizer(back)
         let long=UILongPressGestureRecognizer(target:self,action:#selector(hold))
         let single=UITapGestureRecognizer(target:self,action:#selector(tap))
-        single.require(toFail:long)
+        let double=UITapGestureRecognizer(target:self,action:#selector(magnify))
+        double.numberOfTapsRequired=2
+        addGestureRecognizer(double)
+        single.require(toFail:double);single.require(toFail:long)
         let drag=UIPanGestureRecognizer(target:self,action:#selector(movePad))
         long.minimumPressDuration=0.36
         drag.require(toFail:back)
@@ -90,25 +101,20 @@ final class Pad:UIView {
         super.layoutSubviews()
         let w=bounds.width,h=bounds.height
         guard w>0,h>0,ratio>0 else{return}
-        // Keep the original display scale while iOS reduces the keyboard safe area.
-        let canvas=editorKey.isEmpty ? h:max(h,desk.viewport.height)
-        let height=(fill ? max(w/ratio,canvas):min(w/ratio,canvas))*zoom,width=height*ratio
-        if revealEditor{
-            let anchor=desk.editorAnchor
-            shift.y=h*0.12+(0.5-anchor.y)*height
-            shift.x=(0.5-anchor.x)*width
-            if h<desk.viewport.height-70{revealEditor=false}
-        }
-        let dx=max(0,(width-w)/2),dy=max(0,(height-h)/2)
-        shift.x=min(dx,max(-dx,shift.x));shift.y=min(dy,max(-dy,shift.y))
+        let editing = !editorKey.isEmpty
+        let inputHeight:CGFloat=editing ? min(42,h*0.28):0
+        let usable=max(1,h-inputHeight)
+        let rect=Viewport.frame(size:CGSize(width:w,height:usable),ratio:ratio,
+            baseHeight:editing ? desk.viewport.height:h,zoom:zoom,offset:&shift,
+            anchor:revealEditor ? anchor:nil,editing:editing)
         CATransaction.begin();CATransaction.setDisableActions(true)
         // Mask only the Mac window's transparent rounded corners, not the phone viewport.
-        desk.layer.cornerRadius=min(36,ceil(20*width/max(1,desk.windowWidth))+2)
-        desk.layer.frame=CGRect(x:(w-width)/2+shift.x,y:(h-height)/2+shift.y,width:width,height:height)
+        desk.layer.cornerRadius=desk.desktop ? 0:min(36,ceil(20*rect.width/max(1,desk.windowWidth))+2)
+        desk.layer.frame=rect
         CATransaction.commit()
         updateHandles()
         if pendingMenu{pendingMenu=false;presentEdit()}
-        keyboard.frame=CGRect(x:0,y:h-1,width:1,height:1)
+        keyboard.frame=CGRect(x:8,y:usable,width:max(w-16,1),height:inputHeight)
     }
     func point(_ p:CGPoint)->Row?{
         let f=desk.layer.frame
@@ -117,10 +123,23 @@ final class Pad:UIView {
     }
     @objc func tap(_ g:UITapGestureRecognizer){
         clearSelection()
+        if !keyboard.isHidden && keyboard.frame.contains(g.location(in:self)){return}
         if let p=point(g.location(in:self)){desk.touch("tap",p)}
     }
+    @objc func magnify(_ g:UITapGestureRecognizer){
+        let p=g.location(in:self)
+        guard !desk.small,desk.layer.frame.contains(p),keyboard.isHidden || !keyboard.frame.contains(p) else{return}
+        scale(at:p,to:zoom>1.05 ? 1:2)
+    }
+    func scale(at p:CGPoint,to next:CGFloat){
+        let factor=next/zoom
+        let old=desk.layer.frame
+        shift=next==1 ? .zero:CGPoint(x:p.x+(old.midX-p.x)*factor-bounds.midX,
+                                       y:p.y+(old.midY-p.y)*factor-bounds.midY)
+        zoom=next;desk.zoom=next;setNeedsLayout()
+    }
     @objc func goBack(_ g:UIScreenEdgePanGestureRecognizer){
-        if g.state == .ended && (g.translation(in:self).x>65 || g.velocity(in:self).x>420){desk.home()}
+        if g.state == .ended && (g.translation(in:self).x>65 || g.velocity(in:self).x>420){if desk.desktop{desk.returnFromDesktop()}else{desk.home()}}
     }
     @objc func hold(_ g:UILongPressGestureRecognizer){
         let p=g.location(in:self)
@@ -161,18 +180,27 @@ final class Pad:UIView {
         }else{return}
         g.setTranslation(.zero,in:self)
     }
-    @objc func pinch(_ g:UIPinchGestureRecognizer){zoom=min(5,max(1,zoom*g.scale));g.scale=1;setNeedsLayout()}
+    @objc func pinch(_ g:UIPinchGestureRecognizer){
+        guard !desk.small else{return}
+        scale(at:g.location(in:self),to:min(5,max(1,zoom*g.scale)));g.scale=1
+    }
 }
 struct Surface:UIViewRepresentable{
     @ObservedObject var desk:Desk
     func makeUIView(context:Context)->Pad{Pad(desk)}
     func updateUIView(_ pad:Pad,context:Context){
-        let fill=desk.fill && !desk.childWindow
-        if pad.ratio != desk.aspect || pad.fill != fill {
-            pad.ratio=desk.aspect;pad.fill=fill;pad.zoom=1;pad.shift = .zero;pad.setNeedsLayout()
+        let zoom:CGFloat=desk.small ? 1:desk.zoom
+        if pad.ratio != desk.aspect || pad.zoom != zoom {
+            pad.ratio=desk.aspect;pad.zoom=zoom
+            if zoom==1{pad.shift = .zero}
+            pad.setNeedsLayout()
+        }
+        if pad.anchor != desk.editorAnchor{
+            pad.anchor=desk.editorAnchor;pad.revealEditor = !desk.focus.isEmpty;pad.setNeedsLayout()
         }
         if pad.editorKey != desk.focus{
             if pad.editorKey.isEmpty{pad.savedShift=pad.shift}
+            pad.keyboard.clearPreview()
             pad.editorKey=desk.focus
             pad.revealEditor = !desk.focus.isEmpty
             if desk.focus.isEmpty{pad.shift=pad.savedShift}
@@ -186,5 +214,5 @@ struct Surface:UIViewRepresentable{
         if k.isHidden{k.resignFirstResponder();k.text=""}
         else if !k.isFirstResponder{k.becomeFirstResponder()}
     }
-    static func dismantleUIView(_ pad:Pad,coordinator:()){pad.desk.layer.removeFromSuperlayer()}
+    static func dismantleUIView(_ pad:Pad,coordinator:()){if pad.desk.layer.superlayer===pad.layer{pad.desk.layer.removeFromSuperlayer()}}
 }

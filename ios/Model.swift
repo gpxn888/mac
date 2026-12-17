@@ -28,7 +28,7 @@ struct AppItem:Identifiable {
     }
     var webEnabled=false
     var currentTarget:Row?,tokenTask:Task<Void,Never>?
-    var activityToken="",lastState=""
+    var activityToken="",previousKind=""
     @Published var saved=Pair.load()
     @Published var apps=[AppItem]()
     @Published var active:AppItem?
@@ -44,7 +44,25 @@ struct AppItem:Identifiable {
     var noticeJob:Task<Void,Never>?
     var navigation:Task<Void,Never>?
     var openPending=false
-    var preferredFill:Bool?
+    @Published var small=false
+    @Published var inPiP=false
+    @Published var pipPaused=false
+    @Published var zoom:CGFloat=1
+    @Published var desktopOffer=false
+    var previousApp:AppItem?
+    var desktop:Bool{active?.id=="@desktop"}
+    lazy var floating=FloatingPlayer(self)
+    func blankVideo(){
+        link?.stop();ready=false;focus="";layer.flushAndRemoveImage()
+    }
+    func showDesktop(){
+        guard !desktop,let item=AppItem(["id":"@desktop","name":"Mac 桌面","running":true]) else{return}
+        previousApp=active ?? previousApp
+        open(item)
+    }
+    func returnFromDesktop(){
+        if let app=previousApp{open(app)}else{home()}
+    }
     func toast(_ value:String){
         noticeJob?.cancel();notice=value
         noticeJob=Task{
@@ -60,8 +78,7 @@ struct AppItem:Identifiable {
     var viewport=CGSize.zero,fitKey="",wasVirtual=false
     @Published var autoFit=true
     @Published var recovery=""
-    @Published var fill=true
-    var editorAnchor=CGPoint(x:0.5,y:0.8)
+    @Published var editorAnchor=CGPoint(x:0.5,y:0.8)
     var windowWidth:CGFloat=480
     let layer=AVSampleBufferDisplayLayer()
     var fallback:Link?
@@ -108,8 +125,9 @@ struct AppItem:Identifiable {
         if link===client{apps=(r["apps"] as? [Row] ?? []).compactMap(AppItem.init)}
     }
     func reset(){
-        openPending=false;preferredFill=nil;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
-        active=nil;ready=false;stamp="";focus="";pendingApp=nil;childWindow=false;menu=false;fill=autoFit
+        if inPiP{floating.stop()}
+        small=false;zoom=1;openPending=false;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
+        active=nil;ready=false;stamp="";focus="";pendingApp=nil;childWindow=false;menu=false
     }
     func useRelay()->Bool{
         guard let relay=fallback else{return false}
@@ -118,14 +136,14 @@ struct AppItem:Identifiable {
         return true
     }
     func disconnect(){
-        macCopy=nil
+        macCopy=nil;previousApp=nil;desktopOffer=false
         iconJob?.cancel();iconJob=nil;wanted.removeAll();icons.removeAll();reset();link?.close();fallback?.close();fallback=nil;Direct.stop();link=nil;connected=false;apps=[];status="已断开"
     }
     // Navigation is immediate on the phone. Keep host mutations ordered so
     // a delayed leave cannot close the next app or take another device's lease.
     func home(){
         guard let client=link,active != nil else{return}
-        reset()
+        previousApp=nil;reset()
         let previous=navigation
         navigation=Task{
             await previous?.value
@@ -144,14 +162,16 @@ struct AppItem:Identifiable {
     }
     func open(_ item:AppItem,focusPID:Int?=nil,focusWindow:Int?=nil){
         guard let client=link,!busy else{return}
+        if item.id != "@desktop"{previousApp=nil}
         reset();active=item;openPending=true
-        preferredFill=UserDefaults.standard.object(forKey:"fill."+item.id) as? Bool
+        desktopOffer=false
         let previous=navigation,g=ticket
         navigation=Task{
             await previous?.value
             guard g==ticket,link===client else{return}
             do{
                 var request:Row=["cmd":"open","picture":true,"id":item.id,"fast":true]
+                if item.id=="@desktop"{request=["cmd":"desktop"]}
                 if let focusPID,let focusWindow{request["targetPid"]=focusPID;request["targetWindow"]=focusWindow}
                 _=try await client.post(request)
                 guard ticket==g else{return}
@@ -159,10 +179,6 @@ struct AppItem:Identifiable {
                 if let index=apps.firstIndex(where:{$0.id==item.id}){apps[index].running=true}
             }catch{if ticket==g{home();report(error)}}
         }
-    }
-    func setFill(_ value:Bool){
-        fill=value;preferredFill=value
-        if let id=active?.id{UserDefaults.standard.set(value,forKey:"fill."+id)}
     }
     func quit(_ item:AppItem){
         guard let client=link,!busy else{return}
@@ -196,16 +212,17 @@ struct AppItem:Identifiable {
                         continue
                     }
                     if let message=r["missingWindow"] as? String{
-                        home();error=message;return
+                        home();previousApp=item;desktopOffer=true;error=message;return
                     }
                     guard let key=r["stamp"] as? String,let w=r["width"] as? Double,let h=r["height"] as? Double,h>0 else{home();return}
-                    if let pid=r["pid"] as? Int,let win=r["window"] as? Int{currentTarget=["id":item.id,"window":win,"pid":pid]}
-                    if stamp != key || client.stream==nil{
+                    if !focus.isEmpty,let x=r["anchorX"] as? Double,let y=r["anchorY"] as? Double{
+                        let point=CGPoint(x:x,y:y)
+                        if point != editorAnchor{editorAnchor=point}
+                    }
+                    if !desktop,let pid=r["pid"] as? Int,let win=r["window"] as? Int{currentTarget=["id":item.id,"window":win,"pid":pid]}
+                    if !pipPaused && (stamp != key || client.stream==nil){
                         if stamp != key{
                             focus="";menu=false
-                            let phone=Double(viewport.width/max(1,viewport.height))
-                            let mismatch=max(w/h/phone,phone*h/w)
-                            fill=preferredFill ?? (autoFit && mismatch<1.045)
                         }
                         childWindow=r["childWindow"] as? Bool == true
                         stamp=key;ready=false;windowWidth=CGFloat(w);aspect=w/h
@@ -278,6 +295,7 @@ struct AppItem:Identifiable {
                 guard ticket==g,stamp==window else{return}
                 if ["keyboard","tap","context"].contains(kind) || (kind=="selectText" && r["focus"] != nil){
                     editorAnchor=CGPoint(x:r["anchorX"] as? Double ?? 0.5,y:r["anchorY"] as? Double ?? 0.8)
+                    if r["focus"] != nil{small=false}
                     focus=r["focus"] as? String ?? ""
                 }
                 if kind=="context" || kind=="selectText" || kind=="selectAll"{editRequest &+= 1}

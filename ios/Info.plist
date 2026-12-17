@@ -6,8 +6,8 @@
 <key>CFBundleIdentifier</key><string>local.palmdesk.ios</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-<key>CFBundleShortVersionString</key><string>0.24</string>
-<key>CFBundleVersion</key><string>24</string>
+<key>CFBundleShortVersionString</key><string>0.25</string>
+<key>CFBundleVersion</key><string>25</string>
 <key>MinimumOSVersion</key><string>16.2</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
@@ -17,6 +17,7 @@
 <key>NSCameraUsageDescription</key><string>扫描 Mac 上的掌桌配对二维码。</string>
 <key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>Palm120</string><string>Palm180</string></array></dict></dict>
 <key>CFBundleIcons~ipad</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>Palm152</string><string>Palm167</string></array></dict></dict>
+<key>UIBackgroundModes</key><array><string>audio</string></array>
 <key>NSSupportsLiveActivities</key><true/>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>palmdesk</string></array></dict></array>
 </dict></plist>
