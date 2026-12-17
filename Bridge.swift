@@ -578,6 +578,17 @@ func editorAt(_ pos:CGPoint,_ pid:pid_t)->AX?{
  }
  return nil
 }
+// Web terminals expose a single-cell textarea at the caret. Its parent
+// includes the scrollback, so only accept the focused cell's current line.
+func caretLine(_ field:AX)->CGRect?{
+ guard role(field)=="AXTextArea",ordinaryEditor(field),
+       get(field,"AXFocused") as? Bool==true,
+       let box=axBox(field),box.width<=32,box.height>0,box.height<=48,
+       let raw=get(field,"AXParent"),CFGetTypeID(raw as CFTypeRef)==AXUIElementGetTypeID(),
+       let container=axBox(raw as! AX),container.width>box.width*3 else{return nil}
+ let line=CGRect(x:container.minX,y:box.minY,width:container.width,height:box.height)
+ return line.insetBy(dx:0,dy:-max(10,box.height)).intersection(container)
+}
 func armEditor(_ pid:pid_t,_ w:AppWindow,_ point:CGPoint?,_ desktop:Bool)->Row {
  inputFocus=nil
  let app=AXUIElementCreateApplication(pid)
@@ -589,7 +600,7 @@ func armEditor(_ pid:pid_t,_ w:AppWindow,_ point:CGPoint?,_ desktop:Bool)->Row {
  let field=raw as! AX
  guard ordinaryEditor(field) else{return [:]}
  if let pos=point{
-  guard axBox(field)?.insetBy(dx:-3,dy:-3).contains(pos)==true || editorAt(pos,pid).map({CFEqual($0,field)})==true else{return [:]}
+  guard axBox(field)?.insetBy(dx:-3,dy:-3).contains(pos)==true || caretLine(field)?.contains(pos)==true || editorAt(pos,pid).map({CFEqual($0,field)})==true else{return [:]}
  }
  let focus=TextFocus(pid:pid,stamp:w.stamp,field:field)
  inputFocus=focus
@@ -670,7 +681,9 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
        let bounds=axBox(win as! AX),desktop ? w.rect.intersects(bounds) : (abs(bounds.minX-w.rect.minX)<3 && abs(bounds.minY-w.rect.minY)<3),
        let focus=get(ax,"AXFocusedUIElement"),CFEqual(focus as CFTypeRef,field),
        ws.frontmostApplication?.processIdentifier==pid else{return fail("焦点已改变，请重新点选输入框")}
- if kind=="type"{
+ // A terminal consumes DOM input events. AXSelectedText can report success
+ // without triggering one. Send a single Unicode key event pair instead.
+ if kind=="type" && caretLine(field)==nil{
     var writable=DarwinBoolean(false)
     if AXUIElementIsAttributeSettable(field,kAXSelectedTextAttribute as CFString,&writable) == .success,writable.boolValue{
         let rc=AXUIElementSetAttributeValue(field,kAXSelectedTextAttribute as CFString,text as CFString)
@@ -763,6 +776,9 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  if kind=="double"{usleep(60000);mouse(.leftMouseDown,start,2);mouse(.leftMouseUp,start,2)}
  if q["detectEditor"] as? Bool==true && (kind=="tap" || kind=="double"){
   RunLoop.current.run(until:Date(timeIntervalSinceNow:0.065))
+  let first=armEditor(pid,w,start,desktop)
+  if !first.isEmpty{return first}
+  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.11))
   return armEditor(pid,w,start,desktop)
  }
  }

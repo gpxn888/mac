@@ -127,17 +127,19 @@ int main(int argc,char **argv){ @autoreleasepool{
         waitFor(.8);
         original=[anchor displayID];
     }
+    int sw=0,sh=0;
     char line[64];
     do{
         if(CGMainDisplayID()!=original||!CGRectEqualToRect(CGDisplayBounds(original),primary))return 7;
         if(width>1920||height>1920||width<120||height<120)return 5;
         // Both orientations share one desktop. Never move the window back through
         // the user's main screen during a rotation.
-        int side=MAX(1440,MAX(width,height));
-        int sw=MIN(2048,MAX(side,(int)ceil(orig.size.width))+200);
-        int sh=MIN(2048,MAX(side,(int)ceil(orig.size.height))+180);
         BOOL rotating=screen!=nil;
         if(!rotating){
+            int side=MAX(1440,MAX(width,height));
+            sw=MIN(2048,MAX(side,(int)ceil(orig.size.width))+200);
+            // Reserve room for a second portrait resize after learning the app's minimum width.
+            sh=height>width ? 2048 : MIN(2048,MAX(side,(int)ceil(orig.size.height))+180);
             @autoreleasepool{screen=makeScreen(sw,sh,NO);}
             if(!screen)return 6;
             waitFor(.8);
@@ -171,6 +173,9 @@ int main(int argc,char **argv){ @autoreleasepool{
             place(target,actual);actual=frame(target);
         }
         if(actual.size.width<60||actual.size.height<40||!CGRectContainsRect(r,actual)||CGMainDisplayID()!=original)return 8;
+        // The AX frame can reach its destination before WindowServer finishes moving it.
+        for(int i=0;i<70 && !CGRectEqualToRect(displayedFrame(windowID),actual);i++)waitFor(.03);
+        if(!CGRectEqualToRect(displayedFrame(windowID),actual))return 8;
         printf("ready %d %d\n",sw,sh);fflush(stdout);
     }while(fgets(line,sizeof(line),stdin)&&sscanf(line,"%d %d",&width,&height)==2);
  }@catch(NSException *e){return 9;}
