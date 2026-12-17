@@ -4,7 +4,7 @@ from pathlib import Path
 
 with tempfile.TemporaryDirectory() as tmp:
     base=Path(tmp)
-    for name in ('bridge','stream','live_host.py','relay.py','native_view.py','ios_pair.py'):
+    for name in ('bridge','stream','live_host.py','relay.py','native_view.py','ios_pair.py','ios_push.py'):
         (base/name).symlink_to(Path(name).resolve())
     # No user grant, no SSH, no QR UI. Separate loopback-only test listeners.
     server=Path('server.py').read_text().replace("if lan:\n addr=", "if False:\n addr=",1)

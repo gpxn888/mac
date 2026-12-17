@@ -12,6 +12,10 @@ struct AppItem:Identifiable {
 }
 
 @MainActor final class Desk:ObservableObject {
+    @Published var followed:Row?
+    @Published var watchInfo=""
+    var currentTarget:Row?,tokenTask:Task<Void,Never>?
+    var activityToken="",lastState=""
     @Published var saved=Pair.load()
     @Published var apps=[AppItem]()
     @Published var active:AppItem?
@@ -36,7 +40,7 @@ struct AppItem:Identifiable {
         guard !busy else{return}
         busy=true;error="";status="正在连接…"
         Task {
-            defer{busy=false}
+            defer{busy=false;returnToWatch()}
             do {
                 let client=try Link(pair,wan:wan)
                 link?.close();link=client
@@ -61,7 +65,7 @@ struct AppItem:Identifiable {
                     try await list(client)
                 }
                 status=fallback != nil ? "WebRTC 直连":(wan ? "异地中继":"局域网")
-                connected=true
+                connected=true;UserDefaults.standard.set(wan,forKey:"useWAN");restoreWatch()
             }catch{disconnect();status="连接失败";report(error)}
         }
     }
@@ -70,7 +74,7 @@ struct AppItem:Identifiable {
         if link===client{apps=(r["apps"] as? [Row] ?? []).compactMap(AppItem.init)}
     }
     func reset(){
-        scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
+        currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
         active=nil;ready=false;stamp="";focus="";dialog=nil;menu=false;fill=false
     }
     func useRelay()->Bool{
@@ -127,6 +131,7 @@ struct AppItem:Identifiable {
                     let r=try await client.post(["cmd":"live","id":item.id])
                     guard generation==ticket,!Task.isCancelled else{return}
                     guard let key=r["stamp"] as? String,let w=r["width"] as? Double,let h=r["height"] as? Double,h>0 else{home();return}
+                    if let pid=r["pid"] as? Int,let win=r["window"] as? Int{currentTarget=["id":item.id,"window":win,"pid":pid]}
                     if stamp != key || client.stream==nil{
                         stamp=key;ready=false;focus="";aspect=w/h
                         let decoder=DecoderH264(layer)
@@ -135,7 +140,8 @@ struct AppItem:Identifiable {
                     }
                 }
                 if dialog==nil && !menu {
-                    let r=try await client.post(["cmd":"monitor","active":active?.id ?? ""])
+                    let r=try await client.post(["cmd":"monitor","active":active?.id ?? "","watch":followed.map{[$0]} ?? []])
+                    await refreshWatch(r)
                     guard generation==ticket,!Task.isCancelled else{return}
                     let events=r["dialogs"] as? [Row] ?? []
                     if !events.contains(where:{$0["event"] as? String==ignored}){ignored=""}

@@ -13,7 +13,7 @@ if lan:
 remote_mode=bool(lan and '--relay' in sys.argv)
 relay=pairing=public=peer=None
 ios_mode=bool(lan and '--ios' in sys.argv)
-iphone=None
+iphone=push=None
 network=None
 grant=None
 grant_end=0
@@ -145,6 +145,8 @@ class Handler(BaseHTTPRequestHandler):
     if "code" in q:return self.reply({"error":"配对码已失效"},401)
     if not token or now-last>1800 or self.headers.get('Authorization')!='Bearer '+token:return self.reply({'error':'请重新启动掌桌并扫码'},401)
     last=now
+    if secure and push and q.get('cmd')=='iosWatch':
+     return self.reply(push.configure(q))
     if native and q.get("cmd")=="probe":return self.reply({"ok":True})
     if native and q.get('cmd') in ('open','leave','quit','bye','cycle','apps'):live.stop()
     if native and q.get('cmd')=='leave':return self.reply({})
@@ -269,6 +271,8 @@ with tempfile.TemporaryDirectory() as tmp:
   network={'host':lan,'port':18996,'pin':pin}
   from ios_pair import IOSPair
   iphone=IOSPair(state,pin)
+  from ios_push import Push
+  push=Push(state,iphone)
   if remote_mode:
    from relay import Pairing, Relay
    pairing=Pairing(state,pin)
@@ -317,6 +321,7 @@ with tempfile.TemporaryDirectory() as tmp:
  try:srv.serve_forever()
  except KeyboardInterrupt:pass
  finally:
+  if push:push.close()
   if peer:peer.stop()
   if relay:
    relay.close();public.shutdown();public.server_close()

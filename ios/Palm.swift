@@ -3,6 +3,7 @@ import VisionKit
 import AVFoundation
 
 @main struct Palm:App{
+    @UIApplicationDelegateAdaptor(Notifications.self) var notifications
     var body:some Scene{WindowGroup{Home()}}
 }
 struct Home:View{
@@ -24,6 +25,8 @@ struct Home:View{
             }
         }
         .tint(.teal)
+        .onAppear{Notifications.desk=d;d.returnToWatch()}
+        .onOpenURL{url in if url.absoluteString=="palmdesk://watch"{Notifications.pending=true;d.returnToWatch()}}
         .task(id:"\(d.ticket)-\(d.connected)-\(d.active?.id ?? "")-\(phase)"){
             if phase == .active && d.connected{await d.watch()}
         }
@@ -75,7 +78,8 @@ struct Home:View{
             ToolbarItem(placement:.navigationBarLeading){Label(d.status,systemImage:"circle.fill").font(.caption).foregroundStyle(.teal)}
             ToolbarItem(placement:.navigationBarTrailing){Menu{
                 Button("刷新应用"){d.home()}
-                Button("断开连接",role:.destructive){d.disconnect()}
+                if d.followed != nil{Button("取消关注"){Task{await d.endWatch()}}}
+                Button("断开连接",role:.destructive){Task{await d.endWatch();d.disconnect()}}
             }label:{Image(systemName:"ellipsis.circle")}}
         }
     }
@@ -99,6 +103,7 @@ struct Home:View{
     }
     func control(_ item:AppItem)->some View{
         VStack(spacing:6){
+            if d.followed != nil{Text(d.watchInfo).font(.caption).foregroundStyle(.secondary)}
             Surface(desk:d).overlay{if !d.ready{ProgressView("正在连接窗口…")}}
             HStack{
                 Button(d.fill ? "全览":"铺满"){d.fill.toggle()}
@@ -111,7 +116,11 @@ struct Home:View{
         }.navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
         .toolbar{
             ToolbarItem(placement:.navigationBarLeading){Button{d.home()}label:{Label("返回",systemImage:"chevron.left")}}
-            ToolbarItem(placement:.navigationBarTrailing){Button("重连"){d.link?.stop();d.ready=false}}
+            ToolbarItem(placement:.navigationBarTrailing){Menu{
+                Button("关注当前窗口"){d.startWatch()}.disabled(!d.ready)
+                if d.followed != nil{Button("取消关注"){Task{await d.endWatch()}}}
+                Button("重连"){d.link?.stop();d.ready=false}
+            }label:{Image(systemName:d.followed==nil ? "bell":"bell.fill")}}
         }
         .confirmationDialog("编辑",isPresented:$d.menu){
             Button("复制"){d.touch("copy")}
