@@ -33,7 +33,7 @@ import SwiftUI
                     }
                 }
                 Section("1 · 添加到主屏幕"){
-                    Link("在 Safari 打开「掌桌提醒」",destination:site)
+                    SwiftUI.Link("在 Safari 打开「掌桌提醒」",destination:site)
                     Text("点分享 → 添加到主屏幕。只需添加一次。").font(.footnote)
                 }
                 Section("2 · 允许通知"){
