@@ -30,7 +30,23 @@ class IOSPair(Pairing):
         return self.issue()
 
 
-def show():
+def check_invite(data, require_relay):
+    if not data.startswith(b'{') or 'ticket' not in json.loads(data):
+        raise SystemExit('请先运行「停止掌桌.command」，再启动 iPhone 服务。')
+    invite = json.loads(data)
+    if require_relay and not invite.get('remote'):
+        raise SystemExit('当前只启动了局域网服务。请先运行「停止掌桌.command」，再打开「掌桌 iPhone 异地.command」。')
+    # A sleeping Mac can wake up on a different Wi-Fi. Never display a QR
+    # pointing at an address that no longer belongs to a local interface.
+    try:
+        socket.inet_pton(socket.AF_INET, invite['host'])
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((invite['host'], 0))
+    except (OSError, KeyError, TypeError):
+        raise SystemExit('Mac 地址已改变。请先运行「停止掌桌.command」，再启动掌桌重新扫码。')
+
+
+def show(require_relay=False):
     data = b''
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(6)
@@ -38,10 +54,9 @@ def show():
         client.sendall(b'ios!')
         while part := client.recv(1024):
             data += part
-    if not data.startswith(b'{') or 'ticket' not in json.loads(data):
-        sys.exit('请先停止旧版或 USB 服务，再双击「掌桌 iOS.command」')
+    check_invite(data, require_relay)
     subprocess.run(['swift', 'PairQR.swift'], input=b'palmdesk1:'+data+b'\n', check=True)
 
 
 if __name__ == '__main__':
-    show()
+    show("--require-relay" in sys.argv)

@@ -6,4 +6,7 @@ if [[ ! -x palm-peer || peer/main.go -nt palm-peer || peer/go.mod -nt palm-peer 
   ./peer/build.sh mac || echo "直连组件编译失败，将使用中继"
 fi
 echo "开启免 VPN 异地连接，VPS 转发 TCP 18996，UDP 18996 用于直连协商。停止本服务可关闭转发。"
+if [[ "${1:-}" == --iphone ]]; then
+  exec ./掌桌网络.command "$(ipconfig getifaddr en0 || ipconfig getifaddr en1 || true)" --relay --ios
+fi
 exec ./掌桌网络.command "${1:-$(ipconfig getifaddr en0 || ipconfig getifaddr en1 || true)}" --relay

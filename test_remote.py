@@ -4,10 +4,27 @@ import struct
 import unittest
 from types import SimpleNamespace
 from live_host import LiveHost
+from connection_health import Health, remote_catalog
 from stun_binding import binding
 
 
 class RemoteTests(unittest.TestCase):
+    def test_remote_catalog(self):
+        response=dict(apps=[dict(id=i,icon="sample") for i in range(30)])
+        remote_catalog(response)
+        self.assertEqual([app['id'] for app in response['apps']],list(range(30)))
+        self.assertEqual(sum('icon' in a for a in response['apps']),8)
+
+    def test_handshake_retention(self):
+        from unittest.mock import patch
+        h=Health()
+        with patch('connection_health.time.monotonic', return_value=1):
+            for i in range(60): h.note('tls',0.1)
+            self.assertEqual(len(h.snapshot()),48)
+            self.assertEqual(h.snapshot()[0],dict(stage="tls",ago=0,ms=900))
+        with patch('connection_health.time.monotonic', return_value=602):
+            self.assertFalse(h.snapshot())
+
     def test_binding_only(self):
         req = bytes.fromhex('000100002112a442') + b'0123456789ab'
         addr = ('192.0.2.3', 45678)

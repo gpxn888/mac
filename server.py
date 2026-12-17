@@ -1,6 +1,8 @@
 import socket, socketserver, hashlib, os, json, ssl, secrets, subprocess as sp, time, threading, ipaddress, tempfile, base64, sys
 from pathlib import Path
 from native_view import prepare
+from connection_health import Health, remote_catalog
+health=Health()
 from transfers import Inbox, COMMANDS, CHUNK
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 os.chdir(Path(__file__).resolve().parent)
@@ -98,12 +100,15 @@ class SecureServer(ThreadingHTTPServer):
   finally:self.slots.release()
  # Handshake on the per-connection thread, so a stalled peer cannot block USB.
  def tls_request(self,request,client_address):
-  request.settimeout(10)
+  started=time.monotonic()
+  request.settimeout(18 if self is public else 10)
   try:
    conn=ctx.wrap_socket(request,server_side=True)
   except (OSError,ssl.SSLError):
+   if self is public:health.note("tls-failed",started)
    request.close()
    return
+  if self is public:health.note("tls",started)
   super().process_request_thread(conn,client_address)
 
 class Handler(BaseHTTPRequestHandler):
@@ -141,6 +146,8 @@ class Handler(BaseHTTPRequestHandler):
    if n>=180000 and q.get('cmd')!='transferChunk':raise ValueError()
    if native:q['native']=True
    cmd=q.get('cmd')
+   if self.server is public and cmd in ('probe','resume','peer','apps'):
+    health.note(cmd)
    if isinstance(cmd,str) and cmd.startswith('macClipboard'):return self.reply({},403)
    if cmd in COMMANDS:
     if not secure or not iphone:return self.reply({},403)
@@ -170,7 +177,10 @@ class Handler(BaseHTTPRequestHandler):
      role=identify(auth)
      if not role:return self.reply({},401)
      route=phone_peer if role=='ios' and phone_peer else peer
-    return self.reply(route.answer(q.get('offer')))
+    start=time.monotonic()
+    answer=route.answer(q.get('offer'))
+    health.note('answer' if answer else 'no-answer',start)
+    return self.reply(answer)
    if native and cmd=='video':
     def authorize():
      if owner and identify(auth)==owner:
@@ -193,6 +203,7 @@ class Handler(BaseHTTPRequestHandler):
      elif pairing:
       if not pairing.valid(supplied):return self.reply({},401)
      elif not grant or now>=grant_end or not secrets.compare_digest(grant,supplied):return self.reply({},401)
+     if self.server is public:health.note('authenticated')
      return self.reply({'token':issue(role),'peer':bool(peer),'fastInput':True,'monitor':True})
     if not secure and code and now<until and q.get('code')==code:
      token=issue('android' if native else 'browser');code=None
@@ -269,6 +280,9 @@ class Handler(BaseHTTPRequestHandler):
       if d.get("stamp")==q.get("videoStamp"):live.feedback(q.get("videoDelay"))
       return self.reply(live.observe(d))
     res=rpc(q)
+    if self.server is public and role=='ios' and cmd=='apps' and q.get('compactIcons') is True:
+     remote_catalog(res)
+     health.note('catalog-ready')
     if native and "rows" in res:
      digest=hashlib.sha256(json.dumps(res,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
      if q.get("known")==digest:res={"unchanged":True}
@@ -317,6 +331,8 @@ if native:
   def handle(self):
    self.request.settimeout(2)
    command=self.request.recv(4)
+   if command==b'diag':
+    self.request.sendall(json.dumps(health.snapshot()).encode());return
    if command==b'ios!':
     if iphone:
      with lock:self.request.sendall(json.dumps(iphone.invite(network)).encode())
