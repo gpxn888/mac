@@ -15,7 +15,8 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(Path('Mapping.swift').read_text().replace('[.borderless]','[.borderless,.resizable]'))
     sp.run(['swiftc',src,'-o',path],check=True)
     args=[path,'--text','--taps-only']
-    if '--hd' in sys.argv:args.append('--input')
+    if '--hd' in sys.argv or '--editing' in sys.argv:args.append('--input')
+    if '--editing' in sys.argv:args.append('--editing')
     proc=sp.Popen(args,stdout=sp.PIPE,text=True)
     host=LiveHost(threading.Lock())
     try:
@@ -63,6 +64,27 @@ with tempfile.TemporaryDirectory() as tmp:
         time.sleep(2.5)
         assert state()['stamp']==d['stamp']
         print('resize + expired lease restore OK')
+        if '--editing' in sys.argv:
+            def send(kind,expected=None,**params):
+                reply=call('touch',id=bid,stamp=state()['stamp'],kind=kind,**params)
+                assert not reply,(kind,reply.get('error'))
+                if expected:
+                    assert select.select([proc.stdout],[],[],2)[0],kind
+                    event=proc.stdout.readline().strip()
+                    assert event==expected,(kind,event)
+            for dy,label in [(80,'positive'),(-80,'negative')]:
+                send('scroll',label,x=.5,y=.5,dy=dy)
+            send('right','right',x=.5,y=.5)
+            send('tap',x=180/800,y=46/500)
+            time.sleep(.2)
+            send('paste','inserted',text='掌桌 Test')
+            send('selectAll')
+            time.sleep(.2)
+            assert call('touch',id=bid,stamp=state()['stamp'],kind='copy').get('clipboard')=='掌桌 Test'
+            send('arrowRight')
+            time.sleep(.2)
+            send('delete','deleted')
+            print('Scroll both ways + right click + paste + copy + arrow + delete OK')
         if '--hd' in sys.argv:
             # Opt in only. The system placeholder display can disappear temporarily.
             for w,h in [(900,1239),(1440,699)]:

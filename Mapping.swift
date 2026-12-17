@@ -17,7 +17,9 @@ class Pad:NSView{
  let p=convert(event.locationInWindow,from:nil)
  print(Int(p.x.rounded()),Int(p.y.rounded()));fflush(stdout)
  }
+ override func rightMouseDown(with event:NSEvent){print("right");fflush(stdout)}
  override func scrollWheel(with event:NSEvent){
+ if CommandLine.arguments.contains("--editing"){print(event.scrollingDeltaY>0 ? "positive":"negative");fflush(stdout);return}
  if !CommandLine.arguments.contains("--taps-only"){print("scroll");fflush(stdout)}
  }
 }
@@ -25,6 +27,12 @@ class TestWindow:NSWindow{override var canBecomeKey:Bool{true}}
 let w=TestWindow(contentRect:NSRect(x:120,y:130,width:800,height:500),styleMask:[.borderless],backing:.buffered,defer:false)
 w.contentView=Pad(frame:w.contentView!.bounds)
 if CommandLine.arguments.contains("--input"){
+ let menu=NSMenu(), edit=NSMenu()
+ menu.addItem(withTitle:"",action:nil,keyEquivalent:"").submenu=NSMenu()
+ menu.addItem(withTitle:"",action:nil,keyEquivalent:"").submenu=edit
+ edit.addItem(withTitle:"Paste",action:#selector(NSText.paste(_:)),keyEquivalent:"v")
+ edit.addItem(withTitle:"Select All",action:#selector(NSText.selectAll(_:)),keyEquivalent:"a")
+ app.mainMenu=menu
  let field=NSTextField(frame:NSRect(x:80,y:30,width:300,height:32))
  w.contentView!.addSubview(field)
  _ = NotificationCenter.default.addObserver(forName:NSControl.textDidChangeNotification,object:field,queue:.main){_ in
