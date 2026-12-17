@@ -348,7 +348,7 @@ with tempfile.TemporaryDirectory() as tmp:
  ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(d/'cert',d/'key')
  srv=ThreadingHTTPServer((ip,port),Handler)
  if not usb:srv.socket=ctx.wrap_socket(srv.socket,server_side=True)
- net=None
+ net=cable=wire_host=None
  if lan:
   ctx.minimum_version=ssl.TLSVersion.TLSv1_2
   pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert((d/'cert').read_text())).hexdigest()
@@ -358,6 +358,11 @@ with tempfile.TemporaryDirectory() as tmp:
   iphone=IOSPair(state,pin)
   from ios_push import Push
   push=Push(state,iphone)
+  if lan!='127.0.0.1':
+   from cable import Cable
+   wire_host=SecureServer(('127.0.0.1',0),NetworkHandler)
+   threading.Thread(target=wire_host.serve_forever,daemon=True).start()
+   cable=Cable(iphone,wire_host.server_port)
   if remote_mode:
    from relay import Pairing, Relay
    pairing=Pairing(state,pin)
@@ -412,6 +417,7 @@ with tempfile.TemporaryDirectory() as tmp:
   if phone_peer:phone_peer.stop()
   if relay:
    relay.close();public.shutdown();public.server_close()
+  if cable:cable.closed.set();wire_host.shutdown();wire_host.server_close()
   if net:net.shutdown();net.server_close()
   inbox.reset()
   if native:live.stop()

@@ -14,8 +14,8 @@ import (
 )
 
 type request struct {
-	Subscription                 wp.Subscription
-	Public, Private, Title, Body string
+	Subscription                        wp.Subscription
+	Public, Private, Title, Body, Route string
 }
 
 var apple = regexp.MustCompile(`^https://web\.push\.apple\.com/[A-Za-z0-9_./=~+%-]{12,}$`)
@@ -36,7 +36,7 @@ func send(q request, client wp.HTTPClient) int {
 	if _, err = ecdh.P256().NewPublicKey(key); err != nil {
 		return 400
 	}
-	raw, _ := json.Marshal(map[string]string{"title": q.Title, "body": q.Body})
+	raw, _ := json.Marshal(map[string]string{"title": q.Title, "body": q.Body, "route": q.Route})
 	r, err := wp.SendNotification(raw, &sub, &wp.Options{HTTPClient: client, Subscriber: "https://gpxn888.github.io/mac/", TTL: 120, Urgency: wp.UrgencyHigh, VAPIDPublicKey: q.Public, VAPIDPrivateKey: q.Private})
 	if err != nil {
 		return 503

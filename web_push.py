@@ -72,13 +72,13 @@ class WebAlerts:
         return dict(key=row['public'],bound=bound,preview=row.get('preview',False),
                     message=message or ('已绑定' if bound else '尚未绑定'))
 
-    def notify(self,name,content):
+    def notify(self,name,content,route=""):
         row=self.read()
         if not row.get('subscription'):return 410
         title=name if row.get('preview') else '掌桌提醒'
         body=content['preview'] if row.get('preview') else '请打开掌桌查看关注窗口'
         try:
-            code=invoke([],dict(row,title=title+' · '+content['state'],body=body))
+            code=invoke([],dict(row,route=route,title=title+' · '+content['state'],body=body))
             return 200 if code in (201,202) else code
         except (OSError,ValueError,sp.SubprocessError):
             return 503

@@ -77,8 +77,11 @@ class Push:
                 tokens=['web',live]
             elif not any(tokens) or not all(isinstance(t,str) and (not t or re.fullmatch('[a-f0-9]{32,512}',t)) for t in tokens):
                 return {'error':'请检查推送权限'}
+            route=q.get('route','')
+            if not isinstance(route,str) or (route and not re.fullmatch('[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}',route)):
+                return {'error':'提醒编号无效'}
             self.current=(time.monotonic()+8*3600,self.pair.active_digest(),target,
-                          tokens,str(q.get('name','Mac'))[:48])
+                          tokens,str(q.get('name','Mac'))[:48],route)
             self.failure=0
             return {'ok':True,'web':web}
 
@@ -99,7 +102,7 @@ class Push:
         while not self.stop.wait(2):
             item=self.current
             if not item:continue
-            expiry,digest,target,tokens,name=item
+            expiry,digest,target,tokens,name,route=item
             if time.monotonic()>expiry or digest!=self.pair.active_digest():
                 with self.lock:
                     if self.current is item:self.current=None
@@ -115,8 +118,9 @@ class Push:
                         sent[i]=None;continue
                     if sent[i]==content or time.monotonic()<retry[i]:continue
                     msg=payload(content,bool(i),name)
+                    if not i and route:msg['route']=route
                     if token=='web':
-                        status=self.web.notify(name,content)
+                        status=self.web.notify(name,content,route)
                     else:
                         status=self.call('sender','./palm-push',dict(token=token,live=bool(i),
                             payload=json.dumps(msg,ensure_ascii=False)))

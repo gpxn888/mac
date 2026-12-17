@@ -32,9 +32,23 @@ async function check() {
   const events={}
   const self={addEventListener:(name,listener)=>events[name]=listener,
     registration:{showNotification(title,opts){notification={title,...opts}}}}
-  runInNewContext(readFileSync('docs/sw.js','utf8'),{self})
+  let target
+  self.registration.scope='https://example.org/mac/'
+  const clients={async openWindow(url){target=url}}
+  runInNewContext(readFileSync('docs/sw.js','utf8'),{self,clients})
   events.push({data:{json:()=>({title:'掌桌',body:'测试确认？'})},waitUntil(){}})
   assert.equal(notification.body,'测试确认？')
+  const route='01234567-1234-4321-ABCD-0123456789ab'
+  for (const input of [route,'bad://host',null]) {
+    events.push({data:{json:()=>({route:input})},waitUntil(){}})
+    events.notificationclick({notification:{...notification,close(){}},waitUntil(){}})
+    assert.equal(target,self.registration.scope+'?notice=1'+(input===route?'#'+route:''))
+  }
+  const location={search:'?notice=1',hash:'#'+route,pathname:'/mac/'}
+  runInNewContext(readFileSync('docs/setup.js','utf8'),{document,navigator,Notification,
+    window:{PushManager:{},Notification,addEventListener(){}},location,history:{replaceState(){}},URLSearchParams})
+  assert.equal(location.href,'palmdesk://watch/'+route)
+  assert.equal(ui.returnApp.href,location.href)
   console.log('Web Push binding key, copy and notification rendering passed')
 }
 check().catch(e=>{console.error(e);process.exitCode=1})
