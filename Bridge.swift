@@ -558,6 +558,16 @@ struct TextFocus {
  let key=UUID().uuidString
 }
 var inputFocus:TextFocus?
+// A long press on read-only text must never copy a different field's old selection.
+var copySource:(pid:pid_t,stamp:String,point:CGPoint,element:AX,expiry:Date)?
+func staticLabel(_ point:CGPoint,_ pid:pid_t)->AX?{
+ var item:AX?,owner:pid_t=0
+ guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&item) == .success,
+       let item,role(item)=="AXStaticText",!str(item,"AXSubrole").contains("Secure"),
+       get(item,"AXProtectedContent") as? Bool != true,axBox(item)?.contains(point)==true else{return nil}
+ AXUIElementGetPid(item,&owner)
+ return owner==pid ? item:nil
+}
 func ordinaryEditor(_ field:AX)->Bool{
  if str(field,"AXSubrole").contains("Secure") || get(field,"AXProtectedContent") as? Bool==true{return false}
  if ["AXTextArea","AXTextField","AXComboBox"].contains(role(field)) || get(field,"AXEditable") as? Bool==true{return true}
@@ -653,6 +663,15 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  }
  guard ws.frontmostApplication?.processIdentifier==pid,desktop || canvas(windowsFor(pid),q["originalUI"] as? Bool==true)?.stamp==w.stamp else{return fail("请等待目标窗口回到前台")}
  let kind=q["kind"] as? String ?? ""
+ if kind=="copy",let source=copySource{
+  copySource=nil
+  guard source.pid==pid,source.stamp==w.stamp,source.expiry>Date(),
+        let item=staticLabel(source.point,pid),CFEqual(item,source.element) else{return fail("文字已变化，请重新长按")}
+  let value=str(item,"AXValue")
+  guard !value.isEmpty,value.utf8.count<=32768 else{return fail("请长按后拖选要复制的文字")}
+  return ["clipboard":value]
+ }
+ copySource=nil
  if let key=q["focus"] as? String{
   let ax=AXUIElementCreateApplication(pid)
   guard let focus=inputFocus,focus.key==key,focus.pid==pid,focus.stamp==w.stamp,
@@ -763,7 +782,15 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  ev?.post(tap:.cghidEventTap)
  }
  if kind=="context"{
-  guard editorAt(start,pid) != nil else{return [:]}
+  if editorAt(start,pid)==nil{
+   guard originalUI else{return [:]}
+   if let item=staticLabel(start,pid){
+    copySource=(pid,w.stamp,start,item,Date().addingTimeInterval(15))
+    return [:]
+   }
+   let focused=armEditor(pid,w,start,desktop,original:true)
+   return focused.isEmpty ? fail("请长按并拖选文字，或长按输入框"):focused
+  }
   mouse(.mouseMoved,start,0);mouse(.leftMouseDown,start);mouse(.leftMouseUp,start)
   RunLoop.current.run(until:Date(timeIntervalSinceNow:0.07))
   return armEditor(pid,w,start,desktop,original:originalUI)
@@ -773,7 +800,10 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
   if let field=editorAt(start,pid),let a=rangeIndex(field,start),let b=rangeIndex(field,end),a != b{
    var range=CFRange(location:min(a,b),length:abs(a-b))
    AXUIElementSetAttributeValue(field,kAXFocusedAttribute as CFString,kCFBooleanTrue)
-   if let value=AXValueCreate(.cfRange,&range),AXUIElementSetAttributeValue(field,kAXSelectedTextRangeAttribute as CFString,value) == .success{return [:]}
+   if let value=AXValueCreate(.cfRange,&range),AXUIElementSetAttributeValue(field,kAXSelectedTextRangeAttribute as CFString,value) == .success{
+    if originalUI && q["preview"] as? Bool != true{return armEditor(pid,w,start,desktop,original:true)}
+    return [:]
+   }
   }
   if q["preview"] as? Bool==true{return [:]}
   var hitItem:AX?
@@ -897,6 +927,7 @@ func mirror(_ q:Row)->Row{
 }
 
 func run(_ q:Row)->Row{
+ if q["cmd"] as? String=="open"{copySource=nil;inputFocus=nil}
  if let cmd=q["cmd"] as? String,["frame","touch","cycle","live"].contains(cmd){return mirror(q)}
  if q["cmd"] as? String=="appState",q["native"] as? Bool==true,let id=q["id"] as? String,catalog[id] != nil{
   let a=NSRunningApplication.runningApplications(withBundleIdentifier:id).first{$0.activationPolicy == .regular && !$0.isTerminated}
@@ -967,7 +998,16 @@ func run(_ q:Row)->Row{
  let ax=AXUIElementCreateApplication(a.processIdentifier)
  AXUIElementSetAttributeValue(ax,"AXManualAccessibility" as CFString,kCFBooleanTrue)
  }
- RunLoop.current.run(until:Date(timeIntervalSinceNow:0.42))
+ if q["fast"] as? Bool==true,let a=current{
+  // Avoid a fixed launch delay, but do not move a window mid-animation.
+  let pid=a.processIdentifier,ax=AXUIElementCreateApplication(a.processIdentifier)
+  AXUIElementSetMessagingTimeout(ax,0.08)
+  for _ in 0..<16{
+   RunLoop.current.run(until:Date(timeIntervalSinceNow:0.028))
+   if ws.frontmostApplication?.processIdentifier==pid,let w=windowsFor(pid).first,
+      (get(ax,"AXWindows") as? [AX] ?? []).contains(where:{axBox($0)==w.rect}){break}
+  }
+ }else{RunLoop.current.run(until:Date(timeIntervalSinceNow:0.42))}
  }
  if q["mirror"] as? Bool == true{return ["name":current?.localizedName ?? "Mac"]}
  return screen(q)

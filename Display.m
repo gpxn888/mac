@@ -53,27 +53,59 @@ static void place(AXUIElementRef w,CGRect r){
     AXUIElementSetAttributeValue(w,kAXSizeAttribute,s);
     CFRelease(p); CFRelease(s);waitFor(.34);
 }
+static id windowFor(int pid,CGWindowID windowID,CGRect orig){
+ AXUIElementRef a=AXUIElementCreateApplication(pid);
+
+ CFTypeRef raw=NULL;
+ AXUIElementCopyAttributeValue(a,kAXWindowsAttribute,&raw);
+ CFRelease(a);
+ NSArray *windows=CFBridgingRelease(raw);
+ AXUIElementRef target=NULL;
+ for(id obj in windows){
+    AXUIElementRef t=(__bridge AXUIElementRef)obj;
+    if(CGRectEqualToRect(frame(t),orig)){if(target)return nil;target=t;}
+ }
+ if(!target || orig.size.width<100 || !CGRectEqualToRect(displayedFrame(windowID),orig))return nil;
+ for(NSString *key in @[@"AXFullScreen",@"AXMinimized",@"AXModal"]){
+    CFTypeRef flag=NULL;
+    AXUIElementCopyAttributeValue(target,(__bridge CFStringRef)key,&flag);
+    if([CFBridgingRelease(flag) boolValue])return nil;
+ }
+ return (__bridge id)target;
+}
+// AX can finish synchronously. Avoid sleeping through a completed move.
+static void quickPlace(AXUIElementRef w,CGRect r,CGWindowID win){
+    AXValueRef p=AXValueCreate(kAXValueCGPointType,&r.origin),s=AXValueCreate(kAXValueCGSizeType,&r.size);
+    AXUIElementSetAttributeValue(w,kAXPositionAttribute,p);
+    // Sending AXSize during a cross-screen animation can snap the window
+    // back to its old display. Observe the compositor, not just the AX value.
+    for(int i=0;i<20;i++){
+        waitFor(.012);
+        if(CGPointEqualToPoint(displayedFrame(win).origin,r.origin))break;
+    }
+    AXUIElementSetAttributeValue(w,kAXSizeAttribute,s);
+    CFRelease(p);CFRelease(s);
+    CGRect previous=CGRectZero;
+    int stable=0;
+    for(int i=0;i<32;i++){
+        waitFor(.012);
+        CGRect current=displayedFrame(win);
+        if(CGRectEqualToRect(current,r))break;
+        stable=CGRectEqualToRect(previous,current)?stable+1:0;
+        if(stable>=4 && CGRectEqualToRect(current,frame(w)))break;
+        previous=current;
+    }
+}
 int main(int argc,char **argv){ @autoreleasepool{
  if(argc!=10)return 2;
  CGWindowID windowID=(CGWindowID)strtoul(argv[9],NULL,10);
  BOOL local=!strcmp(argv[8],"local");
  [NSApplication sharedApplication];
- AXUIElementRef a=AXUIElementCreateApplication(atoi(argv[1]));
+ BOOL fast=!strcmp(argv[8],"phone");
  CGRect orig=CGRectMake(atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),atoi(argv[5]));
- CFTypeRef raw=NULL;
- AXUIElementCopyAttributeValue(a,kAXWindowsAttribute,&raw);
- NSArray *windows=CFBridgingRelease(raw);
- AXUIElementRef target=NULL;
- for(id obj in windows){
-    AXUIElementRef t=(__bridge AXUIElementRef)obj;
-    if(CGRectEqualToRect(frame(t),orig)){if(target)return 3;target=t;}
- }
- if(!target || orig.size.width<100 || !CGRectEqualToRect(displayedFrame(windowID),orig))return 3;
- for(NSString *key in @[@"AXFullScreen",@"AXMinimized",@"AXModal"]){
-    CFTypeRef flag=NULL;
-    AXUIElementCopyAttributeValue(target,(__bridge CFStringRef)key,&flag);
-    if([CFBridgingRelease(flag) boolValue])return 4;
- }
+ __attribute__((objc_precise_lifetime)) id held=windowFor(atoi(argv[1]),windowID,orig);
+ AXUIElementRef target=(__bridge AXUIElementRef)held;
+ if(!target)return 3;
  int width=atoi(argv[6]),height=atoi(argv[7]);
  CGDirectDisplayID original=CGMainDisplayID();
  CGRect primary=CGDisplayBounds(original);
@@ -124,25 +156,38 @@ int main(int argc,char **argv){ @autoreleasepool{
            NSScreen.mainScreen.backingScaleFactor!=1||primary.size.width>4096||primary.size.height>2160)return 7;
         @autoreleasepool{anchor=makeScreen(primary.size.width,primary.size.height,YES);}
         if(!anchor)return 6;
-        waitFor(.8);
+        if(fast){
+            for(int i=0;i<45;i++){
+                waitFor(.025);
+                if(i>=5 && CGMainDisplayID()==[anchor displayID] && CGRectEqualToRect(CGDisplayBounds(CGMainDisplayID()),primary))break;
+            }
+        }else waitFor(.8);
         original=[anchor displayID];
     }
     int sw=0,sh=0;
-    char line[64];
+    BOOL fresh=YES;
+    char line[180];
     do{
         if(CGMainDisplayID()!=original||!CGRectEqualToRect(CGDisplayBounds(original),primary))return 7;
         if(width>1920||height>1920||width<120||height<120)return 5;
         // Both orientations share one desktop. Never move the window back through
         // the user's main screen during a rotation.
-        BOOL rotating=screen!=nil;
-        if(!rotating){
+        BOOL rotating=!fresh;
+        if(!screen){
             int side=MAX(1440,MAX(width,height));
             sw=MIN(2048,MAX(side,(int)ceil(orig.size.width))+200);
             // Reserve room for a second portrait resize after learning the app's minimum width.
             sh=height>width ? 2048 : MIN(2048,MAX(side,(int)ceil(orig.size.height))+180);
+            if(fast)sw=sh=2048;
             @autoreleasepool{screen=makeScreen(sw,sh,NO);}
             if(!screen)return 6;
-            waitFor(.8);
+            if(fast){
+                for(int i=0;i<45;i++){
+                    waitFor(.025);
+                    CGRect bounds=CGDisplayBounds([screen displayID]);
+                    if(i>=5 && CGDisplayIsActive([screen displayID]) && bounds.size.width==sw && bounds.size.height==sh && !CGRectIntersectsRect(primary,bounds))break;
+                }
+            }else waitFor(.8);
         }
         CGDirectDisplayID did=[screen displayID];
         CGRect r=CGDisplayBounds(did);
@@ -165,9 +210,10 @@ int main(int argc,char **argv){ @autoreleasepool{
                 if(i>=8 && stable>=4)break;
                 previous=current;
             }
-        }else place(target,test);
+        }else if(fast)quickPlace(target,test,windowID);
+        else place(target,test);
         CGRect actual=frame(target);
-        if(!rotating&&!CGRectEqualToRect(actual,test)){place(target,test);actual=frame(target);}
+        if(!rotating&&!CGRectEqualToRect(actual,test) && (!fast || !CGRectContainsRect(r,actual) || actual.size.width<width-2 || actual.size.height<height-2)){place(target,test);actual=frame(target);}
         if(!CGRectContainsRect(r,actual)){
             actual.origin=CGPointMake(r.origin.x,r.origin.y+36);
             place(target,actual);actual=frame(target);
@@ -177,13 +223,31 @@ int main(int argc,char **argv){ @autoreleasepool{
         for(int i=0;i<70 && !CGRectEqualToRect(displayedFrame(windowID),actual);i++)waitFor(.03);
         if(!CGRectEqualToRect(displayedFrame(windowID),actual))return 8;
         printf("ready %d %d\n",sw,sh);fflush(stdout);
-    }while(fgets(line,sizeof(line),stdin)&&sscanf(line,"%d %d",&width,&height)==2);
+        if(!fgets(line,sizeof(line),stdin))break;
+        fresh=NO;
+        if(fast && !strcmp(line,"park\n")){
+            quickPlace(target,orig,windowID);
+            if(!CGRectEqualToRect(frame(target),orig))place(target,orig);
+            if(!CGRectEqualToRect(frame(target),orig))return 8;
+            // No capture, input target or old AX reference survives between leases.
+            target=NULL;held=nil;
+            puts("parked");fflush(stdout);
+            if(!fgets(line,sizeof(line),stdin))break;
+            int pid,x,y,w,h;
+            if(sscanf(line,"next %d %u %d %d %d %d %d %d",&pid,&windowID,&x,&y,&w,&h,&width,&height)!=8)return 2;
+            orig=CGRectMake(x,y,w,h);
+            held=windowFor(pid,windowID,orig);
+            target=(__bridge AXUIElementRef)held;
+            if(!target)return 3;
+            fresh=YES;
+        }else if(sscanf(line,"%d %d",&width,&height)!=2)break;
+    }while(1);
  }@catch(NSException *e){return 9;}
  @finally{
-    place(target,orig);
+    if(target)place(target,orig);
     if(screen){screen=nil;waitFor(.65);}
     if(anchor){anchor=nil;waitFor(.75);}
-    if(!CGRectEqualToRect(frame(target),orig))place(target,orig);
+    if(target && !CGRectEqualToRect(frame(target),orig))place(target,orig);
  }
  return 0;
 }}

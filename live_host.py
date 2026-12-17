@@ -9,7 +9,9 @@ PROFILES={'direct':(2560,36,6500000),'remote':(2048,30,3200000),'usb':(2880,45,2
 class LiveHost:
     def __init__(self,lock):
         self.lock=lock
-        self.producer=self.display=self.stamp=None
+        self.producer=self.display=self.stamp=self.idle=None
+        self.fast=False
+        self.expiry=0
         self.deadline=0
         threading.Thread(target=self.watch,daemon=True).start()
 
@@ -17,7 +19,9 @@ class LiveHost:
         while True:
             time.sleep(1)
             with self.lock:
-                if time.monotonic()>self.deadline:
+                if self.idle and time.monotonic()>self.expiry:
+                    self.close_idle()
+                if time.monotonic()>self.deadline and (self.display or self.producer or self.stamp):
                     self.stop()
 
     def observe(self,d):
@@ -37,7 +41,33 @@ class LiveHost:
             self.producer.terminate()
             self.producer=None
 
-    def stop(self):
+    def close_idle(self):
+        if self.idle:
+            p,self.idle=self.idle,None
+            p.stdin.close()
+            try:p.wait(timeout=5)
+            except sp.TimeoutExpired:pass
+
+    def park(self):
+        # Release input and video before reusing just the empty virtual display.
+        self.end_video()
+        self.stamp=None
+        if self.display and self.fast:
+            p=self.display
+            try:
+                p.stdin.write(b'park\n')
+                p.stdin.flush()
+                if select.select([p.stdout],[],[],3)[0] and p.stdout.readline()==b'parked\n':
+                    self.idle,self.display=p,None
+                    self.target=None
+                    self.expiry=time.monotonic()+18
+                    return
+            except OSError:
+                pass
+        self.stop()
+
+    def stop(self,keep_idle=False):
+        if not keep_idle:self.close_idle()
         self.end_video()
         self.stamp=None
         if self.display:
@@ -63,12 +93,24 @@ class LiveHost:
                 pass
             self.stop()
             return False
-        self.stop()
+        self.fast=q.get('fast') is True and q.get('layout','virtual')=='virtual'
+        self.stop(keep_idle=self.fast)
         self.target=(d['pid'],d['window'])
         args=[d[k] for k in ('pid','x','y','width','height')]
         args.extend(size)
         self.layout='local' if q.get('layout')=='local' else 'virtual'
-        p=sp.Popen(['./display']+list(map(str,args))+[self.layout,str(d['window'])],stdin=sp.PIPE,stdout=sp.PIPE)
+        if self.idle:
+            p,self.idle=self.idle,None
+            try:
+                request=[d['pid'],d['window'],*args[1:]]
+                p.stdin.write(('next '+' '.join(map(str,request))+'\n').encode())
+                p.stdin.flush()
+            except OSError:
+                p.stdin.close()
+                return False
+        else:
+            mode='phone' if self.fast else self.layout
+            p=sp.Popen(['./display']+list(map(str,args))+[mode,str(d['window'])],stdin=sp.PIPE,stdout=sp.PIPE)
         self.display=p
         if select.select([p.stdout],[],[],6)[0] and p.stdout.readline().startswith(b'ready '):
             self.deadline=time.monotonic()+12

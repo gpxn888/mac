@@ -199,10 +199,13 @@ class Handler(BaseHTTPRequestHandler):
      return self.reply({})
     if native:
      if cmd in ('open','desktop'):
-      live.stop();owner=role;desktop=cmd=='desktop'
+      live.stop(keep_idle=role=='ios' and cmd=='open' and q.get('fast') is True)
+      owner=role;desktop=cmd=='desktop'
       if desktop:return self.reply({})
      elif cmd in ('apps','leave','quit'):
-      release(role)
+      if role==owner=='ios' and cmd=='leave' and q.get('warm') is True:
+       live.park();owner=None;desktop=False
+      else:release(role)
       if cmd=='leave':return self.reply({})
      elif cmd in ('live','touch','cycle','action','menu','visual') or (cmd=='nativeSync' and q.get('id')):
       if owner!=role:
@@ -229,6 +232,7 @@ class Handler(BaseHTTPRequestHandler):
       if q.get('fit') is not None:
        if q['fit']:
         if q.get('stamp')!=d.get('stamp'):return self.reply({'error':'窗口已变化，请重新选择'})
+        q['fast']=role=='ios'
         if not live.move(d,q):return self.reply({'error':'窗口或显示器不支持此次调整，请检查 Mac 窗口状态'})
        else:live.stop()
        d=rpc(dict(cmd='live',id=q.get('id'),native=True,originalUI=owner=='ios'))
