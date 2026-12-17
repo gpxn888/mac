@@ -21,7 +21,7 @@ typealias WindowLive = Activity<WindowAttributes>
     }
     func application(_ application:UIApplication,didFailToRegisterForRemoteNotificationsWithError error:Error){
         Self.registrationError="此签名未能注册 Apple 推送"
-        Self.desk?.watchInfo=Self.registrationError
+        if Self.desk?.webEnabled==false{Self.desk?.watchInfo="仅前台更新 · 可在首页设置后台提醒"}
     }
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler done:@escaping()->Void){
         let read=response.actionIdentifier=="read"
@@ -42,11 +42,11 @@ typealias WindowLive = Activity<WindowAttributes>
 
 extension Desk {
     func returnToWatch(){
-        guard Notifications.pending,!busy,let a=WindowLive.activities.first else{return}
+        guard Notifications.pending,!busy else{return}
         Notifications.pending=false
         if !connected,let p=saved{Notifications.pending=true;connect(p,wan:UserDefaults.standard.bool(forKey:"useWAN") && p.remote != nil);return}
-        if let item=apps.first(where:{$0.id==a.attributes.appID}),item.running,
-           let target=UserDefaults.standard.dictionary(forKey:"watch"),
+        if let target=UserDefaults.standard.dictionary(forKey:"watch"),let id=target["id"] as? String,
+           let item=apps.first(where:{$0.id==id}),item.running,
            let pid=target["pid"] as? Int,let window=target["window"] as? Int{
             ignored=""
             open(item,focusPID:pid,focusWindow:window)
@@ -54,23 +54,24 @@ extension Desk {
     }
     func startWatch(){
         guard let item=active,let target=currentTarget,let win=target["window"] as? Int,ready else{return}
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else{error="请在系统设置启用实时活动";return}
         Task{
-            do{
-                await endWatch()
+            await endWatch()
+            followed=target;watchInfo="正在登记提醒…"
+            UserDefaults.standard.set(target,forKey:"watch")
+            UserDefaults.standard.set(item.name,forKey:"watchName")
+            UserDefaults.standard.set(Date().addingTimeInterval(8*3600),forKey:"watchExpires")
+            if ActivityAuthorizationInfo().areActivitiesEnabled{
                 let attributes=WindowAttributes(name:item.name,appID:item.id,window:win)
                 let state=WindowAttributes.ContentState(state:"关注中",preview:"等待窗口变化",pending:false)
                 let content=ActivityContent(state:state,staleDate:Date().addingTimeInterval(180))
-                let a:WindowLive
-                do{a=try WindowLive.request(attributes:attributes,content:content,pushType:.token)}
-                catch{a=try WindowLive.request(attributes:attributes,content:content,pushType:nil)}
-                followed=target;watchInfo="关注中 · 前台更新"
-                UserDefaults.standard.set(target,forKey:"watch")
-                observeToken(a)
-                if try await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound,.badge]){
-                    UIApplication.shared.registerForRemoteNotifications()
-                }else{watchInfo="通知未授权 · 前台更新"}
-            }catch{report(error)}
+                let a = (try? WindowLive.request(attributes:attributes,content:content,pushType:.token)) ??
+                        (try? WindowLive.request(attributes:attributes,content:content,pushType:nil))
+                if let a{observeToken(a)}
+            }
+            await registerWatch()
+            if !webEnabled,(try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound,.badge]))==true{
+                UIApplication.shared.registerForRemoteNotifications()
+            }
         }
     }
     func observeToken(_ a:WindowLive){
@@ -84,25 +85,25 @@ extension Desk {
         }
     }
     func restoreWatch(){
-        guard let a=WindowLive.activities.first,let target=UserDefaults.standard.dictionary(forKey:"watch"),
-              target["id"] as? String==a.attributes.appID,target["window"] as? Int==a.attributes.window else{return}
+        guard let target=UserDefaults.standard.dictionary(forKey:"watch"),
+              let expiry=UserDefaults.standard.object(forKey:"watchExpires") as? Date,expiry>Date() else{return}
         followed=target
-        observeToken(a)
-        UIApplication.shared.registerForRemoteNotifications()
-        Task{await registerWatch()}
+        if let a=WindowLive.activities.first{observeToken(a)}
+        Task{await registerWatch();if !webEnabled{UIApplication.shared.registerForRemoteNotifications()}}
     }
     func registerWatch()async{
-        guard let client=link,let grant=saved?.grant,let target=followed,
-              let a=WindowLive.activities.first, !Notifications.apns.isEmpty || !activityToken.isEmpty else{return}
+        guard let client=link,let grant=saved?.grant,let target=followed else{return}
+        let name=UserDefaults.standard.string(forKey:"watchName") ?? "Mac"
         do{
             let r=try await client.post(["cmd":"iosWatch","grant":grant,"target":target,
-                "bundle":Bundle.main.bundleIdentifier ?? "","name":a.attributes.name,
+                "bundle":Bundle.main.bundleIdentifier ?? "","name":name,
                 "device":Notifications.apns,"activity":activityToken])
-            if r["ok"] as? Bool==true{watchInfo=activityToken.isEmpty ? "已登记通知":"已登记实时活动"}
-        }catch{watchInfo=error.localizedDescription}
+            webEnabled=r["web"] as? Bool==true
+            if r["ok"] as? Bool==true{watchInfo=webEnabled ? "已关注 · 网页推送":"已登记 Apple 推送"}
+        }catch{webEnabled=false;watchInfo=error.localizedDescription}
     }
     func endWatch()async{
-        tokenTask?.cancel();activityToken="";watchInfo="";lastState=""
+        webEnabled=false;tokenTask?.cancel();activityToken="";watchInfo="";lastState=""
         let old=followed;followed=nil
         UserDefaults.standard.removeObject(forKey:"watch")
         for a in WindowLive.activities{await a.end(nil,dismissalPolicy:.immediate)}
@@ -113,7 +114,7 @@ extension Desk {
     }
     func refreshWatch(_ r:Row) async{
         guard let target=followed else{return}
-        guard let a=WindowLive.activities.first else{await endWatch();return}
+        guard let a=WindowLive.activities.first else{return}
         let row=(r["states"] as? [Row])?.first ?? [:]
         let prompt=(r["dialogs"] as? [Row])?.first{($0["pid"] as? Int)==(target["pid"] as? Int) || $0["system"] as? Bool==true}
         let kind=prompt==nil ? row["state"] as? String ?? "unknown":"approval"

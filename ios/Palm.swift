@@ -9,6 +9,7 @@ import AVFoundation
 struct Home:View{
     @StateObject private var d=Desk()
     @Environment(\.scenePhase) private var phase
+    @State private var webAlerts=false
     @State private var scan=false
     @State private var search=""
     @State private var quit:AppItem?
@@ -39,6 +40,7 @@ struct Home:View{
         .onChange(of:phase){state in
             if state == .background{d.link?.stop();d.ready=false;d.focus="";d.layer.flushAndRemoveImage()}
         }
+        .sheet(isPresented:$webAlerts){WebAlerts(desk:d)}
         .sheet(isPresented:$scan){
             ZStack(alignment:.top){
                 Scanner{code in
@@ -83,6 +85,7 @@ struct Home:View{
         .toolbar{
             ToolbarItem(placement:.navigationBarLeading){Label(d.status,systemImage:"circle.fill").font(.caption).foregroundStyle(.teal)}
             ToolbarItem(placement:.navigationBarTrailing){Menu{
+                Button("后台提醒"){webAlerts=true}
                 Button("刷新应用"){d.home()}
                 if d.followed != nil{Button("取消关注"){Task{await d.endWatch()}}}
                 Button("断开连接",role:.destructive){Task{await d.endWatch();d.disconnect()}}

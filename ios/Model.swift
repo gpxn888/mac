@@ -14,6 +14,7 @@ struct AppItem:Identifiable {
 @MainActor final class Desk:ObservableObject {
     @Published var followed:Row?
     @Published var watchInfo=""
+    var webEnabled=false
     var currentTarget:Row?,tokenTask:Task<Void,Never>?
     var activityToken="",lastState=""
     @Published var saved=Pair.load()
