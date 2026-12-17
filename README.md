@@ -1,8 +1,10 @@
 # mac · 掌桌 PalmDesk
 
-Mac 应用在电脑上运行，Android 客户端通过 USB 接收单窗口 H.264 视频并回传操作，也可以切换到原生控件重排。项目包括 Swift 桌面桥接、Python 本地服务、原生 Android 客户端、浏览器客户端和测试。
+Mac 应用在电脑上运行，Android 客户端通过 USB、局域网或 VPS 免 VPN 中继接收单窗口 H.264 视频并回传操作，也可以切换到原生控件重排。项目包括 Swift 桌面桥接、Python 本地服务、原生 Android 客户端、浏览器客户端和测试。
 
 [全应用方案调研与窗口实测](native/UNIVERSAL.md) · [0.6 设计参考与验证记录](native/RESEARCH.md) · [Android 安装包](https://github.com/gpxn888/mac/releases/latest)
+
+[0.11 免 VPN 连接指南](native/REMOTE.md) · [下载 0.11 预览版](https://github.com/gpxn888/mac/releases/tag/v0.11-preview)
 
 ## 原生版快速启动
 

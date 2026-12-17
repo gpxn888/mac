@@ -30,20 +30,21 @@ func names(_ x:AX)->[String] {
 }
 var catalog=[String:URL]()
 var iconCache=[String:String]()
-func appIcon(_ url:URL)->String{
- if let cached=iconCache[url.path]{return cached}
+func appIcon(_ url:URL,_ size:Int)->String{
+ let key="\(size):"+url.path
+ if let cached=iconCache[key]{return cached}
  let im=ws.icon(forFile:url.path)
- guard let rep=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:112,pixelsHigh:112,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0),let ctx=NSGraphicsContext(bitmapImageRep:rep) else{return ""}
+ guard let rep=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:size,pixelsHigh:size,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0),let ctx=NSGraphicsContext(bitmapImageRep:rep) else{return ""}
  NSGraphicsContext.saveGraphicsState()
  NSGraphicsContext.current=ctx
  ctx.imageInterpolation = .high
- im.draw(in:NSRect(x:0,y:0,width:112,height:112))
+ im.draw(in:NSRect(x:0,y:0,width:CGFloat(size),height:CGFloat(size)))
  NSGraphicsContext.restoreGraphicsState()
  let b=rep.representation(using:.png,properties:[:])?.base64EncodedString() ?? ""
- iconCache[url.path]=b
+ iconCache[key]=b
  return b
 }
-func apps(_ icons:Bool=false)->Row{
+func apps(_ icons:Bool=false,_ compact:Bool=false,_ cached:Set<String>=[])->Row{
  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.025))
  var rows=[Row](), seen=Set<String>()
  func add(_ u:URL){
@@ -51,7 +52,7 @@ func apps(_ icons:Bool=false)->Row{
  let id=b.bundleIdentifier ?? u.path
  guard catalog[id]==nil else{return}
  catalog[id]=u
- rows.append(["id":id,"icon":icons ? appIcon(u):"","name":(FileManager.default.displayName(atPath:u.path) as NSString).deletingPathExtension,"running":NSRunningApplication.runningApplications(withBundleIdentifier:id).count>0])
+ rows.append(["id":id,"icon":icons && !cached.contains(id) ? appIcon(u,compact ? 40:112):"","name":(FileManager.default.displayName(atPath:u.path) as NSString).deletingPathExtension,"running":NSRunningApplication.runningApplications(withBundleIdentifier:id).count>0])
  }
  catalog.removeAll()
  for a in ws.runningApplications where a.activationPolicy == .regular {if let u=a.bundleURL{add(u)}}
@@ -766,7 +767,7 @@ func run(_ q:Row)->Row{
  return screen(q)
  }
  if q["cmd"] as? String=="alerts"{return alerts(q)}
- if q["cmd"] as? String=="apps"{return apps(q["native"] as? Bool == true)}
+ if q["cmd"] as? String=="apps"{return apps(q["native"] as? Bool == true,q["compactIcons"] as? Bool == true,Set(q["cachedIcons"] as? [String] ?? []))}
  if q["cmd"] as? String=="open"{
  guard let id=q["id"] as? String,let u=catalog[id] else{return fail("请刷新应用列表")}
  lastFrame="";activeFilter=nil;visualTargets.removeAll()

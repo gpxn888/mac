@@ -84,13 +84,14 @@ public class Main extends Activity {
   String code=i.getStringExtra("pair");i.removeExtra("pair");
   if(code!=null&&live!=null)releaseWindow();
   if(code!=null&&code.matches("[a-zA-Z0-9_-]{40,50}")){
-   transport=new Transport();linkLabel="USB";profile="usb";
+   retryLink=false;transport=new Transport();linkLabel="USB";profile="usb";
    ++epoch;token="";pendingCode=code;waiting=false;blocking=false;
    request(obj("code",code),d->{token=d.optString("token");pendingCode="";apps=null;icons.clear();
     network=d.optJSONObject("network");
+    getSharedPreferences("route",0).edit().clear().apply();
     try{Transport.save(this,network);}catch(Exception e){toast("设备未能保存配对，请保持掌桌开启");}
     home();});
-  }else if(token.isEmpty()){status.setText("等待配对");offline();}
+  }else if(token.isEmpty()){status.setText("等待配对");offline();if(network!=null)joinRoute(0);}
  }
  void offline(){
   content.removeAllViews();left.setVisibility(View.GONE);stage.setVisibility(View.VISIBLE);foot.removeAllViews();
@@ -114,6 +115,7 @@ public class Main extends Activity {
  void connections(){
   LinearLayout l=panel("连接方式 · "+linkLabel);
   if(network!=null){
+   l.addView(listAction("自动连接 · 局域网优先",v->joinRoute(0)));
    l.addView(listAction("局域网连接",v->join(false)));
    l.addView(listAction("异地连接 · VPS",v->{
     dismiss();
@@ -126,34 +128,61 @@ public class Main extends Activity {
      }).show();
    }));
    l.addView(listAction("忘记网络配对",v->{
-    dismiss();network=null;try{Transport.save(this,null);}catch(Exception ignored){}
+    dismiss();retryLink=false;
+    if(!token.isEmpty()){
+     String auth=token;Transport route=transport;
+     worker.execute(()->{try{post(route,obj("cmd","bye"),auth);}catch(Exception ignored){}});
+    }
+    network=null;try{Transport.save(this,null);}catch(Exception ignored){}
     getSharedPreferences("route",0).edit().clear().apply();
-    if(transport.factory!=null){token="";offline();}
+    ++epoch;blocking=waiting=false;token="";offline();
    }));
   }
-  l.addView(label("USB 连接请在 Mac 启动掌桌原生。首次使用 Wi-Fi 或异地连接，插线运行掌桌网络完成配对。",15,SECOND,false));
+  l.addView(label("USB 连接请在 Mac 启动掌桌原生。首次异地连接，插线运行掌桌异地。之后打开应用自动连接。",15,SECOND,false));
   showPanel(l);
  }
- void join(boolean remote){
+ boolean retryLink;
+ long retryAt;
+ int delay=2;
+ void join(boolean remote){joinRoute(remote?2:1);}
+ void joinRoute(int mode){
   if(network==null||blocking)return;
   dismiss();int ver=++epoch;blocking=waiting=true;
   JSONObject data=network;
-  String host=remote?getSharedPreferences("route",0).getString("host",network.optString("remote")):data.optString("host");
-  status.setText("连接中");
+  String relayHost=getSharedPreferences("route",0).getString("host",data.optString("remote"));
+  status.setText(mode==2?"异地连接中":"连接中");
   worker.execute(()->{
-   try{
-    Transport route=new Transport(host,data.getInt("port"),data.getString("pin"));
-    String credential=post(route,obj("cmd","resume","grant",data.getString("grant")),"").getString("token");
-    handler.post(()->{
-     if(epoch!=ver)return;
-     transport=route;linkLabel=remote?"异地":"局域网";profile=remote?"wan":"usb";
-     token=credential;blocking=waiting=false;apps=null;icons.clear();home();
-    });
-   }catch(Exception e){handler.post(()->{
-    if(epoch!=ver)return;
-    blocking=waiting=false;status.setText("连接失败");toast("请检查网络、中继或重新用 USB 配对");
-   });}
+   for(int i=mode==2?2:1;i<=2;i++){
+    if(i==2&&(mode==1||relayHost.isEmpty()))break;
+    final boolean remote=i==2;
+    try{
+     String host=remote?relayHost:data.getString("host");
+     Transport route=new Transport(host,data.getInt("port"),data.getString("pin"));
+     String credential=post(route,obj("cmd","resume","grant",data.getString("grant")),"").getString("token");
+     handler.post(()->{
+      if(epoch!=ver||isDestroyed())return;
+      transport=route;linkLabel=remote?"异地":"局域网";profile=remote?"wan":"usb";
+      retryLink=false;delay=2;
+      token=credential;blocking=waiting=false;apps=null;if(!remote)icons.clear();home();
+     });
+     return;
+    }catch(Exception ignored){}
+   }
+   handler.post(()->{
+    if(epoch!=ver||isDestroyed())return;
+    blocking=waiting=false;
+    if(token.isEmpty()){
+     retryLink=true;retryAt=SystemClock.elapsedRealtime()+delay*1000L;
+     status.setText(delay+" 秒后重试");delay=Math.min(30,delay*2);
+    }else{status.setText("切换失败");toast("请检查网络、中继或重新用 USB 配对");}
+   });
   });
+ }
+ void recover(){
+  if(live!=null){live.stop();stage.removeView(live);live=null;right.setVisibility(View.VISIBLE);}
+  inputs.clear();id="";token="";apps=null;latest=null;
+  if(alert!=null)alert.dismiss();
+  dismiss();offline();joinRoute(0);
  }
  HttpURLConnection connection(String auth)throws Exception{
   return connection(transport,auth);
@@ -171,8 +200,12 @@ public class Main extends Activity {
  JSONObject post(Transport route,JSONObject q,String auth)throws Exception{
   HttpURLConnection h=connection(route,auth);
   try{
-   try(OutputStream out=h.getOutputStream()){out.write(q.toString().getBytes("UTF-8"));}
+   if("resume".equals(q.optString("cmd")))h.setReadTimeout(4500);
+   byte[] body=q.toString().getBytes("UTF-8");
+   h.setFixedLengthStreamingMode(body.length);
+   try(OutputStream out=h.getOutputStream()){out.write(body);}
    int rc=h.getResponseCode();
+   if(rc==401)return obj("lost",true,"error","配对或连接已过期");
    try(InputStream in=rc>=400?h.getErrorStream():h.getInputStream()){
     ByteArrayOutputStream bytes=new ByteArrayOutputStream();byte[] buf=new byte[16384];int n;
     while((n=in.read(buf))!=-1)bytes.write(buf,0,n);
@@ -188,12 +221,13 @@ public class Main extends Activity {
   waiting=true;final int ver=epoch;String auth=token;
   worker.execute(()->{
    JSONObject r;
-   try{r=post(q,auth);}catch(Exception e){r=obj("error","连接中断，请检查 USB 和 Mac 服务");}
+   try{r=post(q,auth);}catch(Exception e){r=obj("lost",true,"error","连接中断，请检查 Mac 服务");}
    final JSONObject d=r;
    handler.post(()->{
     if(ver!=epoch||isDestroyed())return;
     if(!poll)blocking=false;
     waiting=blocking;
+    if(d.optBoolean("lost")&&network!=null&&!token.isEmpty()&&!blocking){recover();return;}
     if(d.optBoolean("closed")&&!id.isEmpty()){toast(name+" 已退出");home();return;}
     if(d.has("error")){
      if(q.optString("cmd").equals("live")&&live!=null){
@@ -557,6 +591,7 @@ public class Main extends Activity {
  }
 
  void sync(){
+  if(retryLink&&!waiting&&running&&network!=null&&SystemClock.elapsedRealtime()>=retryAt)joinRoute(0);
   if(token.isEmpty()||waiting||!running)return;
   if(live!=null){refreshLive(obj("cmd","live","id",id,"alerts",!isDesktop()&&++livePoll%2==0));return;}
   request(obj("cmd","nativeSync","id",id,"known",last),d->{
@@ -601,7 +636,13 @@ public class Main extends Activity {
   left.setVisibility(View.GONE);stage.setVisibility(View.VISIBLE);content.removeAllViews();
   if(apps!=null){drawApps();return;}
   add(content,label("正在读取 Mac 应用…",17,SECOND,false),-1,-2,0,14);
-  request(obj("cmd","apps"),d->{apps=d.optJSONArray("apps");drawApps();});
+  JSONObject catalog=obj("cmd","apps");
+  if("异地".equals(linkLabel)){
+   JSONArray cached=new JSONArray();
+   for(String key:icons.keySet())if(icons.get(key)!=null&&cached.length()<500)cached.put(key);
+   catalog=obj("cmd","apps","compactIcons",true,"cachedIcons",cached);
+  }
+  request(catalog,d->{apps=d.optJSONArray("apps");drawApps();});
  }
  static final int BLUE=0xff245de4,GRAY=0xfff2f4f8,TINT=0xffe7efff,DARK=0xff172333,SECOND=0xff627084;
  final Map<String,Bitmap> icons=new HashMap<>();
@@ -736,7 +777,7 @@ public class Main extends Activity {
   nav.removeAllViews();stage.setBackgroundColor(GRAY);pad(content,18,10);content.removeAllViews();
   for(int i=0;i<apps.length();i++){
    JSONObject a=apps.optJSONObject(i);String k=a.optString("id");
-   if(!icons.containsKey(k)){byte[] data=android.util.Base64.decode(a.optString("icon"),0);icons.put(k,BitmapFactory.decodeByteArray(data,0,data.length));}
+   if(icons.get(k)==null){byte[] data=android.util.Base64.decode(a.optString("icon"),0);icons.put(k,BitmapFactory.decodeByteArray(data,0,data.length));}
   }
   EditText e=new EditText(this);filter=e;e.setHint("搜索应用");e.setTextColor(DARK);e.setTextSize(16);e.setSingleLine();round(e,WHITE,16,0);pad(e,18,10);add(content,e,-1,dp(50),0,12);
   appList=box(false);content.addView(appList,-1,-2);
