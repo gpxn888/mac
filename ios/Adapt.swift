@@ -25,7 +25,7 @@ extension Desk {
         let request:Row=["cmd":"live","id":id]
         let g=ticket
         var r=try await client.post(request)
-        guard g==ticket,!Task.isCancelled,dialog==nil,!menu,focus.isEmpty,
+        guard g==ticket,!Task.isCancelled,r["childWindow"] as? Bool != true,!menu,focus.isEmpty,
               let win=r["window"] as? Int,viewport.width>100,viewport.height>100 else{return r}
         let layout=r["layout"] as? String ?? "original"
         let key="\(win)-\(Int(viewport.width))-\(Int(viewport.height))-\(autoFit)"

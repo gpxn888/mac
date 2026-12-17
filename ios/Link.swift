@@ -125,7 +125,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     func play(_ id:String,_ stamp:String,_ decoder:DecoderH264,onEnd:@escaping()->Void)throws{
         stop()
         self.decoder=decoder;failed=onEnd
-        stream=session.dataTask(with:try request(["cmd":"video","id":id,"stamp":stamp,"profile":profile]))
+        stream=session.dataTask(with:try request(["cmd":"video","originalUI":true,"id":id,"stamp":stamp,"profile":profile]))
         stream?.resume()
     }
     func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive data:Data){

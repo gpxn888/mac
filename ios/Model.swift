@@ -27,7 +27,8 @@ struct AppItem:Identifiable {
     @Published var focus=""
     @Published var ready=false
     @Published var menu=false
-    @Published var dialog:Row?
+    @Published var pendingApp:AppItem?
+    @Published var childWindow=false
     @Published var aspect:CGFloat=1
     @Published var icons=[String:UIImage]()
     var wanted=Set<String>(),iconJob:Task<Void,Never>?
@@ -39,7 +40,7 @@ struct AppItem:Identifiable {
     var windowWidth:CGFloat=480
     let layer=AVSampleBufferDisplayLayer()
     var fallback:Link?
-    var link:Link?,stamp="",ignored=""
+    var link:Link?,stamp=""
     var input:Task<Void,Never>?
     @Published var ticket=0
     var scrollPending=false
@@ -83,7 +84,7 @@ struct AppItem:Identifiable {
     }
     func reset(){
         viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
-        active=nil;ready=false;stamp="";focus="";dialog=nil;menu=false;fill=autoFit
+        active=nil;ready=false;stamp="";focus="";pendingApp=nil;childWindow=false;menu=false;fill=autoFit
     }
     func useRelay()->Bool{
         guard let relay=fallback else{return false}
@@ -143,13 +144,15 @@ struct AppItem:Identifiable {
                     guard let key=r["stamp"] as? String,let w=r["width"] as? Double,let h=r["height"] as? Double,h>0 else{home();return}
                     if let pid=r["pid"] as? Int,let win=r["window"] as? Int{currentTarget=["id":item.id,"window":win,"pid":pid]}
                     if stamp != key || client.stream==nil{
-                        stamp=key;ready=false;focus="";windowWidth=CGFloat(w);aspect=w/h
+                        if stamp != key{focus=""}
+                        childWindow=r["childWindow"] as? Bool == true
+                        stamp=key;ready=false;windowWidth=CGFloat(w);aspect=w/h
                         let decoder=DecoderH264(layer)
                         decoder.ready={ [weak self] in self?.ready=true }
                         try client.play(item.id,key,decoder){[weak self] in self?.ready=false}
                     }
                 }
-                if !menu {
+                if !menu && (active==nil || followed != nil) {
                     let r=try await client.post(["cmd":"monitor","active":active?.id ?? "","watch":followed.map{[$0]} ?? []])
                     if followed != nil,let failure=r["iosPushError"] as? Int,failure != 0{
                         watchInfo="推送未送达，请检查 Mac 配置（"+String(failure)+"）"
@@ -157,8 +160,10 @@ struct AppItem:Identifiable {
                     await refreshWatch(r)
                     guard generation==ticket,!Task.isCancelled else{return}
                     let events=r["dialogs"] as? [Row] ?? []
-                    if !events.contains(where:{$0["event"] as? String==ignored}){ignored=""}
-                    if dialog==nil,let first=events.first(where:{$0["event"] as? String != ignored}){dialog=first;focus=""}
+                    if active==nil{
+                        let id=events.first(where:{$0["system"] as? Bool != true})?["id"] as? String
+                        if pendingApp?.id != id{pendingApp=apps.first{$0.id==id}}
+                    }
                 }
                 failures=0;recovery=""
             }catch{
@@ -178,24 +183,13 @@ struct AppItem:Identifiable {
             try? await Task.sleep(nanoseconds:850_000_000)
         }
     }
-    func choose(_ key:String?){
-        guard !busy,let client=link else{return}
-        guard let key else{ignored=dialog?["event"] as? String ?? "";dialog=nil;return}
-        busy=true
-        Task{
-            do{
-                let r=try await client.post(["cmd":"monitor","press":key,"active":active?.id ?? "","watch":followed.map{[$0]} ?? []])
-                guard r["ok"] as? Bool==true else{throw Problem("未收到 Mac 确认，请查看原窗口")}
-                busy=false;dialog=nil
-                if let id=r["jump"] as? String,let app=apps.first(where:{$0.id==id}){open(app)}
-            }catch{busy=false;dialog=nil;report(error)}
-        }
-    }
     func touch(_ kind:String,_ args:Row=[:]){
-        guard let item=active,let client=link,ready,!busy,dialog==nil else{return}
+        guard let item=active,let client=link,ready,!busy else{return}
         var q:Row=["cmd":"touch","id":item.id,"stamp":stamp,"kind":kind]
         q.merge(args){_,v in v}
         if kind=="tap"{q["detectEditor"]=true}
+        if kind=="keyboard"{q["manual"]=true}
+        if kind=="type"{q["keyEvents"]=true}
         if ["type","delete","enter","paste"].contains(kind){
             guard !focus.isEmpty else{error="请先点选普通输入框";return}
             q["focus"]=focus
@@ -209,7 +203,6 @@ struct AppItem:Identifiable {
             defer{if kind=="scroll" && ticket==g{scrollPending=false}}
             await previous?.value
             guard ticket==g,stamp==window,ready,!Task.isCancelled else{return}
-            if dialog != nil{return}
             if let f=q["focus"] as? String,f != focus{return}
             do{
                 let r=try await client.post(q)

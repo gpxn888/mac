@@ -26,7 +26,6 @@ struct Home:View{
                 else{catalog}
                 if !d.recovery.isEmpty{Text(d.recovery).font(.caption).padding(8).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
                 if d.busy{ProgressView().padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))}
-                if let r=d.dialog{prompt(r)}
                 if phase == .background{Color(uiColor:.systemBackground).ignoresSafeArea()}
             }
         }
@@ -91,6 +90,11 @@ struct Home:View{
                 if search.isEmpty{group("正在运行",d.apps.filter{$0.running})}
                 group("全部应用",d.apps.filter{search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)})
             }.padding()
+        }.safeAreaInset(edge:.bottom){
+            if let app=d.pendingApp{
+                Button{d.open(app)}label:{Label("查看 "+app.name+" 窗口",systemImage:"macwindow")}
+                    .buttonStyle(.bordered).padding(6).background(.regularMaterial,in:Capsule())
+            }
         }.navigationTitle("掌桌").searchable(text:$search,prompt:"搜索 Mac 应用")
         .toolbar{
             ToolbarItem(placement:.navigationBarLeading){Label(d.status,systemImage:"circle.fill").font(.caption).foregroundStyle(.teal)}
@@ -134,7 +138,7 @@ struct Home:View{
                     .overlay{if !d.ready && d.recovery.isEmpty{ProgressView(d.autoFit ? "正在适配窗口…":"正在连接窗口…")}}
             }
             HStack{
-                Button(d.fill ? "全览":"铺满"){d.fill.toggle()}
+                Button(d.fill && !d.childWindow ? "全览":"铺满"){d.fill.toggle()}.disabled(d.childWindow)
                 Spacer()
                 Button("复制"){d.touch("copy")}
                 Button("粘贴"){paste()}
@@ -158,38 +162,4 @@ struct Home:View{
         }
     }
     func paste(){if let text=UIPasteboard.general.string{d.touch("paste",["text":text])}}
-    func prompt(_ r:Row)->some View{
-        let title=r["title"] as? String ?? ""
-        let lines=r["lines"] as? [String] ?? []
-        let app=d.apps.first{$0.id==r["id"] as? String}
-        return ZStack{
-            Color.black.opacity(0.32).ignoresSafeArea()
-            ViewThatFits(in:.vertical){
-                promptBody(r,title,lines,app)
-                ScrollView{promptBody(r,title,lines,app)}
-            }.padding(20).frame(maxWidth:400).background(.regularMaterial,in:RoundedRectangle(cornerRadius:24)).padding()
-        }
-    }
-    func promptBody(_ r:Row,_ title:String,_ lines:[String],_ app:AppItem?)->some View{
-        VStack(spacing:14){
-            Text(r["source"] as? String ?? "Mac").font(.headline)
-            if !title.isEmpty{Text(title).bold()}
-            if lines.isEmpty && title.isEmpty{Text("Mac 未提供弹窗说明，请先查看原窗口。")}
-            if !lines.isEmpty{Text(lines.joined(separator:"\n")).textSelection(.enabled)}
-            if d.busy{ProgressView("等待 Mac 确认…")}
-            ForEach(r["buttons"] as? [Row] ?? [],id:\.selfKey){b in
-                Button(b["title"] as? String ?? "查看"){d.choose(b["key"] as? String)}.buttonStyle(.borderedProminent)
-            }
-            if let app{
-                Button("查看原窗口"){
-                    d.choose(nil)
-                    if d.active?.id != app.id{d.open(app,focusPID:r["pid"] as? Int,focusWindow:r["window"] as? Int)}
-                }
-            }
-            Button("稍后处理"){d.choose(nil)}
-        }.disabled(d.busy).fixedSize(horizontal:false,vertical:true)
-    }
-}
-extension Dictionary where Key==String,Value==Any{
-    var selfKey:String{self["key"] as? String ?? ""}
 }

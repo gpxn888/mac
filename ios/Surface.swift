@@ -119,8 +119,9 @@ struct Surface:UIViewRepresentable{
     @ObservedObject var desk:Desk
     func makeUIView(context:Context)->Pad{Pad(desk)}
     func updateUIView(_ pad:Pad,context:Context){
-        if pad.ratio != desk.aspect || pad.fill != desk.fill {
-            pad.ratio=desk.aspect;pad.fill=desk.fill;pad.zoom=1;pad.shift = .zero;pad.setNeedsLayout()
+        let fill=desk.fill && !desk.childWindow
+        if pad.ratio != desk.aspect || pad.fill != fill {
+            pad.ratio=desk.aspect;pad.fill=fill;pad.zoom=1;pad.shift = .zero;pad.setNeedsLayout()
         }
         if pad.editorKey != desk.focus{
             if pad.editorKey.isEmpty{pad.savedShift=pad.shift}

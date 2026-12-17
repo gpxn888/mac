@@ -48,7 +48,6 @@ extension Desk {
         if let target=UserDefaults.standard.dictionary(forKey:"watch"),let id=target["id"] as? String,
            let item=apps.first(where:{$0.id==id}),item.running,
            let pid=target["pid"] as? Int,let window=target["window"] as? Int{
-            ignored=""
             open(item,focusPID:pid,focusWindow:window)
         }
     }
