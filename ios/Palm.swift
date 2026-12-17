@@ -9,6 +9,8 @@ import AVFoundation
 struct Home:View{
     @StateObject private var d=Desk()
     @Environment(\.scenePhase) private var phase
+    @StateObject private var transfers=Transfers()
+    @State private var sharing=false
     @State private var webAlerts=false
     @State private var scan=false
     @State private var search=""
@@ -29,7 +31,10 @@ struct Home:View{
                 if phase == .background{Color(uiColor:.systemBackground).ignoresSafeArea()}
             }
         }
-        .tint(.teal)
+        .tint(.blue)
+        .onChange(of:d.connected){connected in
+            if !connected{transfers.job?.cancel();sharing=false;transfers.receipts=[];transfers.result="";transfers.failure=""}
+        }
         .onAppear{Notifications.desk=d;d.returnToWatch()}
         .onOpenURL{url in if url.absoluteString=="palmdesk://watch"{Notifications.pending=true;d.returnToWatch()}}
     }
@@ -43,6 +48,7 @@ struct Home:View{
     }
     var sheets:some View{
         monitoredPage.sheet(isPresented:$webAlerts){WebAlerts(d:d)}
+        .sheet(isPresented:$sharing){TransferSheet(desk:d,model:transfers)}
         .sheet(isPresented:$scan){
             ZStack(alignment:.top){
                 Scanner{code in
@@ -68,8 +74,12 @@ struct Home:View{
         }
     }
     var pairing:some View{
-        VStack(spacing:20){
-            Image(systemName:"macbook.and.iphone").font(.system(size:62)).foregroundStyle(.teal)
+        ScrollView{
+          VStack(spacing:20){
+            Image(systemName:"macbook.and.iphone").font(.system(size:54,weight:.medium))
+                .foregroundStyle(.white).frame(width:112,height:112)
+                .background(LinearGradient(colors:[.cyan,.blue,.indigo],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:28,style:.continuous))
+                .shadow(color:.blue.opacity(0.24),radius:18,y:8)
             Text("掌桌").font(.largeTitle.bold())
             Text(d.status).foregroundStyle(.secondary)
             if let p=d.saved{
@@ -82,14 +92,30 @@ struct Home:View{
                 scan=true
             }}label:{Label("扫描 Mac 配对码",systemImage:"qrcode.viewfinder")}.buttonStyle(.borderedProminent)
             Text("在同一 Wi-Fi 下打开 Mac 上的\n「掌桌 iOS.command」，扫描窗口中的二维码。").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+          }.padding(24).frame(maxWidth:.infinity).padding(.top,64)
         }.disabled(d.busy).controlSize(.large)
+            .background(LinearGradient(colors:[Color.blue.opacity(0.12),Color.clear],startPoint:.top,endPoint:.center).ignoresSafeArea())
     }
     var catalog:some View{
         ScrollView{
-            VStack(alignment:.leading,spacing:18){
-                if search.isEmpty{group("正在运行",d.apps.filter{$0.running})}
-                group("全部应用",d.apps.filter{search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)})
-            }.padding()
+            LazyVStack(alignment:.leading,spacing:24){
+                if search.isEmpty{
+                    transferCard
+                    let running=d.apps.filter{$0.running}
+                    if !running.isEmpty{
+                        VStack(alignment:.leading,spacing:12){
+                            sectionHeading("正在运行",running.count)
+                            ScrollView(.horizontal,showsIndicators:false){
+                                LazyHStack(alignment:.top,spacing:8){
+                                    ForEach(running){app in tile(app).frame(width:78)}
+                                }.padding(.horizontal,8)
+                            }.padding(.vertical,14)
+                                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:24,style:.continuous))
+                        }
+                    }
+                }
+                group(search.isEmpty ? "全部应用":"搜索结果",d.apps.filter{search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)})
+            }.padding(.horizontal,18).padding(.vertical,12)
         }.safeAreaInset(edge:.bottom){
             if let app=d.pendingApp{
                 Button{d.open(app)}label:{Label("查看 "+app.name+" 窗口",systemImage:"macwindow")}
@@ -97,7 +123,7 @@ struct Home:View{
             }
         }.navigationTitle("掌桌").searchable(text:$search,prompt:"搜索 Mac 应用")
         .toolbar{
-            ToolbarItem(placement:.navigationBarLeading){Label(d.status,systemImage:"circle.fill").font(.caption).foregroundStyle(.teal)}
+            ToolbarItem(placement:.navigationBarLeading){HStack(spacing:6){Circle().fill(.green).frame(width:8,height:8);Text(d.status).font(.subheadline.weight(.medium))}}
             ToolbarItem(placement:.navigationBarTrailing){Menu{
                 Button("后台提醒"){webAlerts=true}
                 Button("刷新应用"){d.refreshApps()}
@@ -106,23 +132,67 @@ struct Home:View{
             }label:{Image(systemName:"ellipsis.circle")}}
         }
     }
-    func group(_ title:String,_ apps:[AppItem])->some View{
-        VStack(alignment:.leading,spacing:14){
-            Text(title).font(.headline)
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:74),spacing:8)],spacing:18){
-                ForEach(apps){app in
-                    Button{d.open(app)}label:{
-                        VStack(spacing:5){
-                            Image(uiImage:d.icons[app.id] ?? app.icon ?? UIImage(systemName:"app")!).resizable().interpolation(.high).scaledToFit().frame(width:53,height:53).onAppear{d.iconFor(app.id)}
-                            Text(app.name).font(.caption).lineLimit(1).foregroundStyle(.primary)
-                        }.frame(maxWidth:.infinity)
-                    }.buttonStyle(.plain).contextMenu{
-                        Button("打开应用"){d.open(app)}
-                        if app.running{Button("关闭应用",role:.destructive){quit=app}}
+    var transferCard:some View{
+        Button{sharing=true}label:{
+            HStack(spacing:14){
+                Image(systemName:"arrow.up.arrow.down").font(.title3.bold()).foregroundStyle(.white)
+                    .frame(width:46,height:46).background(.blue.gradient,in:RoundedRectangle(cornerRadius:14,style:.continuous))
+                VStack(alignment:.leading,spacing:5){
+                    Text("传送").font(.headline)
+                    if transfers.running{
+                        ProgressView(value:transfers.progress)
+                    }else{
+                        Text("剪贴板、照片与文件").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
+                Spacer()
+                Image(systemName:"chevron.right").font(.subheadline.bold()).foregroundStyle(.tertiary)
+            }.padding(16).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:24,style:.continuous))
+        }.buttonStyle(.plain)
+    }
+    func sectionHeading(_ title:String,_ count:Int)->some View{
+        HStack(alignment:.firstTextBaseline){
+            Text(title).font(.title3.bold())
+            Text(String(count)).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+        }.padding(.horizontal,4)
+    }
+    func tile(_ app:AppItem)->some View{
+        Button{d.open(app)}label:{
+            VStack(spacing:6){
+                Image(uiImage:d.icons[app.id] ?? app.icon ?? UIImage(systemName:"app")!)
+                    .resizable().interpolation(.high).scaledToFit().frame(width:58,height:58)
+                    .onAppear{d.iconFor(app.id)}
+                Text(app.name).font(.caption).lineLimit(1).minimumScaleFactor(0.82)
+            }.frame(maxWidth:.infinity).contentShape(Rectangle())
+        }.buttonStyle(.plain).contextMenu{
+            Button{d.open(app)}label:{Label("打开应用",systemImage:"arrow.up.forward.app")}
+            if app.running{Button(role:.destructive){quit=app}label:{Label("关闭应用",systemImage:"xmark.circle")}}
+        }
+    }
+    func group(_ title:String,_ apps:[AppItem])->some View{
+        VStack(alignment:.leading,spacing:16){
+            sectionHeading(title,apps.count)
+            if apps.isEmpty{Text("没有匹配的应用").foregroundStyle(.secondary).frame(maxWidth:.infinity).padding()}
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:70),spacing:10)],spacing:22){
+                ForEach(apps){app in tile(app)}
             }
-        }.padding(12).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:22))
+        }
+    }
+    var controls:some View{
+        HStack(spacing:0){
+            Button{d.setFill(!d.fill)}label:{
+                Label(d.fill ? "全览":"铺满",systemImage:d.fill ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")
+                    .frame(maxWidth:.infinity,minHeight:44)
+            }.disabled(!d.ready || d.childWindow)
+            Button{d.touch("copy")}label:{Label("复制",systemImage:"doc.on.doc").frame(maxWidth:.infinity,minHeight:44)}.disabled(!d.ready)
+            PasteButton(payloadType:String.self){items in if let text=items.first{d.touch("paste",["text":text])}}
+                .disabled(!d.ready || d.focus.isEmpty).frame(maxWidth:.infinity,minHeight:44)
+            Button{d.focus="";sharing=true}label:{Label("传送",systemImage:"arrow.up.arrow.down").frame(maxWidth:.infinity,minHeight:44)}
+            Button{if d.focus.isEmpty{d.touch("keyboard")}else{d.focus=""}}label:{
+                Label(d.focus.isEmpty ? "键盘":"收起",systemImage:d.focus.isEmpty ? "keyboard":"keyboard.chevron.compact.down").frame(maxWidth:.infinity,minHeight:44)
+            }.disabled(!d.ready)
+        }.labelStyle(.iconOnly).font(.title3).padding(.horizontal,8).padding(.vertical,2)
+            .background(.regularMaterial,in:Capsule()).padding(.horizontal,12).padding(.top,4)
     }
     func control(_ item:AppItem)->some View{
         VStack(spacing:0){
@@ -140,14 +210,7 @@ struct Home:View{
             .overlay(alignment:.top){
                 if !d.notice.isEmpty{Text(d.notice).font(.callout).padding(10).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
             }
-            HStack{
-                Button(d.fill && !d.childWindow ? "全览":"铺满"){d.setFill(!d.fill)}.disabled(d.childWindow)
-                Spacer()
-                Button("复制"){d.touch("copy")}
-                PasteButton(payloadType:String.self){items in if let text=items.first{d.touch("paste",["text":text])}}.labelStyle(.titleOnly).disabled(d.focus.isEmpty)
-                Spacer()
-                Button(d.focus.isEmpty ? "键盘":"收起"){if d.focus.isEmpty{d.touch("keyboard")}else{d.focus=""}}
-            }.disabled(!d.ready).buttonStyle(.bordered).padding(.horizontal,10)
+            controls
         }.navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
         .toolbar{
             ToolbarItem(placement:.navigationBarLeading){Button{d.home()}label:{Label("返回",systemImage:"chevron.left")}}

@@ -1,0 +1,193 @@
+import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
+import CryptoKit
+
+struct Receipt:Identifiable {
+    let id:String,name:String,size:Int
+}
+
+@MainActor final class Transfers:ObservableObject {
+    @Published var receipts=[Receipt]()
+    @Published var running=false
+    @Published var result="",failure="",current=""
+    @Published var progress=0.0
+    var job:Task<Void,Never>?
+    func start(_ title:String,_ action:@escaping @MainActor () async throws -> String){
+        guard !running else{return}
+        failure="";result="";current=title;progress=0;running=true
+        job=Task{
+            defer{running=false;job=nil}
+            do{result=try await action();UINotificationFeedbackGenerator().notificationOccurred(.success)}
+            catch{failure=Task.isCancelled ? "已取消，已完成的文件保留在 Mac 上":error.localizedDescription}
+        }
+    }
+    func send(_ client:Link,name:String,kind:String,size:Int,read:(Int,Int)throws->Data) async throws {
+        let limit=kind=="file" ? 512*1024*1024:20*1024*1024
+        guard size<=limit else{throw Problem(kind=="file" ? "单个文件不能超过 512 MB":"剪贴板内容超过 20 MB，请改用文件上传")}
+        try Task.checkCancellation()
+        progress=0
+        let reply=try await client.post(["cmd":"transferBegin","name":name,"kind":kind,"size":size])
+        guard let id=reply["transfer"] as? String else{throw Problem("请更新 Mac 端掌桌")}
+        var hash=SHA256(),offset=0
+        do{
+            while offset<size{
+                try Task.checkCancellation()
+                let bytes=try read(offset,min(120*1024,size-offset))
+                guard !bytes.isEmpty else{throw Problem("文件读取中断，请重新选择")}
+                hash.update(data:bytes)
+                let next=try await client.post(["cmd":"transferChunk","transfer":id,"offset":offset,"data":bytes.base64EncodedString()])
+                offset+=bytes.count
+                guard next["offset"] as? Int==offset else{throw Problem("传输进度不一致，请重试")}
+                progress=Double(offset)/Double(size)
+            }
+            try Task.checkCancellation()
+            let digest=hash.finalize().map{String(format:"%02x",$0)}.joined()
+            let done=try await client.post(["cmd":"transferFinish","transfer":id,"sha256":digest])
+            guard done["ok"] as? Bool==true else{throw Problem("Mac 未确认接收")}
+            if let saved=done["name"] as? String{
+                receipts.insert(Receipt(id:id,name:saved,size:size),at:0)
+                receipts=Array(receipts.prefix(20))
+            }
+        }catch{
+            Task{_=try? await client.post(["cmd":"transferCancel","transfer":id])}
+            throw error
+        }
+    }
+    func sendBytes(_ client:Link,_ data:Data,name:String,kind:String="file") async throws {
+        try await send(client,name:name,kind:kind,size:data.count){offset,n in
+            data.subdata(in:offset..<(offset+n))
+        }
+    }
+    func file(_ client:Link,_ url:URL) async throws{
+        let scoped=url.startAccessingSecurityScopedResource()
+        defer{if scoped{url.stopAccessingSecurityScopedResource()}}
+        let info=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
+        guard info.isRegularFile==true,let size=info.fileSize else{throw Problem("请选取普通文件")}
+        let handle=try FileHandle(forReadingFrom:url)
+        defer{try? handle.close()}
+        try await send(client,name:url.lastPathComponent,kind:"file",size:size){_,n in
+            try handle.read(upToCount:n) ?? Data()
+        }
+    }
+    func toMac(_ client:Link){
+        start("正在复制到 Mac"){
+            let board=UIPasteboard.general
+            if let text=board.string,!text.isEmpty{
+                try await self.sendBytes(client,Data(text.utf8),name:"",kind:"text")
+                return "文字已复制到 Mac"
+            }
+            if let image=board.image,let bytes=image.pngData(){
+                try await self.sendBytes(client,bytes,name:"",kind:"image")
+                return "图片已复制到 Mac"
+            }
+            throw Problem("请先在手机上复制文字或图片")
+        }
+    }
+    func fromMac(_ client:Link){
+        start("正在从 Mac 复制"){
+            let change=UIPasteboard.general.changeCount
+            let reply=try await client.post(["cmd":"clipboardRead"])
+            guard let raw=reply["data"] as? String,let bytes=Data(base64Encoded:raw) else{throw Problem("Mac 剪贴板没有可用的文字或图片")}
+            try Task.checkCancellation()
+            guard change==UIPasteboard.general.changeCount else{throw Problem("手机剪贴板已变化，请重试")}
+            if reply["kind"] as? String=="image",let image=UIImage(data:bytes){
+                UIPasteboard.general.image=image
+                return "图片已复制到手机"
+            }
+            guard reply["kind"] as? String=="text",let text=String(data:bytes,encoding:.utf8) else{throw Problem("无法读取剪贴板内容")}
+            UIPasteboard.general.string=text
+            return "文字已复制到手机"
+        }
+    }
+}
+
+struct TransferSheet:View {
+    @ObservedObject var desk:Desk
+    @ObservedObject var model:Transfers
+    @Environment(\.dismiss) private var dismiss
+    @State private var photos=[PhotosPickerItem]()
+    @State private var importing=false
+    var body:some View{
+        NavigationStack{
+            List{
+                if model.running || !model.result.isEmpty || !model.failure.isEmpty{
+                    Section{
+                        if model.running{
+                            VStack(alignment:.leading,spacing:10){
+                                Text(model.current).lineLimit(2)
+                                ProgressView(value:model.progress)
+                            }
+                            Button("取消传送",role:.destructive){model.job?.cancel()}
+                        }else if !model.failure.isEmpty{
+                            Label(model.failure,systemImage:"exclamationmark.circle").foregroundStyle(.orange)
+                        }else{
+                            Label(model.result,systemImage:"checkmark.circle.fill").foregroundStyle(.green)
+                        }
+                    }
+                }
+                if let client=desk.link{
+                    Section{
+                        Button{model.toMac(client)}label:{Label("手机复制到 Mac",systemImage:"desktopcomputer")}
+                        Button{model.fromMac(client)}label:{Label("Mac 复制到手机",systemImage:"iphone")}
+                    } header:{Text("剪贴板")} footer:{Text("仅在点按时传送文字或图片，并替换接收端的剪贴板。")}.disabled(model.running)
+                    Section{
+                        PhotosPicker(selection:$photos,maxSelectionCount:20,matching:.images,preferredItemEncoding:.current){
+                            Label("选择照片",systemImage:"photo.on.rectangle.angled")
+                        }
+                        Button{importing=true}label:{Label("选择文件",systemImage:"folder")}
+                    } header:{Text("发送到 Mac")} footer:{Text("保存到「下载 / 掌桌接收」，单个文件最大 512 MB。传送时请保持掌桌在前台。")}.disabled(model.running)
+                    if !model.receipts.isEmpty{
+                        Section("最近发送"){
+                            ForEach(model.receipts){file in
+                                HStack{
+                                    Image(systemName:"doc.fill").foregroundStyle(.blue)
+                                    VStack(alignment:.leading){
+                                        Text(file.name).lineLimit(1).truncationMode(.middle)
+                                        Text(ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button("复制到 Mac"){
+                                        model.start("正在复制文件"){
+                                            let r=try await client.post(["cmd":"clipboardFile","transfer":file.id])
+                                            guard r["ok"] as? Bool==true else{throw Problem("请在 Mac 下载目录查看文件")}
+                                            return "文件已放入 Mac 剪贴板，可直接粘贴"
+                                        }
+                                    }.buttonStyle(.borderless).font(.footnote)
+                                }
+                            }
+                        }.disabled(model.running)
+                    }
+                }
+            }.navigationTitle("传送").navigationBarTitleDisplayMode(.inline)
+                .toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){dismiss()}}}
+                .fileImporter(isPresented:$importing,allowedContentTypes:[.item],allowsMultipleSelection:true){result in
+                    guard let client=desk.link else{return}
+                    model.start("正在读取文件"){
+                        let urls=try result.get()
+                        for (i,url) in urls.enumerated(){
+                            model.current="\(i+1) / \(urls.count)  "+url.lastPathComponent
+                            try await model.file(client,url)
+                        }
+                        return "已发送 \(urls.count) 个文件"
+                    }
+                }
+                .onChange(of:photos){items in
+                    guard !items.isEmpty,let client=desk.link else{return}
+                    photos=[]
+                    model.start("正在读取照片"){
+                        for (i,item) in items.enumerated(){
+                            try Task.checkCancellation()
+                            model.current="正在发送照片  \(i+1) / \(items.count)"
+                            model.progress=0
+                            guard let bytes=try await item.loadTransferable(type:Data.self) else{throw Problem("无法读取照片，请检查 iCloud 下载状态")}
+                            let ext=item.supportedContentTypes.first(where:{$0.conforms(to:.image)})?.preferredFilenameExtension ?? "img"
+                            let name="IMG_\(Int(Date().timeIntervalSince1970))_\(i+1)."+ext
+                            try await model.sendBytes(client,bytes,name:name)
+                        }
+                        return "已发送 \(items.count) 张照片"
+                    }
+                }
+        }.presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
+    }
+}
