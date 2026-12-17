@@ -62,6 +62,7 @@ extension Pad:UIEditMenuInteractionDelegate {
             UIAction(title:title){[weak self] _ in
                 guard let self,self.desk.stamp==stamp else{return}
                 self.clearSelection()
+                if kind=="pasteMac"{self.desk.pasteMac();return}
                 if kind=="paste"{
                     guard let text=UIPasteboard.general.string,!text.isEmpty else{self.desk.toast("剪贴板中没有文字");return}
                     self.desk.touch(kind,["text":text])
@@ -70,9 +71,10 @@ extension Pad:UIEditMenuInteractionDelegate {
         }
         var items=[action("复制","copy")]
         if !desk.focus.isEmpty{
-            if UIPasteboard.general.hasStrings{items.insert(action("粘贴","paste"),at:endpoints.isEmpty ? 0:1)}
+            if UIPasteboard.general.hasStrings{items.insert(action(desk.macCopy==nil ? "粘贴":"粘贴手机文字","paste"),at:endpoints.isEmpty ? 0:1)}
             items.append(action("全选","selectAll"))
         }
+        if let copy=desk.macCopy{items.insert(action("粘贴"+copy.label,"pasteMac"),at:0)}
         return UIMenu(children:items)
     }
 }

@@ -15,6 +15,17 @@ struct AppItem:Identifiable {
 @MainActor final class Desk:ObservableObject {
     @Published var followed:Row?
     @Published var watchInfo=""
+    @Published var liveInfo=""
+    @Published var macCopy:(token:String,label:String)?
+    func useMacCopy(_ result:Row){
+        guard let token=result["pasteToken"] as? String else{macCopy=nil;return}
+        let label=["image":"图片","file":"文件","text":"文字"][result["kind"] as? String ?? ""] ?? "内容"
+        macCopy=(token,label)
+    }
+    func pasteMac(){
+        guard let value=macCopy else{return}
+        touch("pasteMac",["pasteToken":value.token])
+    }
     var webEnabled=false
     var currentTarget:Row?,tokenTask:Task<Void,Never>?
     var activityToken="",lastState=""
@@ -107,6 +118,7 @@ struct AppItem:Identifiable {
         return true
     }
     func disconnect(){
+        macCopy=nil
         iconJob?.cancel();iconJob=nil;wanted.removeAll();icons.removeAll();reset();link?.close();fallback?.close();fallback=nil;Direct.stop();link=nil;connected=false;apps=[];status="已断开"
     }
     // Navigation is immediate on the phone. Keep host mutations ordered so
@@ -178,6 +190,14 @@ struct AppItem:Identifiable {
                 if let item=active {
                     let r=try await frame(client,item.id)
                     guard generation==ticket,!Task.isCancelled else{return}
+                    if let message=r["waitingWindow"] as? String{
+                        ready=false;focus="";client.stop();layer.flushAndRemoveImage();recovery=message
+                        try await Task.sleep(nanoseconds:200_000_000)
+                        continue
+                    }
+                    if let message=r["missingWindow"] as? String{
+                        home();error=message;return
+                    }
                     guard let key=r["stamp"] as? String,let w=r["width"] as? Double,let h=r["height"] as? Double,h>0 else{home();return}
                     if let pid=r["pid"] as? Int,let win=r["window"] as? Int{currentTarget=["id":item.id,"window":win,"pid":pid]}
                     if stamp != key || client.stream==nil{
@@ -238,6 +258,7 @@ struct AppItem:Identifiable {
         if kind=="tap"{q["detectEditor"]=true}
         if kind=="keyboard"{q["manual"]=true}
         if kind=="type"{q["keyEvents"]=true}
+        if kind=="pasteMac",!focus.isEmpty{q["focus"]=focus}
         if ["type","delete","enter","paste"].contains(kind){
             guard !focus.isEmpty else{error="请先点选普通输入框";return}
             q["focus"]=focus
@@ -260,8 +281,12 @@ struct AppItem:Identifiable {
                     focus=r["focus"] as? String ?? ""
                 }
                 if kind=="context" || kind=="selectText" || kind=="selectAll"{editRequest &+= 1}
+                if kind=="pasteMac"{
+                    if r["expired"] as? Bool==true{macCopy=nil;toast("Mac 剪贴板已改变，请重新复制")}
+                    else{macCopy=nil;toast("已发送 Mac 粘贴操作")}
+                }
                 if kind=="paste"{toast("已发送粘贴操作")}
-                if let s=r["clipboard"] as? String{UIPasteboard.general.string=s;toast("已复制到 iPhone")}
+                if let s=r["clipboard"] as? String{macCopy=nil;UIPasteboard.general.string=s;toast("已复制到 iPhone")}
             }catch{if ticket==g{
                 if ["type","delete","enter","paste"].contains(kind){focus=""}
                 if ["copy","selectText","context"].contains(kind){toast(error.localizedDescription)}else{report(error)}

@@ -65,8 +65,9 @@ extension Desk {
                 let content=ActivityContent(state:state,staleDate:Date().addingTimeInterval(180))
                 let a = (try? WindowLive.request(attributes:attributes,content:content,pushType:.token)) ??
                         (try? WindowLive.request(attributes:attributes,content:content,pushType:nil))
-                if let a{observeToken(a)}
-            }
+                if let a{liveInfo="实时活动已启动";observeToken(a)}
+                else{liveInfo="实时活动启动失败，请检查安装包扩展"}
+            }else{liveInfo="请在系统设置中允许掌桌实时活动"}
             await registerWatch()
             if !webEnabled,(try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound,.badge]))==true{
                 UIApplication.shared.registerForRemoteNotifications()
@@ -87,7 +88,8 @@ extension Desk {
         guard let target=UserDefaults.standard.dictionary(forKey:"watch"),
               let expiry=UserDefaults.standard.object(forKey:"watchExpires") as? Date,expiry>Date() else{return}
         followed=target
-        if let a=WindowLive.activities.first{observeToken(a)}
+        if let a=WindowLive.activities.first{liveInfo="实时活动已启动";observeToken(a)}
+        else{liveInfo="实时活动已结束，请点铃铛重新关注"}
         Task{await registerWatch();if !webEnabled{UIApplication.shared.registerForRemoteNotifications()}}
     }
     func registerWatch()async{
@@ -102,7 +104,7 @@ extension Desk {
         }catch{webEnabled=false;watchInfo=error.localizedDescription}
     }
     func endWatch()async{
-        webEnabled=false;tokenTask?.cancel();activityToken="";watchInfo="";lastState=""
+        liveInfo="";webEnabled=false;tokenTask?.cancel();activityToken="";watchInfo="";lastState=""
         let old=followed;followed=nil
         UserDefaults.standard.removeObject(forKey:"watch")
         for a in WindowLive.activities{await a.end(nil,dismissalPolicy:.immediate)}
@@ -113,7 +115,10 @@ extension Desk {
     }
     func refreshWatch(_ r:Row) async{
         guard let target=followed else{return}
-        guard let a=WindowLive.activities.first else{return}
+        guard let a=WindowLive.activities.first else{
+            if liveInfo=="实时活动已启动"{liveInfo="实时活动已结束，请点铃铛重新关注"}
+            return
+        }
         let row=(r["states"] as? [Row])?.first ?? [:]
         let prompt=(r["dialogs"] as? [Row])?.first{($0["pid"] as? Int)==(target["pid"] as? Int) || $0["system"] as? Bool==true}
         let kind=prompt==nil ? row["state"] as? String ?? "unknown":"approval"

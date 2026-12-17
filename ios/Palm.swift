@@ -185,8 +185,19 @@ struct Home:View{
                     .frame(maxWidth:.infinity,minHeight:44)
             }.disabled(!d.ready || d.childWindow)
             Button{d.touch("copy")}label:{Label("复制",systemImage:"doc.on.doc").frame(maxWidth:.infinity,minHeight:44)}.disabled(!d.ready)
-            PasteButton(payloadType:String.self){items in if let text=items.first{d.touch("paste",["text":text])}}
-                .disabled(!d.ready || d.focus.isEmpty).frame(maxWidth:.infinity,minHeight:44)
+            if let copy=d.macCopy{
+                Button{d.pasteMac()}label:{
+                    VStack(spacing:1){
+                        Image(systemName:copy.label=="图片" ? "photo.fill":"doc.on.clipboard.fill")
+                        Text("粘贴"+copy.label).font(.caption2)
+                    }.frame(maxWidth:.infinity,minHeight:44)
+                }.disabled(!d.ready).contextMenu{
+                    Button("改用手机剪贴板"){d.macCopy=nil}
+                }
+            }else{
+                PasteButton(payloadType:String.self){items in if let text=items.first{d.touch("paste",["text":text])}}
+                    .disabled(!d.ready || d.focus.isEmpty).frame(maxWidth:.infinity,minHeight:44)
+            }
             Button{d.focus="";sharing=true}label:{Label("传送",systemImage:"arrow.up.arrow.down").frame(maxWidth:.infinity,minHeight:44)}
             Button{if d.focus.isEmpty{d.touch("keyboard")}else{d.focus=""}}label:{
                 Label(d.focus.isEmpty ? "键盘":"收起",systemImage:d.focus.isEmpty ? "keyboard":"keyboard.chevron.compact.down").frame(maxWidth:.infinity,minHeight:44)
@@ -196,7 +207,7 @@ struct Home:View{
     }
     func control(_ item:AppItem)->some View{
         VStack(spacing:0){
-            if d.followed != nil{Text(d.watchInfo).font(.caption).foregroundStyle(.secondary)}
+            if d.followed != nil{Text([d.liveInfo,d.watchInfo].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)}
             GeometryReader{geo in
                 Surface(desk:d)
                     .onAppear{d.viewport=geo.size}
@@ -216,7 +227,7 @@ struct Home:View{
             ToolbarItem(placement:.navigationBarLeading){Button{d.home()}label:{Label("返回",systemImage:"chevron.left")}}
             ToolbarItem(placement:.navigationBarTrailing){Menu{
                 Button(d.autoFit ? "恢复原始窗口":"按手机屏幕适配"){d.autoFit.toggle();d.focus="";d.fill=d.autoFit;d.fitKey=""}
-                Button("关注当前窗口"){d.startWatch()}.disabled(!d.ready)
+                Button(d.followed==nil ? "关注当前窗口":"重新关注当前窗口"){d.startWatch()}.disabled(!d.ready)
                 if d.followed != nil{Button("取消关注"){Task{await d.endWatch()}}}
                 Button("重连"){d.link?.stop();d.ready=false}
             }label:{Image(systemName:d.followed==nil ? "bell":"bell.fill")}}
