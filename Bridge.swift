@@ -554,6 +554,7 @@ struct TextFocus {
  let pid:pid_t
  let stamp:String
  let field:AX
+ let manual:Bool
  let key=UUID().uuidString
 }
 var inputFocus:TextFocus?
@@ -589,20 +590,34 @@ func caretLine(_ field:AX)->CGRect?{
  let line=CGRect(x:container.minX,y:box.minY,width:container.width,height:box.height)
  return line.insetBy(dx:0,dy:-max(10,box.height)).intersection(container)
 }
-func armEditor(_ pid:pid_t,_ w:AppWindow,_ point:CGPoint?,_ desktop:Bool)->Row {
+func allowsInput(_ field:AX,_ manual:Bool)->Bool{
+ if ordinaryEditor(field){return true}
+ guard manual, !str(field,"AXSubrole").contains("Secure"),
+       get(field,"AXProtectedContent") as? Bool != true,
+       get(field,"AXFocused") as? Bool == true else{return false}
+ return ["AXWebArea","AXGroup","AXScrollArea"].contains(role(field))
+}
+func matchesCanvas(_ rect:CGRect,_ w:AppWindow,_ pid:pid_t,_ desktop:Bool,_ original:Bool)->Bool{
+ if desktop{return rect.intersects(w.rect)}
+ let bounds=w.rect.insetBy(dx:-1,dy:-1)
+ if bounds.contains(rect) && rect.insetBy(dx:-1,dy:-1).contains(w.rect){return true}
+ guard original,bounds.contains(rect),let front=windowsFor(pid).first else{return false}
+ return front.number != w.number && front.rect.equalTo(rect)
+}
+func armEditor(_ pid:pid_t,_ w:AppWindow,_ point:CGPoint?,_ desktop:Bool,original:Bool=false,manual:Bool=false)->Row {
  inputFocus=nil
  let app=AXUIElementCreateApplication(pid)
  AXUIElementSetMessagingTimeout(app,0.15)
  guard ws.frontmostApplication?.processIdentifier==pid,
  let rawWin=get(app,"AXFocusedWindow"),CFGetTypeID(rawWin as CFTypeRef)==AXUIElementGetTypeID(),
- let rect=axBox(rawWin as! AX),desktop ? rect.intersects(w.rect):rect.equalTo(w.rect),
+ let rect=axBox(rawWin as! AX),matchesCanvas(rect,w,pid,desktop,original),
  let raw=get(app,"AXFocusedUIElement"),CFGetTypeID(raw as CFTypeRef)==AXUIElementGetTypeID() else{return [:]}
  let field=raw as! AX
- guard ordinaryEditor(field) else{return [:]}
+ guard allowsInput(field,manual) else{return [:]}
  if let pos=point{
   guard axBox(field)?.insetBy(dx:-3,dy:-3).contains(pos)==true || caretLine(field)?.contains(pos)==true || editorAt(pos,pid).map({CFEqual($0,field)})==true else{return [:]}
  }
- let focus=TextFocus(pid:pid,stamp:w.stamp,field:field)
+ let focus=TextFocus(pid:pid,stamp:w.stamp,field:field,manual:manual)
  inputFocus=focus
  var data:Row=["focus":focus.key,"editable":true]
  if let b=axBox(field){
@@ -619,6 +634,14 @@ func rangeIndex(_ field:AX,_ p:CGPoint)->Int?{
  let raw=raw,CFGetTypeID(raw)==AXValueGetTypeID(),AXValueGetValue(raw as! AXValue,.cfRange,&r),r.location>=0 else{return nil}
  return r.location
 }
+// Some AppKit panels report layer zero. Keep the containing window as the
+// video canvas so opening a picker does not start a new resize transaction.
+func canvas(_ windows:[AppWindow],_ original:Bool)->AppWindow?{
+ guard let front=windows.first,original else{return windows.first}
+ return windows.dropFirst().first{parent in
+  parent.rect.contains(front.rect) && parent.rect.width*parent.rect.height > front.rect.width*front.rect.height*1.2
+ } ?? front
+}
 func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=false,desktop:Bool=false)->Row{
  guard AXIsProcessTrusted() else{return fail("请先授予辅助功能权限")}
  guard nativePoint || (lastFrame==w.stamp && q["stamp"] as? String==lastFrame && Date().timeIntervalSince(lastTime)<4) else{return fail("窗口位置已变，请再点一次")}
@@ -628,22 +651,22 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  a.activate(options:[])
  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.13))
  }
- guard ws.frontmostApplication?.processIdentifier==pid,desktop || windowsFor(pid).first?.stamp==w.stamp else{return fail("请等待目标窗口回到前台")}
+ guard ws.frontmostApplication?.processIdentifier==pid,desktop || canvas(windowsFor(pid),q["originalUI"] as? Bool==true)?.stamp==w.stamp else{return fail("请等待目标窗口回到前台")}
  let kind=q["kind"] as? String ?? ""
  if let key=q["focus"] as? String{
   let ax=AXUIElementCreateApplication(pid)
   guard let focus=inputFocus,focus.key==key,focus.pid==pid,focus.stamp==w.stamp,
-   let f=get(ax,"AXFocusedUIElement"),CFEqual(f as CFTypeRef,focus.field),ordinaryEditor(focus.field)
+   let f=get(ax,"AXFocusedUIElement"),CFEqual(f as CFTypeRef,focus.field),allowsInput(focus.field,focus.manual)
    else{return fail("输入位置已改变，请重新点选")}
  }
  if kind=="keyboard"{
-  let result=armEditor(pid,w,nil,desktop)
+  let result=armEditor(pid,w,nil,desktop,original:q["originalUI"] as? Bool==true,manual:q["manual"] as? Bool==true)
   return result.isEmpty ? fail("请先点选 Mac 的普通输入框"):result
  }
  if q["native"] as? Bool==true,["copy","paste","selectAll","undo","enter","escape","left","arrowRight","up","down","pageUp","pageDown","tab"].contains(kind){
   let ax=AXUIElementCreateApplication(pid)
   guard let win=get(ax,"AXFocusedWindow"),CFGetTypeID(win as CFTypeRef)==AXUIElementGetTypeID(),
-        let bounds=axBox(win as! AX),desktop ? w.rect.intersects(bounds) : bounds.equalTo(w.rect),
+        let bounds=axBox(win as! AX),matchesCanvas(bounds,w,pid,desktop,q["originalUI"] as? Bool==true),
         let item=get(ax,"AXFocusedUIElement"),CFGetTypeID(item as CFTypeRef)==AXUIElementGetTypeID()
         else{return fail("先在目标窗口点选输入位置")}
   let field=item as! AX
@@ -674,16 +697,16 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  let ax=AXUIElementCreateApplication(pid)
  guard let item=get(ax,"AXFocusedUIElement"),CFGetTypeID(item as CFTypeRef)==AXUIElementGetTypeID() else{return fail("请先点击窗口内的输入框")}
  let field=item as! AX
- guard ordinaryEditor(field) else{return fail("请先点击普通输入框")}
+ guard allowsInput(field,q["focus"] != nil && inputFocus?.manual==true) else{return fail("请先点击普通输入框")}
  let text=q["text"] as? String ?? ""
  guard kind=="delete" || (!text.isEmpty && text.utf16.count<=1500 && !text.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)})) else{return fail("请输入 1500 字符以内的单行文字")}
  guard let win=get(ax,"AXFocusedWindow"),CFGetTypeID(win as CFTypeRef)==AXUIElementGetTypeID(),
-       let bounds=axBox(win as! AX),desktop ? w.rect.intersects(bounds) : (abs(bounds.minX-w.rect.minX)<3 && abs(bounds.minY-w.rect.minY)<3),
+       let bounds=axBox(win as! AX),matchesCanvas(bounds,w,pid,desktop,q["originalUI"] as? Bool==true),
        let focus=get(ax,"AXFocusedUIElement"),CFEqual(focus as CFTypeRef,field),
        ws.frontmostApplication?.processIdentifier==pid else{return fail("焦点已改变，请重新点选输入框")}
  // A terminal consumes DOM input events. AXSelectedText can report success
  // without triggering one. Send a single Unicode key event pair instead.
- if kind=="type" && caretLine(field)==nil{
+ if kind=="type" && q["keyEvents"] as? Bool != true && caretLine(field)==nil{
     var writable=DarwinBoolean(false)
     if AXUIElementIsAttributeSettable(field,kAXSelectedTextAttribute as CFString,&writable) == .success,writable.boolValue{
         let rc=AXUIElementSetAttributeValue(field,kAXSelectedTextAttribute as CFString,text as CFString)
@@ -705,30 +728,37 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  return CGPoint(x:w.rect.minX+min(w.rect.width-1,x*w.rect.width),y:w.rect.minY+min(w.rect.height-1,y*w.rect.height))
  }
  guard let start=point(q) else{return fail("坐标超出窗口")}
+ var destination=w.number
+ let originalUI=q["originalUI"] as? Bool==true
  func hit(_ pt:CGPoint)->Bool{
  if desktop{return w.rect.contains(pt)}
  let list=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [Row] ?? []
  let top=list.first{entry in
- guard let layer=entry["kCGWindowLayer"] as? Int,layer>=0,layer<20,let b=entry["kCGWindowBounds"] as? Row,let bounds=CGRect(dictionaryRepresentation:b as CFDictionary),bounds.contains(pt),(entry["kCGWindowAlpha"] as? Double ?? 1)>0 else{return false}
+ guard let layer=entry["kCGWindowLayer"] as? Int,layer>=0,(layer<20 || (originalUI && layer<=101 && entry["kCGWindowOwnerPID"] as? Int32==pid)),let b=entry["kCGWindowBounds"] as? Row,let bounds=CGRect(dictionaryRepresentation:b as CFDictionary),bounds.contains(pt),(entry["kCGWindowAlpha"] as? Double ?? 1)>0 else{return false}
  return true
  }
- guard top?["kCGWindowNumber"] as? UInt32==w.number else{return false}
+ guard let number=top?["kCGWindowNumber"] as? UInt32,
+       number==w.number || (originalUI && top?["kCGWindowOwnerPID"] as? Int32==pid) else{return false}
+ if pt==start{destination=number}
+ else if number != destination{return false}
  var item:AX?,owner:pid_t=0
  if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(pt.x),Float(pt.y),&item) == .success,let item=item{
  AXUIElementGetPid(item,&owner)
- return owner==pid
+ if owner==pid{return true}
+ // AppKit file pickers have a system AX service inside the host's CG window.
+ return originalUI && NSRunningApplication(processIdentifier:owner)?.bundleIdentifier?.lowercased()=="com.apple.appkit.xpc.openandsavepanelservice"
  }
  return false
  }
- guard hit(start) else{return fail("目标位置被其他窗口遮挡，请再试")}
+ guard hit(start) else{return fail("无法确认点击位置，请检查 Mac 前台窗口后重试")}
  let right=kind=="right"
  func mouse(_ t:CGEventType,_ p:CGPoint,_ n:Int64=1){
  let ev=CGEvent(mouseEventSource:nil,mouseType:t,mouseCursorPosition:p,mouseButton:right ? .right:.left)
  ev?.flags=[]
  ev?.setIntegerValueField(.mouseEventClickState,value:n)
  if !desktop{
- ev?.setIntegerValueField(.mouseEventWindowUnderMousePointer,value:Int64(w.number))
- ev?.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,value:Int64(w.number))
+ ev?.setIntegerValueField(.mouseEventWindowUnderMousePointer,value:Int64(destination))
+ ev?.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,value:Int64(destination))
  }
  ev?.post(tap:.cghidEventTap)
  }
@@ -736,7 +766,7 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
   guard editorAt(start,pid) != nil else{return [:]}
   mouse(.mouseMoved,start,0);mouse(.leftMouseDown,start);mouse(.leftMouseUp,start)
   RunLoop.current.run(until:Date(timeIntervalSinceNow:0.07))
-  return armEditor(pid,w,start,desktop)
+  return armEditor(pid,w,start,desktop,original:originalUI)
  }
  if kind=="selectText"{
   guard let target=q["end"] as? Row,let end=point(target),hit(end) else{return fail("请在同一个窗口内选择")}
@@ -776,10 +806,10 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  if kind=="double"{usleep(60000);mouse(.leftMouseDown,start,2);mouse(.leftMouseUp,start,2)}
  if q["detectEditor"] as? Bool==true && (kind=="tap" || kind=="double"){
   RunLoop.current.run(until:Date(timeIntervalSinceNow:0.065))
-  let first=armEditor(pid,w,start,desktop)
+  let first=armEditor(pid,w,start,desktop,original:originalUI)
   if !first.isEmpty{return first}
   RunLoop.current.run(until:Date(timeIntervalSinceNow:0.11))
-  return armEditor(pid,w,start,desktop)
+  return armEditor(pid,w,start,desktop,original:originalUI)
  }
  }
  return [:]
@@ -838,7 +868,7 @@ func mirror(_ q:Row)->Row{
  guard let a=current,a.bundleIdentifier==q["id"] as? String,!a.isTerminated else{return fail("应用已关闭，请返回重开")}
  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.002))
  let windows=windowsFor(a.processIdentifier)
- guard let w=windows.first else{return fail("没有可见窗口，请在 Mac 展开窗口")}
+ guard let w=canvas(windows,q["originalUI"] as? Bool==true) else{return fail("没有可见窗口，请在 Mac 展开窗口")}
  if q["cmd"] as? String=="live"{
  guard CGPreflightScreenCaptureAccess() else{return fail("请授予 Mac 屏幕录制权限，或切换到控件模式")}
  if q["dimensions"] as? Bool==true{

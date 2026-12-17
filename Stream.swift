@@ -44,6 +44,7 @@ func packet(_ sample:CMSampleBuffer){
  }
 }
 final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
+ private let matte=CGColor(gray:0.96,alpha:1)
  var encoder:VTCompressionSession?
  var stream:SCStream?
  let queue=DispatchQueue(label:"screen")
@@ -67,8 +68,13 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
   VTCompressionSessionEncodeFrame(enc,imageBuffer:image,presentationTimeStamp:stamp,duration:.invalid,frameProperties:opts,sourceFrameRefcon:nil,infoFlagsOut:nil)
   tune(rateLimit)
  }
- func start(_ filter:SCContentFilter,_ frame:CGRect,_ maxSide:Int,_ fps:Int,_ rate:Int){
+ func start(_ filter:SCContentFilter,_ frame:CGRect,_ maxSide:Int,_ fps:Int,_ rate:Int,source:CGRect?=nil){
   let cfg=SCStreamConfiguration()
+  if let source{
+   cfg.sourceRect=source
+   cfg.backgroundColor=matte
+   if #available(macOS 14.2,*){cfg.includeChildWindows=true}
+  }
   let scale=min(CGFloat(filter.pointPixelScale),CGFloat(maxSide)/max(frame.width,frame.height))
   cfg.width=max(16,Int(frame.width*scale)/2*2)
   cfg.height=max(16,Int(frame.height*scale)/2*2)
@@ -133,6 +139,15 @@ SCShareableContent.getExcludingDesktopWindows(true,onScreenWindowsOnly:true){lis
   return
  }
  guard let w=list?.windows.first(where:{$0.windowID==args[1] && $0.owningApplication?.processID==Int32(args[0])}) else{exit(3)}
+ // Keep popovers, sheets and floating panels in their original positions.
+ // Restrict capture to the selected process and crop in display-local points.
+ if CommandLine.arguments.contains("--app-ui"),let app=w.owningApplication,
+    let screen=list?.displays.first(where:{$0.frame.contains(w.frame)}){
+  let filter=SCContentFilter(display:screen,including:[app],exceptingWindows:[])
+  let crop=w.frame.offsetBy(dx:-screen.frame.minX,dy:-screen.frame.minY)
+  encoder.start(filter,w.frame,args[2],args[3],args[4],source:crop)
+  return
+ }
  encoder.start(SCContentFilter(desktopIndependentWindow:w),w.frame,args[2],args[3],args[4])
 }
 RunLoop.main.run()

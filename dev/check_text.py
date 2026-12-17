@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as tmp:
             f=send('tap',x=.25,y=.11,detectEditor=True)
             assert f.get('editable'),f.get('error')
             for part in ['Hello','掌桌','🙂']:
-                assert not send('type',text=part,focus=f['focus'])
+                assert not send('type',text=part,keyEvents=True,focus=f['focus'])
             time.sleep(.1)
             assert not send('selectAll',focus=f['focus'])
             time.sleep(.1)
@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert send('context',x=.3,y=.76).get('editable')
             assert 'error' in send('type',text='blocked',focus=f['focus'])
             assert 'editable' not in send('tap',x=.3,y=.9,detectEditor=True)
-            assert 'error' in send('keyboard')
+            assert 'error' in send('keyboard',manual=True)
             print('Focus and password guards OK')
             assert 'error' in call('quit',id=bid,pid=-1,fromHome=True)
             assert call('quit',id=bid,pid=proc.pid,fromHome=True).get('quitting')

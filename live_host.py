@@ -26,6 +26,8 @@ class LiveHost:
             self.end_video()
         self.stamp=d.get('stamp')
         if self.display and self.display.poll() is not None:self.display=None
+        if self.display and (d['pid'],d['window'])!=self.target:
+            d['childWindow']=True
         d['virtual']=bool(self.display)
         d['layout']=self.layout if self.display else 'original'
         return d
@@ -101,6 +103,8 @@ class LiveHost:
             limits=PROFILES.get(q.get('profile'),PROFILES['usb'])
             adaptive=q.get('profile') in ('direct','remote') and q.get('adaptive') is True
             args=['./stream',str(d['pid']),str(d['window']),*map(str,limits)]
+            if d['pid'] and q.get('originalUI') is True:
+                args.append('--app-ui')
             if adaptive:
                 args.append('--adaptive')
                 if q.get('hevc') is True:args.append('--hevc')

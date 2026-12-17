@@ -134,8 +134,11 @@ class Handler(BaseHTTPRequestHandler):
    if native and cmd=='monitor':
     with lock:
      if not identify(auth):return self.reply({},401)
+     mobile=identify(auth)=='ios'
      q['_session']=auth
     result=monitor(q)
+    if mobile and q.get('active') and not q.get('press'):
+     result['dialogs']=[item for item in result.get('dialogs',[]) if item.get('id')!=q['active']]
     if secure and push and push.current and q.get('watch'):
      result['iosPushError']=push.failure
     return self.reply(result)
@@ -149,7 +152,8 @@ class Handler(BaseHTTPRequestHandler):
     def authorize():
      if owner and identify(auth)==owner:
       if (q.get('id')=='@desktop')!=desktop:return None
-      return rpc(dict(cmd='live',id=q.get('id'),native=True))
+      q['originalUI']=owner=='ios'
+      return rpc(dict(cmd='live',id=q.get('id'),native=True,originalUI=owner=='ios'))
     return live.serve(self,q,authorize)
    with lock:
     now=time.monotonic()
@@ -208,13 +212,17 @@ class Handler(BaseHTTPRequestHandler):
      if q.get('cmd') in ('live','touch') and (q.get('id')=='@desktop')!=desktop:return self.reply({},403)
      if q.get('cmd') not in ('nativeSync','apps','icons','appState','open','action','alerts','quit','menu','visual','live','touch','cycle'):return self.reply({},400)
      q['native']=True
+     if cmd=='touch':
+      q['originalUI']=role=='ios'
+      if role=='ios' and q.get('kind')=='type':q['keyEvents']=True
+      if role=='ios' and q.get('kind')=='keyboard':q['manual']=True
      q['mirror']=q.get('cmd')=='open' and q.get('picture') is True
      if q.get('cmd')=='live' and q.get('dimensions') is True:
       return self.reply(rpc(dict(cmd='live',id=q.get('id'),dimensions=True)))
      if q.get('cmd')=='live' and q.get('regions') is True:
       return self.reply(rpc(dict(cmd='live',id=q.get('id'),regions=True)))
      if q.get('cmd')=='live':
-      d=rpc(dict(cmd='live',id=q.get('id'),native=True))
+      d=rpc(dict(cmd='live',id=q.get('id'),native=True,originalUI=owner=='ios'))
       if 'error' in d or d.get('closed'):
        live.stop()
        return self.reply(d)
@@ -223,7 +231,7 @@ class Handler(BaseHTTPRequestHandler):
         if q.get('stamp')!=d.get('stamp'):return self.reply({'error':'窗口已变化，请重新选择'})
         if not live.move(d,q):return self.reply({'error':'窗口或显示器不支持此次调整，请检查 Mac 窗口状态'})
        else:live.stop()
-       d=rpc(dict(cmd='live',id=q.get('id'),native=True))
+       d=rpc(dict(cmd='live',id=q.get('id'),native=True,originalUI=owner=='ios'))
       if q.get('alerts') and not desktop:
        popup=rpc(dict(cmd='alerts',native=True,quick=True))
        if popup:d['popup']=popup
