@@ -48,17 +48,39 @@ final class Pad:UIView {
     var ratio:CGFloat=1,fill=false,zoom:CGFloat=1,shift=CGPoint.zero,start=CGPoint.zero,initial=""
     var editorKey="",revealEditor=false
     var savedShift=CGPoint.zero
+    lazy var edit=UIEditMenuInteraction(delegate:self)
+    var presented=0
+    var handles=[UIView(),UIView()]
+    var endpoints=[CGPoint]()
+    var adjusting:Int?
+    var menuPoint=CGPoint(x:0.5,y:0.5)
+    var pendingMenu=false,previewPending=false
+    var lastPreview:TimeInterval=0
     init(_ desk:Desk){
-        self.desk=desk;super.init(frame:.zero)
+        self.desk=desk;presented=desk.editRequest;super.init(frame:.zero)
         desk.layer.videoGravity = .resize
         desk.layer.masksToBounds=true
         clipsToBounds=true;isMultipleTouchEnabled=true;layer.addSublayer(desk.layer)
         keyboard.desk=desk;keyboard.backgroundColor = .secondarySystemBackground
         addSubview(keyboard)
+        addInteraction(edit)
+        for handle in handles{
+            handle.backgroundColor = .systemBlue
+            handle.bounds=CGRect(x:0,y:0,width:13,height:13)
+            handle.layer.cornerRadius=6.5
+            handle.layer.borderWidth=1;handle.layer.borderColor=UIColor.white.cgColor
+            handle.isUserInteractionEnabled=false;handle.isHidden=true
+            addSubview(handle)
+        }
+        let back=UIScreenEdgePanGestureRecognizer(target:self,action:#selector(goBack))
+        back.edges = .left
+        addGestureRecognizer(back)
         let long=UILongPressGestureRecognizer(target:self,action:#selector(hold))
         let single=UITapGestureRecognizer(target:self,action:#selector(tap))
         single.require(toFail:long)
         let drag=UIPanGestureRecognizer(target:self,action:#selector(movePad))
+        long.minimumPressDuration=0.36
+        drag.require(toFail:back)
         drag.maximumNumberOfTouches=2
         addGestureRecognizer(single);addGestureRecognizer(long);addGestureRecognizer(drag)
         addGestureRecognizer(UIPinchGestureRecognizer(target:self,action:#selector(pinch)))
@@ -84,6 +106,8 @@ final class Pad:UIView {
         desk.layer.cornerRadius=min(36,ceil(20*width/max(1,desk.windowWidth))+2)
         desk.layer.frame=CGRect(x:(w-width)/2+shift.x,y:(h-height)/2+shift.y,width:width,height:height)
         CATransaction.commit()
+        updateHandles()
+        if pendingMenu{pendingMenu=false;presentEdit()}
         keyboard.frame=CGRect(x:0,y:h-1,width:1,height:1)
     }
     func point(_ p:CGPoint)->Row?{
@@ -92,19 +116,43 @@ final class Pad:UIView {
         return ["x":(p.x-f.minX)/f.width,"y":(p.y-f.minY)/f.height]
     }
     @objc func tap(_ g:UITapGestureRecognizer){
+        clearSelection()
         if let p=point(g.location(in:self)){desk.touch("tap",p)}
+    }
+    @objc func goBack(_ g:UIScreenEdgePanGestureRecognizer){
+        if g.state == .ended && (g.translation(in:self).x>65 || g.velocity(in:self).x>420){desk.home()}
     }
     @objc func hold(_ g:UILongPressGestureRecognizer){
         let p=g.location(in:self)
-        if g.state == .began{start=p;initial=desk.stamp}
-        if g.state == .ended,initial==desk.stamp,var q=point(start),let end=point(p){
-            q["end"]=end
-            desk.touch(hypot(p.x-start.x,p.y-start.y)>8 ? "selectText":"context",q)
+        if g.state == .began{
+            guard desk.ready,let origin=normalized(p) else{return}
+            clearSelection();start=p;initial=desk.stamp;menuPoint=origin
+            UIImpactFeedbackGenerator(style:.light).impactOccurred()
+        }
+        guard initial==desk.stamp,let end=normalized(p),let origin=normalized(start) else{return}
+        if g.state == .cancelled{clearSelection();return}
+        if hypot(p.x-start.x,p.y-start.y)>7 || !endpoints.isEmpty{
+            endpoints=[origin,end];updateHandles();previewSelection()
+        }
+        if g.state == .ended{
+            if endpoints.isEmpty{desk.touch("context",coords(origin))}
+            else{commitSelection()}
         }
     }
     @objc func movePad(_ g:UIPanGestureRecognizer){
         let delta=g.translation(in:self)
-        if g.state == .began{start=g.location(in:self);initial=desk.stamp}
+        if g.state == .began{
+            start=g.location(in:self);initial=desk.stamp
+            let origin=CGPoint(x:start.x-delta.x,y:start.y-delta.y)
+            adjusting=handles.indices.first{!handles[$0].isHidden && hypot(handles[$0].center.x-origin.x,handles[$0].center.y-origin.y)<29}
+            if adjusting==nil{clearSelection()}else{edit.dismissMenu()}
+        }
+        if let i=adjusting,endpoints.count==2{
+            if let n=normalized(g.location(in:self)){endpoints[i]=n;updateHandles();previewSelection()}
+            if g.state == .ended{adjusting=nil;commitSelection()}
+            if g.state == .cancelled{clearSelection()}
+            return
+        }
         if g.numberOfTouches==2{
             revealEditor=false
             shift.x+=delta.x;shift.y+=delta.y;setNeedsLayout()
@@ -129,6 +177,9 @@ struct Surface:UIViewRepresentable{
             pad.revealEditor = !desk.focus.isEmpty
             if desk.focus.isEmpty{pad.shift=pad.savedShift}
             pad.setNeedsLayout()
+        }
+        if desk.editRequest != pad.presented{
+            pad.presented=desk.editRequest;pad.pendingMenu=true;pad.setNeedsLayout()
         }
         let k=pad.keyboard
         k.isHidden=desk.focus.isEmpty

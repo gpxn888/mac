@@ -3,7 +3,8 @@ import Combine
 import AVFoundation
 
 struct AppItem:Identifiable {
-    let id:String,name:String,running:Bool,icon:UIImage?
+    let id:String,name:String,icon:UIImage?
+    var running:Bool
     init?(_ r:Row){
         guard let key=r["id"] as? String,let title=r["name"] as? String else{return nil}
         id=key;name=title;running=r["running"] as? Bool ?? false
@@ -27,6 +28,19 @@ struct AppItem:Identifiable {
     @Published var focus=""
     @Published var ready=false
     @Published var menu=false
+    @Published var editRequest=0
+    @Published var notice=""
+    var noticeJob:Task<Void,Never>?
+    var navigation:Task<Void,Never>?
+    var openPending=false
+    var preferredFill:Bool?
+    func toast(_ value:String){
+        noticeJob?.cancel();notice=value
+        noticeJob=Task{
+            try? await Task.sleep(nanoseconds:1_300_000_000)
+            if !Task.isCancelled{notice=""}
+        }
+    }
     @Published var pendingApp:AppItem?
     @Published var childWindow=false
     @Published var aspect:CGFloat=1
@@ -83,7 +97,7 @@ struct AppItem:Identifiable {
         if link===client{apps=(r["apps"] as? [Row] ?? []).compactMap(AppItem.init)}
     }
     func reset(){
-        viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
+        openPending=false;preferredFill=nil;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
         active=nil;ready=false;stamp="";focus="";pendingApp=nil;childWindow=false;menu=false;fill=autoFit
     }
     func useRelay()->Bool{
@@ -95,26 +109,48 @@ struct AppItem:Identifiable {
     func disconnect(){
         iconJob?.cancel();iconJob=nil;wanted.removeAll();icons.removeAll();reset();link?.close();fallback?.close();fallback=nil;Direct.stop();link=nil;connected=false;apps=[];status="已断开"
     }
+    // Navigation is immediate on the phone. Keep host mutations ordered so
+    // a delayed leave cannot close the next app or take another device's lease.
     func home(){
-        guard let client=link,!busy else{return}
-        reset();busy=true
+        guard let client=link,active != nil else{return}
+        reset()
+        let previous=navigation
+        navigation=Task{
+            await previous?.value
+            guard link===client else{return}
+            _=try? await client.post(["cmd":"leave","warm":true])
+        }
+    }
+    func refreshApps(){
+        guard let client=link,!busy,active==nil else{return}
+        busy=true
         Task{
             defer{busy=false}
+            await navigation?.value
             do{try await list(client)}catch{report(error)}
         }
     }
     func open(_ item:AppItem,focusPID:Int?=nil,focusWindow:Int?=nil){
         guard let client=link,!busy else{return}
-        reset();busy=true
-        Task{
-            defer{busy=false}
+        reset();active=item;openPending=true
+        preferredFill=UserDefaults.standard.object(forKey:"fill."+item.id) as? Bool
+        let previous=navigation,g=ticket
+        navigation=Task{
+            await previous?.value
+            guard g==ticket,link===client else{return}
             do{
-                var request:Row=["cmd":"open","picture":true,"id":item.id]
+                var request:Row=["cmd":"open","picture":true,"id":item.id,"fast":true]
                 if let focusPID,let focusWindow{request["targetPid"]=focusPID;request["targetWindow"]=focusWindow}
                 _=try await client.post(request)
-                active=item
-            }catch{report(error)}
+                guard ticket==g else{return}
+                openPending=false
+                if let index=apps.firstIndex(where:{$0.id==item.id}){apps[index].running=true}
+            }catch{if ticket==g{home();report(error)}}
         }
+    }
+    func setFill(_ value:Bool){
+        fill=value;preferredFill=value
+        if let id=active?.id{UserDefaults.standard.set(value,forKey:"fill."+id)}
     }
     func quit(_ item:AppItem){
         guard let client=link,!busy else{return}
@@ -134,17 +170,23 @@ struct AppItem:Identifiable {
     func watch()async{
         guard let client=link else{return}
         let generation=ticket
+        await navigation?.value
         var failures=0
         while !Task.isCancelled && generation==ticket && connected {
             do {
-                if busy {try await Task.sleep(nanoseconds:250_000_000);continue}
+                if busy || openPending {try await Task.sleep(nanoseconds:250_000_000);continue}
                 if let item=active {
                     let r=try await frame(client,item.id)
                     guard generation==ticket,!Task.isCancelled else{return}
                     guard let key=r["stamp"] as? String,let w=r["width"] as? Double,let h=r["height"] as? Double,h>0 else{home();return}
                     if let pid=r["pid"] as? Int,let win=r["window"] as? Int{currentTarget=["id":item.id,"window":win,"pid":pid]}
                     if stamp != key || client.stream==nil{
-                        if stamp != key{focus=""}
+                        if stamp != key{
+                            focus="";menu=false
+                            let phone=Double(viewport.width/max(1,viewport.height))
+                            let mismatch=max(w/h/phone,phone*h/w)
+                            fill=preferredFill ?? (autoFit && mismatch<1.045)
+                        }
                         childWindow=r["childWindow"] as? Bool == true
                         stamp=key;ready=false;windowWidth=CGFloat(w);aspect=w/h
                         let decoder=DecoderH264(layer)
@@ -161,6 +203,12 @@ struct AppItem:Identifiable {
                     guard generation==ticket,!Task.isCancelled else{return}
                     let events=r["dialogs"] as? [Row] ?? []
                     if active==nil{
+                        if let running=r["running"] as? [String]{
+                            let ids=Set(running)
+                            for i in apps.indices where apps[i].running != ids.contains(apps[i].id){
+                                apps[i].running=ids.contains(apps[i].id)
+                            }
+                        }
                         let id=events.first(where:{$0["system"] as? Bool != true})?["id"] as? String
                         if pendingApp?.id != id{pendingApp=apps.first{$0.id==id}}
                     }
@@ -207,13 +255,17 @@ struct AppItem:Identifiable {
             do{
                 let r=try await client.post(q)
                 guard ticket==g,stamp==window else{return}
-                if ["keyboard","tap","context","selectText"].contains(kind){
+                if ["keyboard","tap","context"].contains(kind) || (kind=="selectText" && r["focus"] != nil){
                     editorAnchor=CGPoint(x:r["anchorX"] as? Double ?? 0.5,y:r["anchorY"] as? Double ?? 0.8)
                     focus=r["focus"] as? String ?? ""
                 }
-                if kind=="context" || kind=="selectText"{menu=true}
-                if let s=r["clipboard"] as? String{UIPasteboard.general.string=s}
-            }catch{if ticket==g{focus="";report(error)}}
+                if kind=="context" || kind=="selectText" || kind=="selectAll"{editRequest &+= 1}
+                if kind=="paste"{toast("已发送粘贴操作")}
+                if let s=r["clipboard"] as? String{UIPasteboard.general.string=s;toast("已复制到 iPhone")}
+            }catch{if ticket==g{
+                if ["type","delete","enter","paste"].contains(kind){focus=""}
+                if ["copy","selectText","context"].contains(kind){toast(error.localizedDescription)}else{report(error)}
+            }}
         }
     }
 }

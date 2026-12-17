@@ -100,7 +100,7 @@ struct Home:View{
             ToolbarItem(placement:.navigationBarLeading){Label(d.status,systemImage:"circle.fill").font(.caption).foregroundStyle(.teal)}
             ToolbarItem(placement:.navigationBarTrailing){Menu{
                 Button("后台提醒"){webAlerts=true}
-                Button("刷新应用"){d.home()}
+                Button("刷新应用"){d.refreshApps()}
                 if d.followed != nil{Button("取消关注"){Task{await d.endWatch()}}}
                 Button("断开连接",role:.destructive){Task{await d.endWatch();d.disconnect()}}
             }label:{Image(systemName:"ellipsis.circle")}}
@@ -137,11 +137,14 @@ struct Home:View{
                     }
                     .overlay{if !d.ready && d.recovery.isEmpty{ProgressView(d.autoFit ? "正在适配窗口…":"正在连接窗口…")}}
             }
+            .overlay(alignment:.top){
+                if !d.notice.isEmpty{Text(d.notice).font(.callout).padding(10).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
+            }
             HStack{
-                Button(d.fill && !d.childWindow ? "全览":"铺满"){d.fill.toggle()}.disabled(d.childWindow)
+                Button(d.fill && !d.childWindow ? "全览":"铺满"){d.setFill(!d.fill)}.disabled(d.childWindow)
                 Spacer()
                 Button("复制"){d.touch("copy")}
-                Button("粘贴"){paste()}
+                PasteButton(payloadType:String.self){items in if let text=items.first{d.touch("paste",["text":text])}}.labelStyle(.titleOnly).disabled(d.focus.isEmpty)
                 Spacer()
                 Button(d.focus.isEmpty ? "键盘":"收起"){if d.focus.isEmpty{d.touch("keyboard")}else{d.focus=""}}
             }.disabled(!d.ready).buttonStyle(.bordered).padding(.horizontal,10)
@@ -155,11 +158,5 @@ struct Home:View{
                 Button("重连"){d.link?.stop();d.ready=false}
             }label:{Image(systemName:d.followed==nil ? "bell":"bell.fill")}}
         }
-        .confirmationDialog("编辑",isPresented:$d.menu){
-            Button("复制"){d.touch("copy")}
-            Button("粘贴"){paste()}
-            Button("全选"){d.touch("selectAll")}
-        }
     }
-    func paste(){if let text=UIPasteboard.general.string{d.touch("paste",["text":text])}}
 }

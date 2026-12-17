@@ -9,6 +9,7 @@ extension Desk {
             defer{if link===client{iconJob=nil}}
             try? await Task.sleep(nanoseconds:50_000_000)
             while !wanted.isEmpty && link===client && !Task.isCancelled {
+                if active != nil{wanted.removeAll();break}
                 let batch=Array(wanted.prefix(10))
                 wanted.subtract(batch)
                 guard let r=try? await client.post(["cmd":"icons","ids":batch]),
@@ -41,7 +42,7 @@ extension Desk {
             try await client.post(["cmd":"live","id":id,"fit":true,"layout":"virtual",
                                    "fitW":width,"fitH":height,"stamp":stamp])
         }
-        let width=min(1400,max(480,Int(viewport.width*1.2)))
+        let width=min(1700,max(440,Int(viewport.width*1.12),Int(410*ratio)))
         let height=min(1440,max(380,Int(Double(width)/ratio)))
         guard let stamp=r["stamp"] as? String else{return r}
         do{
@@ -50,8 +51,12 @@ extension Desk {
             if ticket==g,!Task.isCancelled,r["window"] as? Int==win,
                let w=r["width"] as? Double,let h=r["height"] as? Double,
                let next=r["stamp"] as? String,w>Double(width)+8,w<=1440,
-               h+24<min(1900,w/ratio){
+               h+12<min(1900,w/ratio){
                 r=try await resize(Int(w),min(1900,Int(w/ratio)),next)
+            }else if ticket==g,!Task.isCancelled,r["window"] as? Int==win,
+                     let w=r["width"] as? Double,let h=r["height"] as? Double,
+                     let next=r["stamp"] as? String,h>Double(height)+8,w+12<min(1840,h*ratio){
+                r=try await resize(min(1840,Int(h*ratio)),Int(min(h,1900)),next)
             }
         }catch let problem as Problem where problem.localizedDescription.contains("不支持此次调整"){
             r=try await client.post(request)
