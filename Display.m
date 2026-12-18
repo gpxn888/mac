@@ -222,6 +222,9 @@ int main(int argc,char **argv){ @autoreleasepool{
         // The AX frame can reach its destination before WindowServer finishes moving it.
         for(int i=0;i<70 && !CGRectEqualToRect(displayedFrame(windowID),actual);i++)waitFor(.03);
         if(!CGRectEqualToRect(displayedFrame(windowID),actual))return 8;
+        // Moving to a newly created display can leave another window above
+        // the selected app. Raise only on entry. Never redirect a blocked tap.
+        if(fresh) AXUIElementPerformAction(target,kAXRaiseAction);
         printf("ready %d %d\n",sw,sh);fflush(stdout);
         if(!fgets(line,sizeof(line),stdin))break;
         fresh=NO;

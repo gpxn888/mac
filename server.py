@@ -406,7 +406,7 @@ with tempfile.TemporaryDirectory() as tmp:
    relay.thread.start()
   ctrl=socketserver.UnixStreamServer(control,Reconnect)
   threading.Thread(target=ctrl.serve_forever,daemon=True).start()
-  if ios_mode:sp.Popen([sys.executable,'ios_pair.py'])
+  if ios_mode and "--quiet-login" not in sys.argv:sp.Popen([sys.executable,'ios_pair.py'])
   print("掌桌原生已启动，按 Control+C 停止",flush=True)
  elif usb:
   dev=out('adb','devices').splitlines()

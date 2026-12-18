@@ -22,7 +22,6 @@ with tempfile.TemporaryDirectory() as tmp:
         transfer[transfer.index('    func send('):transfer.index('    func toMac(')]+'}\n')
     # No user grant, no SSH, no QR UI. Separate loopback-only test listeners.
     server=Path('server.py').read_text().replace("if lan:\n addr=", "if False:\n addr=",1)
-    server=server.replace("if ios_mode:sp.Popen([sys.executable,'ios_pair.py'])","")
     server=server.replace('port=18995','port=19995').replace('18996','19996')
     server=server.replace("Path.home()/'Downloads'/'掌桌接收'",f"Path({tmp!r})/'掌桌接收'")
     # Simulate the second paired device on the loopback-only disposable host.
@@ -39,7 +38,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (base/'Link.swift').write_text(Path('ios/Link.swift').read_text().replace('18996','19996').replace('18995','19995'))
     (base/'Video.swift').write_text(Path('ios/Video.swift').read_text()+'\nextension DecoderH264 {var testFormat:CMVideoFormatDescription? {format}}\n')
     sp.run(['swiftc',*flags,base/'Link.swift',base/'Video.swift',base/'Sender.swift','dev/CheckIOS.swift','-o',base/'check'],check=True)
-    service=sp.Popen([sys.executable,base/'server.py','--native','--lan','127.0.0.1','--ios'],env=dict(os.environ,HOME=tmp))
+    service=sp.Popen([sys.executable,base/'server.py','--native','--lan','127.0.0.1','--ios','--quiet-login'],env=dict(os.environ,HOME=tmp))
     only="--transfers-only" in sys.argv
     fixture=None if only else sp.Popen([sys.executable,'dev/check_text.py','--tablet'],stdout=sp.PIPE,start_new_session=True,env=dict(os.environ,PALM_TEST_BOARD=name,PALM_TEST_RECEIPT=str(base/'image-pasted')))
     try:
