@@ -38,16 +38,22 @@ final class Keyboard:UITextField,UITextFieldDelegate{
     required init?(coder:NSCoder){fatalError()}
     private var recent=""
     func clearPreview(){
-        recent="";text="";placeholder="在 Mac 上输入"
+        recent="";text="";placeholder=isSecureTextEntry ? "密码输入 · 不显示内容":"在 Mac 上输入"
     }
     @objc func commit(){
         guard markedTextRange==nil,let value=text,!value.isEmpty else{return}
+        if isSecureTextEntry || desk?.secureInput==true{
+            clearPreview()
+            guard desk?.secureInput==true else{return}
+            desk?.touch("type",["text":value])
+            return
+        }
         recent=String((recent+value).suffix(22))
         text="";placeholder="已输入  "+recent
         desk?.touch(value.utf8.count>1500 || value.contains("\n") ? "paste":"type",["text":value])
     }
     override func deleteBackward(){
-        if hasText || markedTextRange != nil {super.deleteBackward()}else{recent=String(recent.dropLast());placeholder=recent.isEmpty ? "在 Mac 上输入":"已输入  "+recent;desk?.touch("delete")}
+        if hasText || markedTextRange != nil {super.deleteBackward()}else if isSecureTextEntry{desk?.touch("delete")}else{recent=String(recent.dropLast());placeholder=recent.isEmpty ? "在 Mac 上输入":"已输入  "+recent;desk?.touch("delete")}
     }
     func textFieldShouldReturn(_ field:UITextField)->Bool{clearPreview();desk?.touch("enter");return false}
 }
@@ -203,6 +209,12 @@ struct Surface:UIViewRepresentable{
         }
         if pad.editorKey != desk.focus{
             if pad.editorKey.isEmpty{pad.savedShift=pad.shift}
+            if pad.keyboard.isSecureTextEntry != desk.secureInput{
+                pad.keyboard.resignFirstResponder()
+                pad.keyboard.text=""
+                pad.keyboard.isSecureTextEntry=desk.secureInput
+                pad.keyboard.textContentType=desk.secureInput ? .password:nil
+            }
             pad.keyboard.clearPreview()
             pad.editorKey=desk.focus
             pad.revealEditor = !desk.focus.isEmpty

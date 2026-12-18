@@ -20,7 +20,8 @@ struct AppItem:Identifiable {
     func useMacCopy(_ result:Row){
         guard let token=result["pasteToken"] as? String else{macCopy=nil;return}
         let label=["image":"图片","file":"文件","text":"文字"][result["kind"] as? String ?? ""] ?? "内容"
-        macCopy=(token,label)
+        let count=result["count"] as? Int ?? 1
+        macCopy=(token,count>1 ? "\(count)项":label)
     }
     func pasteMac(){
         guard let value=macCopy else{return}
@@ -37,6 +38,7 @@ struct AppItem:Identifiable {
     @Published var connected=false
     @Published var busy=false
     @Published var focus=""
+    var secureInput:Bool{focus.hasPrefix("secure:")}
     @Published var ready=false
     @Published var menu=false
     @Published var editRequest=0
@@ -302,12 +304,14 @@ struct AppItem:Identifiable {
         guard let item=active,let client=link,ready,!busy else{return}
         var q:Row=["cmd":"touch","id":item.id,"stamp":stamp,"kind":kind]
         q.merge(args){_,v in v}
+        if ["tap","keyboard","context"].contains(kind){q["secureKeyboard"]=true}
+        if secureInput && ["copy","paste","pasteMac","selectAll","selectText"].contains(kind){return}
         if kind=="tap"{q["detectEditor"]=true}
         if kind=="keyboard"{q["manual"]=true}
         if kind=="type"{q["keyEvents"]=true}
         if kind=="pasteMac",!focus.isEmpty{q["focus"]=focus}
         if ["type","delete","enter","paste"].contains(kind){
-            guard !focus.isEmpty else{error="请先点选普通输入框";return}
+            guard !focus.isEmpty else{error="请先点选输入框";return}
             q["focus"]=focus
         }
         if kind=="scroll"{
@@ -327,7 +331,7 @@ struct AppItem:Identifiable {
                     editorAnchor=CGPoint(x:r["anchorX"] as? Double ?? 0.5,y:r["anchorY"] as? Double ?? 0.8)
                     focus=r["focus"] as? String ?? ""
                 }
-                if kind=="context" || kind=="selectText" || kind=="selectAll"{editRequest &+= 1}
+                if !secureInput && ["context","selectText","selectAll"].contains(kind){editRequest &+= 1}
                 if kind=="pasteMac"{
                     if r["expired"] as? Bool==true{macCopy=nil;toast("Mac 剪贴板已改变，请重新复制")}
                     else{macCopy=nil;toast("已发送 Mac 粘贴操作")}

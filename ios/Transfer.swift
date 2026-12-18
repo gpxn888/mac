@@ -25,7 +25,8 @@ struct Receipt:Identifiable {
             catch{failure=Task.isCancelled ? "已取消，已完成的文件保留在 Mac 上":error.localizedDescription}
         }
     }
-    func send(_ client:Link,name:String,kind:String,size:Int,read:(Int,Int)throws->Data) async throws {
+    @discardableResult
+    func send(_ client:Link,name:String,kind:String,size:Int,read:(Int,Int)throws->Data) async throws -> String {
         let limit=kind=="file" ? 512*1024*1024:20*1024*1024
         guard size<=limit else{throw Problem(kind=="file" ? "单个文件不能超过 512 MB":"剪贴板内容超过 20 MB，请改用文件上传")}
         try Task.checkCancellation()
@@ -53,26 +54,37 @@ struct Receipt:Identifiable {
                 receipts.insert(Receipt(id:id,name:saved,size:size),at:0)
                 receipts=Array(receipts.prefix(20))
             }
+            return id
         }catch{
             Task{_=try? await client.post(["cmd":"transferCancel","transfer":id])}
             throw error
         }
     }
-    func sendBytes(_ client:Link,_ data:Data,name:String,kind:String="file") async throws {
+    @discardableResult
+    func sendBytes(_ client:Link,_ data:Data,name:String,kind:String="file") async throws -> String {
         try await send(client,name:name,kind:kind,size:data.count){offset,n in
             data.subdata(in:offset..<(offset+n))
         }
     }
-    func file(_ client:Link,_ url:URL) async throws{
+    func file(_ client:Link,_ url:URL) async throws -> String{
         let scoped=url.startAccessingSecurityScopedResource()
         defer{if scoped{url.stopAccessingSecurityScopedResource()}}
         let info=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
         guard info.isRegularFile==true,let size=info.fileSize else{throw Problem("请选取普通文件")}
         let handle=try FileHandle(forReadingFrom:url)
         defer{try? handle.close()}
-        try await send(client,name:url.lastPathComponent,kind:"file",size:size){_,n in
+        return try await send(client,name:url.lastPathComponent,kind:"file",size:size){_,n in
             try handle.read(upToCount:n) ?? Data()
         }
+    }
+    func copyBatch(_ client:Link,_ ids:[String]) async throws -> Row{
+        try Task.checkCancellation()
+        guard !ids.isEmpty else{throw Problem("未选择文件")}
+        current="已上传，正在复制到 Mac…"
+        let r=try await client.post(["cmd":"clipboardFiles","transfers":ids])
+        guard r["ok"] as? Bool==true,r["pasteToken"] is String,r["count"] as? Int==ids.count
+        else{throw Problem("文件已保存，未能复制整批内容，请更新 Mac 端掌桌")}
+        return r
     }
     func toMac(_ client:Link,_ desk:Desk){
         start("正在复制到 Mac"){
@@ -111,6 +123,18 @@ struct TransferSheet:View {
     @Environment(\.dismiss) private var dismiss
     @State private var photos=[PhotosPickerItem]()
     @State private var importing=false
+    private func copied(_ client:Link,_ ids:[String]) async throws -> String{
+        do{
+            guard desk.link===client else{throw Problem("连接已改变")}
+            let r=try await model.copyBatch(client,ids)
+            guard desk.link===client else{throw Problem("连接已改变")}
+            desk.useMacCopy(r)
+            return "已复制到 Mac（\(ids.count) 项），可在目标位置直接粘贴"
+        }catch{
+            if desk.link===client{desk.macCopy=nil}
+            throw Problem("文件已保存，未确认整批复制。"+error.localizedDescription)
+        }
+    }
     var body:some View{
         NavigationStack{
             List{
@@ -135,11 +159,11 @@ struct TransferSheet:View {
                         Button{model.fromMac(client)}label:{Label("Mac 复制到手机",systemImage:"iphone")}
                     } header:{Text("剪贴板")} footer:{Text("仅在点按时传送文字或图片，并替换接收端的剪贴板。")}.disabled(model.running)
                     Section{
-                        PhotosPicker(selection:$photos,maxSelectionCount:20,matching:.images,preferredItemEncoding:.current){
+                        PhotosPicker(selection:$photos,maxSelectionCount:20,selectionBehavior:.ordered,matching:.images,preferredItemEncoding:.current){
                             Label("选择照片",systemImage:"photo.on.rectangle.angled")
                         }
                         Button{importing=true}label:{Label("选择文件",systemImage:"folder")}
-                    } header:{Text("发送到 Mac")} footer:{Text("保存到「下载 / 掌桌接收」，单个文件最大 512 MB。传送时请保持掌桌在前台。")}.disabled(model.running)
+                    } header:{Text("发送到 Mac")} footer:{Text("整批上传成功后自动替换 Mac 剪贴板，可直接粘贴。原件保存在「下载 / 掌桌接收」，单个文件最大 512 MB。")}.disabled(model.running)
                     if !model.receipts.isEmpty{
                         Section("最近发送"){
                             ForEach(model.receipts){file in
@@ -171,17 +195,20 @@ struct TransferSheet:View {
                     guard let client=desk.link else{return}
                     model.start("正在读取文件"){
                         let urls=try result.get()
+                        guard urls.count<=512 else{throw Problem("请分批选择，每批最多 512 个文件")}
+                        var ids=[String]()
                         for (i,url) in urls.enumerated(){
                             model.current="\(i+1) / \(urls.count)  "+url.lastPathComponent
-                            try await model.file(client,url)
+                            ids.append(try await model.file(client,url))
                         }
-                        return "已发送 \(urls.count) 个文件"
+                        return try await copied(client,ids)
                     }
                 }
                 .onChange(of:photos){items in
                     guard !items.isEmpty,let client=desk.link else{return}
                     photos=[]
                     model.start("正在读取照片"){
+                        var ids=[String]()
                         for (i,item) in items.enumerated(){
                             try Task.checkCancellation()
                             model.current="正在发送照片  \(i+1) / \(items.count)"
@@ -189,9 +216,9 @@ struct TransferSheet:View {
                             guard let bytes=try await item.loadTransferable(type:Data.self) else{throw Problem("无法读取照片，请检查 iCloud 下载状态")}
                             let ext=item.supportedContentTypes.first(where:{$0.conforms(to:.image)})?.preferredFilenameExtension ?? "img"
                             let name="IMG_\(Int(Date().timeIntervalSince1970))_\(i+1)."+ext
-                            try await model.sendBytes(client,bytes,name:name)
+                            ids.append(try await model.sendBytes(client,bytes,name:name))
                         }
-                        return "已发送 \(items.count) 张照片"
+                        return try await copied(client,ids)
                     }
                 }
         }.presentationDetents([.medium,.large]).presentationDragIndicator(.visible)

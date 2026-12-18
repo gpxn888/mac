@@ -193,19 +193,19 @@ struct Home:View{
     var controls:some View{
         HStack(spacing:0){
             Button{d.focus="";sharing=true}label:{Label("传送",systemImage:"arrow.up.arrow.down").frame(maxWidth:.infinity,minHeight:44)}
-            Button{d.touch("copy")}label:{Label("复制",systemImage:"doc.on.doc").frame(maxWidth:.infinity,minHeight:44)}.disabled(!d.ready)
+            Button{d.touch("copy")}label:{Label("复制",systemImage:"doc.on.doc").frame(maxWidth:.infinity,minHeight:44)}.disabled(!d.ready || d.secureInput)
             if let copy=d.macCopy{
                 Button{d.pasteMac()}label:{
                     VStack(spacing:1){
                         Image(systemName:copy.label=="图片" ? "photo.fill":"doc.on.clipboard.fill")
                         Text("粘贴"+copy.label).font(.caption2)
                     }.frame(maxWidth:.infinity,minHeight:44)
-                }.disabled(!d.ready).contextMenu{
+                }.disabled(!d.ready || d.secureInput).contextMenu{
                     Button("改用手机剪贴板"){d.macCopy=nil}
                 }
             }else{
                 PasteButton(payloadType:String.self){items in if let text=items.first{d.touch("paste",["text":text])}}
-                    .disabled(!d.ready || d.focus.isEmpty).frame(maxWidth:.infinity,minHeight:44)
+                    .disabled(!d.ready || d.focus.isEmpty || d.secureInput).frame(maxWidth:.infinity,minHeight:44)
             }
             Button{if d.focus.isEmpty{d.touch("keyboard")}else{d.focus=""}}label:{
                 Label(d.focus.isEmpty ? "键盘":"收起",systemImage:d.focus.isEmpty ? "keyboard":"keyboard.chevron.compact.down").frame(maxWidth:.infinity,minHeight:44)

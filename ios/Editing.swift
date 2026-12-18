@@ -57,6 +57,7 @@ extension Pad:UIEditMenuInteractionDelegate {
     }
     func editMenuInteraction(_ interaction:UIEditMenuInteraction,menuFor configuration:UIEditMenuConfiguration,
                              suggestedActions:[UIMenuElement])->UIMenu?{
+        guard !desk.secureInput else{return nil}
         let stamp=desk.stamp
         func action(_ title:String,_ kind:String)->UIAction{
             UIAction(title:title){[weak self] _ in
