@@ -155,11 +155,13 @@ import AVFoundation
         print("H264 accepted, ready for display:",layer.isReadyForDisplay)
         if ProcessInfo.processInfo.environment["PALM_STEADY"] != nil{
             let originalTask=client.stream
-            for _ in 0..<13{
+            for poll in 0..<13{
                 try await Task.sleep(nanoseconds:2_000_000_000)
                 let still=try await client.post(["cmd":"live","id":id,"videoStamp":stamp,"videoDelay":decoder.feedback()])
                 guard still["stamp"] as? String==stamp,client.stream===originalTask,client.stream != nil else{
-                    throw Problem("idle video restarted")
+                    let moved=still["stamp"] as? String != stamp
+                    let ended=client.stream==nil || client.stream !== originalTask
+                    throw Problem("idle poll=\(poll) geometryChanged=\(moved) taskEnded=\(ended) heartbeats=\(decoder.pulses)")
                 }
             }
             print("Idle 26s same task, pulses",decoder.pulses)
