@@ -34,7 +34,14 @@ final class SessionKeys {
     var renewal:Task<String,Error>?
 }
 final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
-    let url:URL, pin:String, profile:String
+    private(set) var url:URL
+    let pin:String, profile:String
+    private let numericURL:URL
+    private var discovered:URL? {
+        // Same opaque mDNS name as the Mac. Trust only the full pinned certificate.
+        let suffix=SHA256.hash(data:Data(pin.utf8)).prefix(8).map{String(format:"%02x",$0)}.joined()
+        return URL(string:"https://pd-"+suffix+".local:18996/api")
+    }
     var keys=SessionKeys()
     var closeTransport:(()->Void)?
     var auth:String {
@@ -51,6 +58,8 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     }()
     var quality:Quality = .auto
     var stream:URLSessionDataTask?
+    private var lastPacket:TimeInterval=0
+    var receiving:Bool{stream != nil && ProcessInfo.processInfo.systemUptime-lastPacket<7}
     var decoder:DecoderH264?
     var failed:(()->Void)?
     init(_ pair:Pair,wan:Bool,loopback:Int?=nil,cable:Bool=false)throws {
@@ -58,7 +67,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         guard host.range(of:"^[A-Za-z0-9.-]{1,253}$",options:.regularExpression) != nil,
               pair.pin.count==64, let endpoint=URL(string:"https://\(host):\(loopback ?? 18996)/api") else{throw Problem("配对地址无效")}
         keys.grant=pair.grant
-        url=endpoint;pin=pair.pin;profile=cable ? "usb":wan ? "remote":loopback != nil ? "direct":"lan"
+        numericURL=endpoint;url=endpoint;pin=pair.pin;profile=cable ? "usb":wan ? "remote":loopback != nil ? "direct":"lan"
     }
     func urlSession(_ session:URLSession,didReceive challenge:URLAuthenticationChallenge,completionHandler done:@escaping(URLSession.AuthChallengeDisposition,URLCredential?)->Void){
         guard challenge.protectionSpace.authenticationMethod==NSURLAuthenticationMethodServerTrust,
@@ -79,7 +88,20 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         return r
     }
     @MainActor func exchange(_ row:Row) async throws -> (Int,Row) {
-        let (bytes,response)=try await session.data(for:request(row))
+        var req=try request(row)
+        let cmd=row["cmd"] as? String ?? ""
+        let polling=(cmd=="live" && row["fit"]==nil) || (cmd=="monitor" && row["press"]==nil)
+        let locate=profile=="lan" && (cmd=="resume" || polling)
+        if locate || (profile=="usb" && polling){req.timeoutInterval=cmd=="resume" ? 3:5}
+        let bytes:Data,response:URLResponse
+        do{(bytes,response)=try await session.data(for:req)}
+        catch let error as URLError where locate && !Task.isCancelled{
+            guard let other=req.url==numericURL ? discovered:numericURL else{throw error}
+            req.url=other
+            (bytes,response)=try await session.data(for:req)
+            // Only switch after a pinned, authenticated response. Never retry gestures or uploads.
+            if (response as? HTTPURLResponse)?.statusCode==200{url=other}
+        }
         guard let http=response as? HTTPURLResponse else{throw Problem("没有收到 Mac 响应")}
         if http.statusCode==401{return (401,[:])}
         guard let result=(try? JSONSerialization.jsonObject(with:bytes)) as? Row else{
@@ -129,7 +151,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         return reply
     }
     func stop(){
-        stream?.cancel();stream=nil;decoder=nil;failed=nil
+        stream?.cancel();stream=nil;lastPacket=0;decoder=nil;failed=nil
     }
     func close(){stop();session.invalidateAndCancel();closeTransport?();closeTransport=nil}
     func play(_ id:String,_ stamp:String,_ decoder:DecoderH264,onEnd:@escaping()->Void)throws{
@@ -140,7 +162,9 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         stream?.resume()
     }
     func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive data:Data){
-        if dataTask===stream,decoder?.feed(data) != true {dataTask.cancel()}
+        guard dataTask===stream else{return}
+        if decoder?.feed(data)==true{lastPacket=ProcessInfo.processInfo.systemUptime}
+        else{dataTask.cancel()}
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?){
         guard task===stream else{return}

@@ -106,6 +106,8 @@ class SecureServer(ThreadingHTTPServer):
    conn=ctx.wrap_socket(request,server_side=True)
   except (OSError,ssl.SSLError):
    if self is public:health.note("tls-failed",started)
+   elif self is wire_host:health.note('usb-tls-failed',started)
+   elif self is net:health.note('lan-tls-failed',started)
    request.close()
    return
   if self is public:health.note("tls",started)
@@ -204,6 +206,8 @@ class Handler(BaseHTTPRequestHandler):
       if not pairing.valid(supplied):return self.reply({},401)
      elif not grant or now>=grant_end or not secrets.compare_digest(grant,supplied):return self.reply({},401)
      if self.server is public:health.note('authenticated')
+     elif self.server is net:health.note('lan-authenticated')
+     elif self.server is wire_host:health.note('usb-authenticated')
      return self.reply({'token':issue(role),'lanHost':lan,'peer':bool(peer),'fastInput':True,'monitor':True})
     if not secure and code and now<until and q.get('code')==code:
      token=issue('android' if native else 'browser');code=None
@@ -334,7 +338,7 @@ if native:
    if command==b'diag':
     self.request.sendall(json.dumps(health.snapshot()).encode());return
    if command==b'ios!':
-    if iphone:
+    if iphone and net:
      with lock:self.request.sendall(json.dumps(iphone.invite(network)).encode())
     else:self.request.sendall(b'network required')
     return
@@ -364,7 +368,7 @@ with tempfile.TemporaryDirectory() as tmp:
  ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(d/'cert',d/'key')
  srv=ThreadingHTTPServer((ip,port),Handler)
  if not usb:srv.socket=ctx.wrap_socket(srv.socket,server_side=True)
- net=cable=wire_host=None
+ net=cable=wire_host=listener=None
  if lan:
   ctx.minimum_version=ssl.TLSVersion.TLSv1_2
   pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert((d/'cert').read_text())).hexdigest()
@@ -391,6 +395,19 @@ with tempfile.TemporaryDirectory() as tmp:
     phone_peer=Peer(relay.host,public.server_port)
   print('掌桌 HTTPS',lan,18996,'仅接受已配对设备或一次性扫码',flush=True)
   threading.Thread(target=net.serve_forever,daemon=True).start()
+  if lan!='127.0.0.1':
+   from lan_listener import LanListener, address
+   def publish_lan(server,host):
+    global net,lan
+    with lock:
+     net,lan=server,host
+     network['host']=host
+     health.note('lan-up' if host else 'lan-down')
+   for iface in ('en0','en1'):
+    if address((iface,))==lan:
+     listener=LanListener(net,lambda addr:SecureServer(addr,NetworkHandler),publish_lan,pin,iface)
+     listener.thread.start()
+     break
  worker=sp.Popen(['./bridge'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
  url=origin+'/#'+code
  if native:
@@ -434,6 +451,7 @@ with tempfile.TemporaryDirectory() as tmp:
   if relay:
    relay.close();public.shutdown();public.server_close()
   if cable:cable.closed.set();wire_host.shutdown();wire_host.server_close()
+  if listener:listener.close()
   if net:net.shutdown();net.server_close()
   inbox.reset()
   if native:live.stop()

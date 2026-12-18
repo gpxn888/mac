@@ -6,7 +6,7 @@ enum Route:String,CaseIterable,Identifiable {
     var remote:Bool{self != .lan && self != .usb}
     var detail:String{
         switch self{
-        case .lan:return "连接配对时的 Mac 局域网地址"
+        case .lan:return "优先使用已保存的地址，换网后自动查找配对的 Mac"
         case .usb:return "用数据线连接并信任 Mac，拔线后不切换网络"
         case .peer:return "经中继协商 WebRTC，直连失败时停止"
         case .relay:return "通过已配置的异地中继连接"
@@ -21,7 +21,7 @@ enum Route:String,CaseIterable,Identifiable {
 extension Desk{
     func changeRoute(_ route:Route){
         guard let p=saved,!busy,active==nil else{return}
-        if connected{disconnect()}
+        if connected{disconnect(switching:true)}
         connect(p,route:route)
     }
 }

@@ -60,7 +60,10 @@ class Cable:
         self.port=port
         self.closed=threading.Event()
         self.slots=threading.BoundedSemaphore(8)
-        threading.Thread(target=self.listen,daemon=True).start()
+        # An old mux tunnel can remain half-open after switching routes.
+        # Let a second worker service the next TLS client independently.
+        for _ in range(2):
+            threading.Thread(target=self.listen,daemon=True).start()
 
     def listen(self):
         while not self.closed.is_set():
@@ -68,10 +71,10 @@ class Cable:
             try:
                 ids=devices() if self.pair.active_digest() else []
                 if len(ids)==1:
-                    retry=0.65
+                    retry=0.35
                     wire,_=mux('Connect',DeviceID=ids[0],PortNumber=socket.htons(48996))
                     try:
-                        wire.settimeout(18)
+                        wire.settimeout(4)
                         if exact(wire,6)!=b'PDUSB1':raise ValueError()
                         if not self.slots.acquire(False):raise ConnectionRefusedError()
                     except Exception:

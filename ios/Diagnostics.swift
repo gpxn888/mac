@@ -27,6 +27,17 @@ enum DeviceCheck {
             d.connect(pair,route:.usb)
             for _ in 0..<150 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}
             log("usb=\(d.connected) state=\(d.status)")
+            if CommandLine.arguments.contains("PalmDeskStability"),!d.busy{
+                for route:Route in [.lan,.usb,.lan,.usb,.lan,.usb]{
+                    let start=ProcessInfo.processInfo.systemUptime
+                    d.changeRoute(route)
+                    for _ in 0..<300 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}
+                    let elapsed=Int((ProcessInfo.processInfo.systemUptime-start)*1000)
+                    log("switch=\(route.rawValue) profile=\(d.link?.profile ?? "-") ok=\(d.connected) ms=\(elapsed) error=\(d.error.prefix(95))")
+                    if d.busy{break}
+                    try? await Task.sleep(nanoseconds:450_000_000)
+                }
+            }
             if !d.connected && !d.busy{
                 d.connect(pair,route:.lan)
                 for _ in 0..<130 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}

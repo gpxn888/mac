@@ -7,7 +7,30 @@ enum Direct {
             queue.async {continuation.resume(returning:work())}
         }
     }
-    static func stop(){queue.async{PalmStop();PalmCableStop()}}
+    // Only accessed on queue. Allow a quick switch back without racing usbmux
+    // teardown. URLSession and its authenticated sockets are still closed.
+    private static var cablePort=0
+    private static var generation=0
+    static func usb(rebuild:Bool=false)async throws->Int{
+        let port=await background{()->Int in
+            generation+=1
+            if rebuild || cablePort==0{cablePort=Int(PalmCable())}
+            return cablePort
+        }
+        guard port>0 else{throw Problem("无法启动 USB，请重试")}
+        return port
+    }
+    static func stop(switching:Bool=false){
+        queue.async{
+            PalmStop()
+            generation+=1
+            let current=generation
+            guard switching,cablePort>0 else{PalmCableStop();cablePort=0;return}
+            queue.asyncAfter(deadline:.now()+20){
+                if current==generation{PalmCableStop();cablePort=0}
+            }
+        }
+    }
     static func relay(_ pair:Pair) async throws -> Link {
         guard let host=pair.remote,host.range(of:"^[A-Za-z0-9.-]{1,253}$",options:.regularExpression) != nil else{
             throw Problem("配对码缺少中继地址，请在 Mac 打开掌桌 iPhone 异地重新扫码")

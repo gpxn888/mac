@@ -24,9 +24,9 @@ def definition(relay):
                 LimitLoadToSessionType='Aqua', RunAtLoad=True, ProcessType='Interactive')
 
 
-def address():
-    for iface in ('en0','en1'):
-        raw = sp.run(['/usr/sbin/ipconfig','getifaddr',iface],capture_output=True,text=True).stdout.strip()
+def address(interfaces=('en0','en1')):
+    for iface in interfaces:
+        raw = sp.run(['/usr/sbin/ipconfig','getifaddr',iface],capture_output=True,text=True,timeout=2).stdout.strip()
         try:
             addr = ipaddress.IPv4Address(raw)
         except ValueError:

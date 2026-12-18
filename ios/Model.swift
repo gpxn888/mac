@@ -114,8 +114,7 @@ struct AppItem:Identifiable {
                 var client:Link
                 if route == .usb{
                     status="正在等待 Mac 建立 USB 通道…"
-                    let port=await Direct.background{Int(PalmCable())}
-                    guard port>0 else{throw Problem("无法启动 USB，请重试")}
+                    let port=try await Direct.usb()
                     client=try Link(pair,wan:false,loopback:port,cable:true)
                 }else if route.remote{
                     status="正在连接异地中继…"
@@ -136,8 +135,7 @@ struct AppItem:Identifiable {
                         // Rebuild only the wired listener. Never replay input or switch to Wi-Fi.
                         status="正在重新建立 USB 通道…"
                         client.close()
-                        let port=await Direct.background{Int(PalmCable())}
-                        guard port>0 else{throw Problem("无法重建 USB 通道")}
+                        let port=try await Direct.usb(rebuild:true)
                         client=try Link(pair,wan:false,loopback:port,cable:true)
                         link=client
                         r=try await client.post(resume)
@@ -166,7 +164,7 @@ struct AppItem:Identifiable {
                 if let link{applyQuality(Quality.load(link.profile))}
                 connected=true;if !DeviceCheck.enabled{UserDefaults.standard.set(route.rawValue,forKey:"route");restoreWatch()}
             }catch{
-                disconnect();status="连接失败"
+                disconnect(switching:route == .lan);status="连接失败"
                 if let e=error as? URLError{
                     if route == .usb{self.error="USB 未连接，请检查数据线、设备信任和 Mac 掌桌服务"}
                     else if route.remote{
@@ -175,7 +173,7 @@ struct AppItem:Identifiable {
                             self.error="异地安全连接未通过，请检查 Mac 中继是否在线、证书是否匹配（\(e.errorCode)）"
                         default:self.error="无法连接异地服务，请检查网络和 Mac 上的掌桌 iPhone 异地服务（\(e.errorCode)）"
                         }
-                    }else{self.error="局域网连接失败。Mac 换网后，可先用 USB 或异地连接更新地址，或重新扫码（\(e.errorCode)）"}
+                    }else{self.error="局域网未连通，请检查掌桌的本地网络权限、Wi-Fi 设备隔离及 Mac 服务（\(e.errorCode)）"}
                 }else{report(error)}
             }
         }
@@ -195,9 +193,9 @@ struct AppItem:Identifiable {
         stamp="";ready=false;focus="";status="异地中继";ticket+=1
         return true
     }
-    func disconnect(){
+    func disconnect(switching:Bool=false){
         macCopy=nil;previousApp=nil;desktopOffer=false
-        iconJob?.cancel();iconJob=nil;wanted.removeAll();icons.removeAll();reset();link?.close();fallback?.close();fallback=nil;Direct.stop();link=nil;connected=false;apps=[];status="已断开"
+        iconJob?.cancel();iconJob=nil;wanted.removeAll();icons.removeAll();reset();link?.close();fallback?.close();fallback=nil;Direct.stop(switching:switching);link=nil;connected=false;apps=[];status="已断开"
     }
     // Navigation is immediate on the phone. Keep host mutations ordered so
     // a delayed leave cannot close the next app or take another device's lease.
@@ -255,10 +253,30 @@ struct AppItem:Identifiable {
             }catch{report(error)}
         }
     }
+    private func monitor(_ client:Link,_ generation:Int)async throws{
+        let r=try await client.post(["cmd":"monitor","active":active?.id ?? "","watch":followed.map{[$0]} ?? []])
+        guard generation==ticket,link===client,!Task.isCancelled else{return}
+        if followed != nil,let failure=r["iosPushError"] as? Int,failure != 0{
+            watchInfo="推送未送达，请检查 Mac 配置（"+String(failure)+"）"
+        }
+        await refreshWatch(r)
+        guard generation==ticket,!Task.isCancelled,active==nil else{return}
+        if let running=r["running"] as? [String]{
+            let ids=Set(running)
+            for i in apps.indices where apps[i].running != ids.contains(apps[i].id){
+                apps[i].running=ids.contains(apps[i].id)
+            }
+        }
+        let events=r["dialogs"] as? [Row] ?? []
+        let id=events.first(where:{$0["system"] as? Bool != true})?["id"] as? String
+        if pendingApp?.id != id{pendingApp=apps.first{$0.id==id}}
+    }
     func watch()async{
         guard let client=link else{return}
         let generation=ticket
         await navigation?.value
+        var observation:Task<Void,Never>?
+        defer{observation?.cancel()}
         var failures=0
         while !Task.isCancelled && generation==ticket && connected {
             do {
@@ -295,23 +313,13 @@ struct AppItem:Identifiable {
                         try client.play(item.id,key,decoder){[weak self] in self?.ready=false}
                     }
                 }
-                if !menu && (active==nil || followed != nil) {
-                    let r=try await client.post(["cmd":"monitor","active":active?.id ?? "","watch":followed.map{[$0]} ?? []])
-                    if followed != nil,let failure=r["iosPushError"] as? Int,failure != 0{
-                        watchInfo="推送未送达，请检查 Mac 配置（"+String(failure)+"）"
-                    }
-                    await refreshWatch(r)
-                    guard generation==ticket,!Task.isCancelled else{return}
-                    let events=r["dialogs"] as? [Row] ?? []
-                    if active==nil{
-                        if let running=r["running"] as? [String]{
-                            let ids=Set(running)
-                            for i in apps.indices where apps[i].running != ids.contains(apps[i].id){
-                                apps[i].running=ids.contains(apps[i].id)
-                            }
-                        }
-                        let id=events.first(where:{$0["system"] as? Bool != true})?["id"] as? String
-                        if pendingApp?.id != id{pendingApp=apps.first{$0.id==id}}
+                if !menu && active==nil {
+                    try await monitor(client,generation)
+                }else if !menu,followed != nil,observation==nil{
+                    // A slow accessibility scan must not hold up the window lease.
+                    observation=Task{
+                        defer{observation=nil}
+                        try? await monitor(client,generation)
                     }
                 }
                 failures=0;recovery=""
@@ -324,9 +332,10 @@ struct AppItem:Identifiable {
                     disconnect();report(issue);return
                 }
                 failures+=1
-                if failures>=2 && error is URLError && useRelay(){return}
-                recovery=(error is URLError) ? (failures==1 && ready ? "":"网络波动，正在重连…"):error.localizedDescription
-                if failures>=2 && error is URLError{client.stop();ready=false;focus=""}
+                let healthy=ready && client.receiving
+                if failures>=2 && error is URLError && (!healthy || failures>=4) && useRelay(){return}
+                recovery=(error is URLError) ? (healthy ? (failures<2 ? "":"控制响应较慢"):"网络波动，正在重连…"):error.localizedDescription
+                if failures>=2 && !healthy && error is URLError{client.stop();ready=false;focus=""}
                 try? await Task.sleep(nanoseconds:UInt64(min(failures,4))*400_000_000)
             }
             try? await Task.sleep(nanoseconds:850_000_000)
