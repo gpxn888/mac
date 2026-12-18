@@ -85,7 +85,18 @@ struct AppItem:Identifiable {
             if !Task.isCancelled{notice=""}
         }
     }
-    @Published var pendingApp:AppItem?
+    @Published var popups=[MacPopup]()
+    @Published var popupWarning=""
+    var ignoredPopups=Set<String>()
+    var inputEpoch=0
+    var needsProbe=false
+    var lastRepair:TimeInterval = -100
+    func suspendSession(){
+        inputEpoch &+= 1;needsProbe=true
+        input?.cancel();input=nil;motionSerial &+= 1;scrollPending=false
+        focus="";menu=false
+        if !inPiP{blankVideo()}
+    }
     @Published var childWindow=false
     @Published var aspect:CGFloat=1
     @Published var icons=[String:UIImage]()
@@ -105,11 +116,22 @@ struct AppItem:Identifiable {
     var scrollPending=false
     var motionSerial=0
     func report(_ e:Error){error=e.localizedDescription}
-    func connect(_ pair:Pair,route:Route){
+    func connect(_ pair:Pair,route:Route,restore:Row?=nil){
         guard !busy else{return}
         busy=true;error="";status="正在连接…"
         Task {
-            defer{busy=false;if connected{returnToWatch()}else{Notifications.pending=false}}
+            defer{
+                busy=false
+                if connected{
+                    if Notifications.pending{returnToWatch()}
+                    else if let restore,let id=restore["id"] as? String{
+                        if id=="@desktop"{showDesktop()}
+                        else if let item=apps.first(where:{$0.id==id}),let pid=restore["pid"] as? Int,let win=restore["window"] as? Int{
+                            open(item,focusPID:pid,focusWindow:win)
+                        }
+                    }
+                }
+            }
             do {
                 var client:Link
                 if route == .usb{
@@ -185,7 +207,7 @@ struct AppItem:Identifiable {
     func reset(){
         floating.stop()
         zoom=1;openPending=false;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
-        active=nil;ready=false;dimensions="";stamp="";focus="";pendingApp=nil;childWindow=false;menu=false
+        active=nil;ready=false;dimensions="";stamp="";focus="";childWindow=false;menu=false
     }
     func useRelay()->Bool{
         guard let relay=fallback else{return false}
@@ -194,6 +216,7 @@ struct AppItem:Identifiable {
         return true
     }
     func disconnect(switching:Bool=false){
+        popups=[];ignoredPopups=[];popupWarning="";needsProbe=false
         macCopy=nil;previousApp=nil;desktopOffer=false
         iconJob?.cancel();iconJob=nil;wanted.removeAll();icons.removeAll();reset();link?.close();fallback?.close();fallback=nil;Direct.stop(switching:switching);link=nil;connected=false;apps=[];status="已断开"
     }
@@ -254,8 +277,11 @@ struct AppItem:Identifiable {
         }
     }
     private func monitor(_ client:Link,_ generation:Int)async throws{
-        let r=try await client.post(["cmd":"monitor","active":active?.id ?? "","watch":followed.map{[$0]} ?? []])
+        let visible=UIApplication.shared.applicationState == .active
+        let r=try await client.post(["cmd":"monitor","active":active?.id ?? "","watch":followed.map{[$0]} ?? [],
+                                     "popupVersion":1,"visible":visible])
         guard generation==ticket,link===client,!Task.isCancelled else{return}
+        if visible{receivePopups(r)}
         if followed != nil,let failure=r["iosPushError"] as? Int,failure != 0{
             watchInfo="推送未送达，请检查 Mac 配置（"+String(failure)+"）"
         }
@@ -267,14 +293,32 @@ struct AppItem:Identifiable {
                 apps[i].running=ids.contains(apps[i].id)
             }
         }
-        let events=r["dialogs"] as? [Row] ?? []
-        let id=events.first(where:{$0["system"] as? Bool != true})?["id"] as? String
-        if pendingApp?.id != id{pendingApp=apps.first{$0.id==id}}
+    }
+    private func repairTransport(_ client:Link)->Bool{
+        let now=ProcessInfo.processInfo.systemUptime
+        guard !DeviceCheck.enabled,let pair=saved,client===link,!busy,!openPending,
+              UIApplication.shared.applicationState == .active,now-lastRepair>30 else{return false}
+        lastRepair=now
+        let restore:Row?=desktop ? ["id":"@desktop"]:currentTarget
+        disconnect()
+        connect(pair,route:.saved,restore:restore)
+        return true
     }
     func watch()async{
         guard let client=link else{return}
         let generation=ticket
         await navigation?.value
+        if needsProbe,!busy,!openPending,UIApplication.shared.applicationState == .active{
+            do{
+                _=try await client.post(["cmd":"probe"])
+                guard !Task.isCancelled,link===client,ticket==generation else{return}
+                needsProbe=false
+                if followed != nil{Task{await registerWatch()}}
+            }catch{
+                guard !Task.isCancelled,link===client,ticket==generation else{return}
+                if error is URLError,repairTransport(client){return}
+            }
+        }
         var observation:Task<Void,Never>?
         defer{observation?.cancel()}
         var failures=0
@@ -315,7 +359,7 @@ struct AppItem:Identifiable {
                 }
                 if !menu && active==nil {
                     try await monitor(client,generation)
-                }else if !menu,followed != nil,observation==nil{
+                }else if !menu,observation==nil{
                     // A slow accessibility scan must not hold up the window lease.
                     observation=Task{
                         defer{observation=nil}
@@ -334,6 +378,7 @@ struct AppItem:Identifiable {
                 failures+=1
                 let healthy=ready && client.receiving
                 if failures>=2 && error is URLError && (!healthy || failures>=4) && useRelay(){return}
+                if failures>=3,!healthy,error is URLError,repairTransport(client){return}
                 recovery=(error is URLError) ? (healthy ? (failures<2 ? "":"控制响应较慢"):"网络波动，正在重连…"):error.localizedDescription
                 if failures>=2 && !healthy && error is URLError{client.stop();ready=false;focus=""}
                 try? await Task.sleep(nanoseconds:UInt64(min(failures,4))*400_000_000)
@@ -362,16 +407,16 @@ struct AppItem:Identifiable {
         // Coalesce queued hover updates, never clicks or key events.
         if kind=="move"{motionSerial &+= 1}
         let serial=motionSerial
-        let previous=input,g=ticket,window=stamp
+        let previous=input,g=ticket,window=stamp,epoch=inputEpoch
         input=Task{
             defer{if kind=="scroll" && ticket==g{scrollPending=false}}
             await previous?.value
-            guard ticket==g,stamp==window,ready,!Task.isCancelled else{return}
+            guard inputEpoch==epoch,ticket==g,stamp==window,ready,!Task.isCancelled else{return}
             if kind=="move",serial != motionSerial{return}
             if let f=q["focus"] as? String,f != focus{return}
             do{
                 let r=try await client.post(q)
-                guard ticket==g,stamp==window else{return}
+                guard inputEpoch==epoch,ticket==g,stamp==window else{return}
                 if ["keyboard","tap","double","context"].contains(kind) || (kind=="selectText" && r["focus"] != nil){
                     editorAnchor=CGPoint(x:r["anchorX"] as? Double ?? 0.5,y:r["anchorY"] as? Double ?? 0.8)
                     focus=r["focus"] as? String ?? ""
@@ -383,7 +428,7 @@ struct AppItem:Identifiable {
                 }
                 if kind=="paste"{toast("已发送粘贴操作")}
                 if let s=r["clipboard"] as? String{macCopy=nil;UIPasteboard.general.string=s;toast("已复制到 iPhone")}
-            }catch{if ticket==g{
+            }catch{if inputEpoch==epoch,ticket==g{
                 if ["type","delete","enter","paste"].contains(kind){focus=""}
                 if ["copy","selectText","context"].contains(kind){toast(error.localizedDescription)}else{report(error)}
             }}

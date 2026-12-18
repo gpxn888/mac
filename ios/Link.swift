@@ -91,8 +91,9 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         var req=try request(row)
         let cmd=row["cmd"] as? String ?? ""
         let polling=(cmd=="live" && row["fit"]==nil) || (cmd=="monitor" && row["press"]==nil)
-        let locate=profile=="lan" && (cmd=="resume" || polling)
+        let locate=profile=="lan" && (cmd=="resume" || cmd=="probe" || polling)
         if locate || (profile=="usb" && polling){req.timeoutInterval=cmd=="resume" ? 3:5}
+        if cmd=="probe"{req.timeoutInterval=3}
         let bytes:Data,response:URLResponse
         do{(bytes,response)=try await session.data(for:req)}
         catch let error as URLError where locate && !Task.isCancelled{

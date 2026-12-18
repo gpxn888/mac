@@ -27,6 +27,28 @@ enum DeviceCheck {
             d.connect(pair,route:.usb)
             for _ in 0..<150 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}
             log("usb=\(d.connected) state=\(d.status)")
+            if CommandLine.arguments.contains("PalmDeskPopup"){
+                defer{log("done")}
+                if let sample{await sample.end(nil,dismissalPolicy:.immediate)}
+                for _ in 0..<150{
+                    if let popup=d.popups.first(where:{$0.app=="test.palm.watch"}){
+                        log("popup=true summary=\(!popup.summary.isEmpty) system=\(popup.system)")
+                        d.handleWatchLink(URL(string:"palmdesk://watch/"+popup.id)!)
+                        for _ in 0..<100 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+                        log("popupLink=\(d.active?.id==popup.app && d.ready) exact=\(d.currentTarget?["pid"] as? Int==popup.pid)")
+                        if d.active?.id==popup.app,d.ready{
+                            d.suspendSession();d.ticket+=1
+                            for _ in 0..<100 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+                            log("resume=\(d.ready && !d.needsProbe) focusCleared=\(d.focus.isEmpty)")
+                            d.home();await d.navigation?.value
+                        }
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds:100_000_000)
+                }
+                log("popup=false")
+                return
+            }
             if CommandLine.arguments.contains("PalmDeskStability"),!d.busy{
                 for route:Route in [.lan,.usb,.lan,.usb,.lan,.usb]{
                     let start=ProcessInfo.processInfo.systemUptime

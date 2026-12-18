@@ -10,6 +10,7 @@ struct Home:View{
     @StateObject private var d=Desk()
     @Environment(\.scenePhase) private var phase
     @StateObject private var transfers=Transfers()
+    @State private var unlocked=UIApplication.shared.isProtectedDataAvailable
     @State private var sharing=false
     @State private var destination:AttachmentTarget?
     @State private var showingWatch=false
@@ -20,7 +21,7 @@ struct Home:View{
     @State private var quit:AppItem?
     var taskKey:String {
         let key=d.active?.id ?? ""
-        return "\(d.ticket)-\(d.connected)-\(key)-\(phase == .active || d.inPiP)"
+        return "\(d.ticket)-\(d.connected)-\(key)-\(unlocked && (phase == .active || d.inPiP))"
     }
     var page:some View{
         NavigationStack{
@@ -31,7 +32,12 @@ struct Home:View{
                 else{catalog}
                 if !d.recovery.isEmpty{Text(d.recovery).font(.caption).padding(8).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
                 if d.busy{ProgressView().padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))}
-                if phase == .background{Color(uiColor:.systemBackground).ignoresSafeArea()}
+                if phase == .background || !unlocked{Color(uiColor:.systemBackground).ignoresSafeArea()}
+            }
+        }
+        .overlay(alignment:.top){
+            if unlocked,phase == .active,d.connected,!d.busy,let popup=d.popups.first{
+                PopupBanner(desk:d,popup:popup)
             }
         }
         .tint(.blue)
@@ -45,13 +51,17 @@ struct Home:View{
     }
     var monitoredPage:some View{
         page.task(id:taskKey){
-            if (phase == .active || d.inPiP) && d.connected{await d.watch()}
+            if (unlocked && (phase == .active || d.inPiP)) && d.connected{await d.watch()}
         }
         .onChange(of:phase){state in
-            if state == .background{d.focus="";if !d.inPiP{d.blankVideo()}}
+            if state == .background{d.suspendSession()}
+            if state == .active{unlocked=UIApplication.shared.isProtectedDataAvailable;d.returnToWatch()}
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.protectedDataWillBecomeUnavailableNotification)){_ in
-            d.floating.stop();d.blankVideo()
+            unlocked=false;d.floating.stop();d.suspendSession()
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.protectedDataDidBecomeAvailableNotification)){_ in
+            unlocked=true
         }
     }
     var sheets:some View{
@@ -132,9 +142,9 @@ struct Home:View{
                 group(search.isEmpty ? "全部应用":"搜索结果",d.apps.filter{search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)})
             }.padding(.horizontal,18).padding(.vertical,12)
         }.safeAreaInset(edge:.bottom){
-            if let app=d.pendingApp{
-                Button{d.open(app)}label:{Label("查看 "+app.name+" 窗口",systemImage:"macwindow")}
-                    .buttonStyle(.bordered).padding(6).background(.regularMaterial,in:Capsule())
+            if !d.popupWarning.isEmpty{
+                Button{webAlerts=true}label:{Label(d.popupWarning,systemImage:"bell.badge")}
+                    .font(.footnote).buttonStyle(.bordered).padding(6).background(.regularMaterial,in:Capsule())
             }
         }.navigationTitle("掌桌").searchable(text:$search,prompt:"搜索 Mac 应用")
         .toolbar{

@@ -62,7 +62,7 @@ extension Desk {
         Task{await Self.markRead(a)}
     }
     func returnToWatch(){
-        guard Notifications.pending,!busy else{return}
+        guard Notifications.pending,!busy,UIApplication.shared.applicationState == .active else{return}
         if !connected,let p=saved{connect(p,route:.saved);return}
         Notifications.pending=false
         let route=Notifications.routeID
@@ -72,6 +72,7 @@ extension Desk {
         if let route{
             let map=defaults.dictionary(forKey:"watchRoutes") ?? [:]
             target=map[route] as? Row
+            if target==nil{resolvePopup(route);return}
         }else{target=defaults.dictionary(forKey:"watch")}
         guard let t=target,(t["expiry"] as? Date ?? defaults.object(forKey:"watchExpires") as? Date ?? .distantPast)>Date(),
               let id=t["id"] as? String,let item=apps.first(where:{$0.id==id}),
