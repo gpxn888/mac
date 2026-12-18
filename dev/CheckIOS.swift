@@ -2,7 +2,29 @@ import Cocoa
 import AVFoundation
 
 @main struct CheckIOS {
+    static func movie(at url:URL) async throws {
+        let writer=try AVAssetWriter(outputURL:url,fileType:.mov)
+        let input=AVAssetWriterInput(mediaType:.video,outputSettings:[
+            AVVideoCodecKey:AVVideoCodecType.h264,AVVideoWidthKey:64,AVVideoHeightKey:64])
+        let adaptor=AVAssetWriterInputPixelBufferAdaptor(assetWriterInput:input,sourcePixelBufferAttributes:nil)
+        writer.add(input)
+        guard writer.startWriting() else{throw Problem("fixture encoder")}
+        writer.startSession(atSourceTime:.zero)
+        var raw:CVPixelBuffer?
+        CVPixelBufferCreate(nil,64,64,kCVPixelFormatType_32BGRA,nil,&raw)
+        guard let buffer=raw else{throw Problem("fixture video frame")}
+        CVPixelBufferLockBaseAddress(buffer,[])
+        memset(CVPixelBufferGetBaseAddress(buffer),127,CVPixelBufferGetDataSize(buffer))
+        CVPixelBufferUnlockBaseAddress(buffer,[])
+        for i in 0..<3{
+            guard adaptor.append(buffer,withPresentationTime:CMTime(value:Int64(i),timescale:3)) else{throw Problem("fixture video write")}
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else{throw Problem("fixture video encode")}
+    }
     @MainActor static func main() async throws{
+        setbuf(stdout,nil)
         _ = NSApplication.shared
         let p=try JSONDecoder().decode(Pair.self,from:Data(readLine()!.utf8))
         var client=try Link(p,wan:false)
@@ -139,14 +161,25 @@ import AVFoundation
         let left=try await sender.sendBytes(client,image,name:"left.png")
         let note=try await sender.sendBytes(client,Data([1,2,3]),name:"note.bin")
         let right=try await sender.sendBytes(client,image,name:"right.png")
-        let group=try await sender.copyBatch(client,[left,note,right])
+        let clip=URL(fileURLWithPath:command).deletingLastPathComponent().appendingPathComponent("clip.mov")
+        try await movie(at:clip)
+        let video=try await sender.file(client,clip)
+        let group=try await sender.copyBatch(client,[left,note,right,video])
+        guard let remoteURL=board.pasteboardItems?.last?.string(forType:.fileURL).flatMap(URL.init(string:)),
+              try Data(contentsOf:remoteURL)==Data(contentsOf:clip) else{throw Problem("video file changed")}
         guard let groupToken=group["pasteToken"] as? String else{throw Problem("batch token")}
-        var groupPaste=paste
-        groupPaste["pasteToken"]=groupToken
+        guard let target=AttachmentTarget(app:id,stamp:stamp,focus:key,generation:1),
+              AttachmentTarget(app:id,stamp:stamp,focus:"secure:example",generation:1)==nil,
+              AttachmentTarget(app:nil,stamp:stamp,focus:key,generation:1)==nil,
+              target.request(app:id,stamp:stamp,focus:key,generation:2,token:groupToken)==nil,
+              target.request(app:id,stamp:stamp,focus:"other",generation:1,token:groupToken)==nil,
+              target.request(app:id,stamp:"other",focus:key,generation:1,token:groupToken)==nil,
+              let groupPaste=target.request(app:id,stamp:stamp,focus:key,generation:1,token:groupToken)
+        else{throw Problem("attachment target validation")}
         guard try await client.post(groupPaste)["ok"] as? Bool==true else{throw Problem("batch paste")}
         try await Task.sleep(nanoseconds:200_000_000)
         guard FileManager.default.fileExists(atPath:command+".mixed") else{throw Problem("mixed Cmd-V order")}
-        print("Remote mixed Cmd-V delivered three items in order")
+        print("Remote auto-paste delivered photos, document and H264 movie in order")
         _=try await client.post(["cmd":"resume","grant":grant])
         do{
             _=try await client.post(["cmd":"touch","id":id,"kind":"type","stamp":stamp,"focus":key,"text":"DO-NOT-REPLAY"])
@@ -181,6 +214,16 @@ import AVFoundation
         }
         guard FileManager.default.fileExists(atPath:command+".secure") else{throw Problem("masked test field did not receive keystrokes")}
         _=try await client.post(["cmd":"touch","id":id,"kind":"tap","x":0.25,"y":0.11,"detectEditor":true,"stamp":stamp])
+        // The renewal above invalidated the old transfer receipts.
+        let fresh=try await sender.file(client,clip)
+        let late=try await sender.copyBatch(client,[fresh])
+        guard let lateRequest=target.request(app:id,stamp:stamp,focus:key,generation:1,token:late["pasteToken"] as! String)
+        else{throw Problem("late request")}
+        do{
+            _=try await client.post(lateRequest)
+            throw Problem("accepted stale attachment")
+        }catch let e as Problem where e.localizedDescription.contains("输入位置已改变"){}
+        print("Remote auto-paste rejected stale field after upload")
         do{
             _=try await client.post(protected.merging(["kind":"type","text":"x"]){_,v in v})
             throw Problem("stale secure focus")

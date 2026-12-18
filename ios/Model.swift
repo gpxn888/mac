@@ -16,6 +16,8 @@ struct AppItem:Identifiable {
     @Published var followed:Row?
     @Published var watchInfo=""
     @Published var liveInfo=""
+    @Published var changingWatch=false
+    @Published var remoteLive=false
     @Published var macCopy:(token:String,label:String)?
     func useMacCopy(_ result:Row){
         guard let token=result["pasteToken"] as? String else{macCopy=nil;return}

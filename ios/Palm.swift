@@ -12,6 +12,7 @@ struct Home:View{
     @StateObject private var transfers=Transfers()
     @State private var sharing=false
     @State private var destination:AttachmentTarget?
+    @State private var showingWatch=false
     @State private var webAlerts=false
     @State private var routes=false
     @State private var scan=false
@@ -35,7 +36,7 @@ struct Home:View{
         }
         .tint(.blue)
         .onChange(of:d.connected){connected in
-            if !connected{transfers.job?.cancel();sharing=false;transfers.receipts=[];transfers.result="";transfers.failure=""}
+            if !connected{showingWatch=false;transfers.job?.cancel();sharing=false;transfers.receipts=[];transfers.result="";transfers.failure=""}
         }
         .onChange(of:d.busy){busy in if !busy && d.connected{d.returnToWatch()}}
         .onAppear{Notifications.desk=d;d.returnToWatch()}
@@ -56,6 +57,7 @@ struct Home:View{
     var sheets:some View{
         monitoredPage.sheet(isPresented:$webAlerts){WebAlerts(d:d)}
         .sheet(isPresented:$routes){Routes(desk:d)}
+        .sheet(isPresented:$showingWatch){WatchPanel(desk:d)}
         .sheet(isPresented:$sharing){TransferSheet(desk:d,model:transfers,destination:destination)}
         .sheet(isPresented:$scan){
             ZStack(alignment:.top){
@@ -109,7 +111,19 @@ struct Home:View{
         ScrollView{
             LazyVStack(alignment:.leading,spacing:24){
                 if search.isEmpty{
-                    transferCard
+                    VStack(spacing:10){
+                        transferCard
+                        Button{showingWatch=true}label:{
+                            HStack(spacing:10){
+                                Image(systemName:d.followed==nil ? "eye":"eye.fill")
+                                Text(d.followed==nil ? "窗口关注与灵动岛":"灵动岛 · "+d.watchedName+" · "+d.liveInfo)
+                                    .font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
+                                Spacer()
+                                Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                            }.padding(.horizontal,16).frame(minHeight:48)
+                            .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18,style:.continuous))
+                        }.buttonStyle(.plain)
+                    }
                     let running=d.apps.filter{$0.running}
                     if !running.isEmpty{
                         group("正在运行",running,highlighted:true)
@@ -228,16 +242,15 @@ struct Home:View{
         }label:{Label("更多操作",systemImage:"ellipsis.circle").frame(maxWidth:.infinity,minHeight:44)}
     }
     var followMenu:some View{
-        Menu{
-            if d.followed != nil{
-                Text(d.liveInfo)
-                Text(d.watchInfo)
-                Button("取消关注"){Task{await d.endWatch()}}
-            }
-            if !d.desktop{
-                Button(d.followed==nil ? "关注当前窗口":"重新关注当前窗口"){d.startWatch()}.disabled(!d.ready)
-            }
-        }label:{Label("关注窗口",systemImage:d.followed==nil ? "bell":"bell.fill").frame(maxWidth:.infinity,minHeight:44)}
+        Button{
+            if d.followed==nil{d.startWatch()}
+            showingWatch=true
+        }label:{
+            VStack(spacing:1){
+                Image(systemName:d.watchingCurrent ? "eye.fill":"eye").font(.system(size:18,weight:.medium))
+                Text(d.watchingCurrent ? "已关注":"关注").font(.caption2.weight(.medium)).lineLimit(1)
+            }.frame(maxWidth:.infinity,minHeight:44)
+        }.accessibilityLabel("窗口关注与灵动岛")
     }
     var control:some View{
         VStack(spacing:0){
@@ -255,6 +268,6 @@ struct Home:View{
                     }
             }
             controls
-        }.toolbar(.hidden,for:.navigationBar).statusBarHidden(true)
+        }.toolbar(.hidden,for:.navigationBar).statusBarHidden(d.followed==nil)
     }
 }

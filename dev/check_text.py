@@ -40,9 +40,9 @@ let timer=Timer.scheduledTimer(withTimeInterval:0.04,repeats:true){_ in
 }
 let monitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown){event in
  if event.keyCode==9 && event.modifierFlags.contains(.command){
-  if let items=testBoard.pasteboardItems,items.count==3,
-      items.compactMap({$0.string(forType:.fileURL).flatMap{URL(string:$0)?.lastPathComponent}})==["left.png","note.bin","right.png"],
-      items[0].data(forType:.png) != nil,items[2].data(forType:.png) != nil{
+  if let items=testBoard.pasteboardItems,items.count==4,
+      items.compactMap({$0.string(forType:.fileURL).flatMap{URL(string:$0)?.lastPathComponent}})==["left.png","note.bin","right.png","clip.mov"],
+      items[0].data(forType:.png) != nil,items[2].data(forType:.png) != nil,items[3].data(forType:.png)==nil{
    try? "ok".write(toFile:command+".mixed",atomically:true,encoding:.utf8)
   }
   if NSImage(pasteboard:testBoard) != nil,testBoard.string(forType:.string)==nil,testBoard.data(forType:.fileURL)==nil{

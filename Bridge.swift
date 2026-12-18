@@ -800,7 +800,16 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
   }
   guard !str(field,"AXSubrole").contains("Secure"),get(field,"AXProtectedContent") as? Bool != true,
         ws.frontmostApplication?.processIdentifier==pid else{return fail("受保护的输入框或已切换焦点")}
-  if kind=="pasteMac"{return pasteTransfer(q,pid)}
+  if kind=="pasteMac"{
+   // Automatic attachment pastes require the original editor even when
+   // the user has moved focus within the same window during the upload.
+   if q["attachment"] as? Bool==true{
+    guard let focus=inputFocus,let key=q["focus"] as? String,key==focus.key,
+          !focus.secure,CFEqual(field,focus.field),ordinaryEditor(field)
+    else{return fail("原输入框已失去焦点，请手动粘贴")}
+   }
+   return pasteTransfer(q,pid)
+  }
   if kind=="paste"{return pasteText(q["text"] as? String ?? "",pid,field)}
   if kind=="copy"{
    var text=str(field,"AXSelectedText")

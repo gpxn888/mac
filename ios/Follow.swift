@@ -110,9 +110,13 @@ extension Desk {
         }catch{liveInfo="实时活动启动失败 · "+error.localizedDescription}
     }
     func startWatch(){
-        guard let item=active,let target=currentTarget,target["window"] is Int,ready else{return}
+        guard !changingWatch,let item=active,let target=currentTarget,target["window"] is Int,ready else{return}
+        changingWatch=true
+        let generation=ticket
         Task{
+            defer{changingWatch=false}
             await endWatch()
+            guard generation==ticket,connected,active?.id==item.id else{return}
             followed=target;watchInfo="正在登记提醒…"
             UserDefaults.standard.set(target,forKey:"watch")
             UserDefaults.standard.set(item.name,forKey:"watchName")
@@ -139,7 +143,7 @@ extension Desk {
         guard let target=UserDefaults.standard.dictionary(forKey:"watch"),
               let expiry=UserDefaults.standard.object(forKey:"watchExpires") as? Date,expiry>Date() else{return}
         followed=target
-        if let a=WindowLive.activities.first{liveInfo="实时活动已启动";observeToken(a)}
+        if let a=watchedActivity{liveInfo="实时活动已启动";observeToken(a)}
         else{requestLive(target,UserDefaults.standard.string(forKey:"watchName") ?? "Mac")}
         Task{await registerWatch();if !webEnabled{UIApplication.shared.registerForRemoteNotifications()}}
     }
@@ -147,15 +151,18 @@ extension Desk {
         guard let client=link,let grant=saved?.grant,let target=followed else{return}
         let name=UserDefaults.standard.string(forKey:"watchName") ?? "Mac"
         do{
+            let route=remember(target)
             let r=try await client.post(["cmd":"iosWatch","grant":grant,"target":target,
-                "route":remember(target),"bundle":Bundle.main.bundleIdentifier ?? "","name":name,
+                "route":route,"bundle":Bundle.main.bundleIdentifier ?? "","name":name,
                 "device":Notifications.apns,"activity":activityToken])
+            guard link===client,followed != nil,UserDefaults.standard.string(forKey:"watchRoute")==route else{return}
+            remoteLive=r["live"] as? Bool==true
             webEnabled=r["web"] as? Bool==true
             if r["ok"] as? Bool==true{watchInfo=webEnabled ? "已关注 · 网页推送":"已登记 Apple 推送"}
         }catch{webEnabled=false;watchInfo=error.localizedDescription}
     }
     func endWatch()async{
-        liveInfo="";webEnabled=false;tokenTask?.cancel();activityToken="";watchInfo=""
+        liveInfo="";remoteLive=false;webEnabled=false;tokenTask?.cancel();activityToken="";watchInfo=""
         let old=followed;followed=nil
         for key in ["watch","watchName","watchExpires","watchRead","watchRoute"]{UserDefaults.standard.removeObject(forKey:key)}
         previousKind=""
@@ -167,11 +174,14 @@ extension Desk {
     }
     func refreshWatch(_ r:Row) async{
         guard let target=followed else{return}
-        guard let a=WindowLive.activities.first(where:{$0.attributes.window==target["window"] as? Int && $0.attributes.appID==target["id"] as? String}) else{
-            if liveInfo=="实时活动已启动"{liveInfo="实时活动已结束，请点铃铛重新关注"}
+        guard let a=watchedActivity else{
+            if liveInfo=="实时活动已启动"{
+                liveInfo="实时活动已结束";remoteLive=false
+                tokenTask?.cancel();activityToken=""
+            }
             return
         }
-        guard a.attributes.window==target["window"] as? Int,a.attributes.appID==target["id"] as? String else{return}
+        if liveInfo != "实时活动已启动"{liveInfo="实时活动已启动"}
         let row=(r["states"] as? [Row])?.first{row in
             row["window"] as? Int==a.attributes.window && row["pid"] as? Int==target["pid"] as? Int && row["id"] as? String==a.attributes.appID
         } ?? [:]

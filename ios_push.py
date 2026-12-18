@@ -83,7 +83,7 @@ class Push:
             self.current=(time.monotonic()+8*3600,self.pair.active_digest(),target,
                           tokens,str(q.get('name','Mac'))[:48],route)
             self.failure=0
-            return {'ok':True,'web':web}
+            return {'ok':True,'web':web,'live':bool(tokens[1])}
 
     def call(self, field, binary, data):
         p=getattr(self,field)

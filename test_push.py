@@ -66,11 +66,13 @@ class PushTests(unittest.TestCase):
                 call.return_value=201
                 self.assertTrue(p.web.configure(q)['bound'])
                 self.assertTrue(p.configure(dict(grant=q['grant'],target=self.target))['web'])
+                self.assertFalse(p.configure(dict(grant=q['grant'],target=self.target))['live'])
                 self.assertEqual(p.current[3],['web',''])
                 (Path(tmp)/'apns.p8').touch()
                 (Path(tmp)/'apns.json').write_text(json.dumps(dict(bundle='example.app')))
                 both=dict(grant=q['grant'],target=self.target,bundle='example.app',activity='a'*64)
                 self.assertTrue(p.configure(both)['web'])
+                self.assertTrue(p.configure(both)['live'])
                 self.assertEqual(p.current[3],['web','a'*64])
                 self.assertTrue(p.configure(dict(both,bundle='other'))['web'])
                 self.assertEqual(p.current[3],['web',''])
