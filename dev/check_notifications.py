@@ -1,0 +1,72 @@
+"""State-only terminal tests. Optional --sheet drives only our AppKit fixture."""
+import json
+import plistlib
+import select
+import subprocess as sp
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+with tempfile.TemporaryDirectory() as tmp:
+    base=Path(tmp)
+    watch=base/'main.swift'
+    source=Path('Watch.swift').read_text()
+    fixture_id='test.palm.dismiss'
+    source=source.replace('let systemIDs:Set<String>=[','let systemIDs:Set<String>=["test.palm.dismiss",',1)
+    # No real notification is eligible for the integration check.
+    source=source.replace('for a in sorted{','for a in sorted where a.bundleIdentifier=="test.palm.dismiss"{',1)
+    watch.write_text(source.split('while let line=readLine()')[0]+'''
+for lines in [["Churned for 2m 9s · done 10:30","recap: ..."],
+              ["Worked for 1m", "done", "turn off recaps"],
+              ["Done 8:09","bypass permissions on"]]{
+ let r=terminalState(lines.map{$0.lowercased()})
+ precondition(r["state"] as? String=="done" && r["completion"] != nil)
+ precondition(r["preview"] as? String=="终端任务已完成")
+}
+for text in ["todo: done", "done", "churned for 1m", "recap: summary","turn off recaps"]{
+ precondition(terminalState([text])["state"] as? String=="unknown")
+}
+precondition(terminalState(["churned for 2m · done 8:00","recap: ...","esc to interrupt"])["state"] as? String=="busy")
+precondition(isClose("关闭") && !isClose("允许") && !isClose("拒绝") && !isClose("关闭全部"))
+print("signals OK");fflush(stdout)
+while let line=readLine()'''+source.split('while let line=readLine()')[1])
+    sp.run(['swiftc',watch,'-o',base/'watcher'],check=True)
+    watcher=sp.Popen([base/'watcher'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+    def call(**q):
+        watcher.stdin.write(json.dumps(q)+'\n');watcher.stdin.flush()
+        return json.loads(watcher.stdout.readline())
+    def current():
+        return next((i for i in call()['dialogs'] if i['id']==fixture_id and i['pid']==child.pid),None)
+    child=None
+    try:
+        assert watcher.stdout.readline().strip()=='signals OK'
+        print('Cage terminal footer and close action filters OK')
+        if '--sheet' not in sys.argv:sys.exit(0)
+        app=base/'PalmDismiss.app/Contents'
+        (app/'MacOS').mkdir(parents=True)
+        (app/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=fixture_id,CFBundleExecutable='PalmDismiss',CFBundlePackageType='APPL')))
+        exe=app/'MacOS/PalmDismiss'
+        watch.write_text(Path('Fixture.swift').read_text().replace('withTitle:"拒绝"','withTitle:"关闭"')
+                         .replace('field.stringValue = r == .alertFirstButtonReturn ? "已允许":"已拒绝"',
+                                  'print(r == .alertFirstButtonReturn ? "wrong":"closed");fflush(stdout)')
+                         .replace('w.makeKeyAndOrderFront(nil)','w.orderBack(nil)')
+                         .replace(';app.run()', ';t.ask();app.run()'))
+        sp.run(['swiftc',watch,'-o',exe],check=True)
+        child=sp.Popen([exe],stdout=sp.PIPE,text=True)
+        for _ in range(25):
+            time.sleep(.12)
+            item=current()
+            if item:break
+        assert item and item['system'] and item['closable'],item
+        key=item['event']
+        assert 'error' in call(_closeNotification='stale')
+        assert current()['event']==key
+        reply=call(_closeNotification=key)
+        assert reply.get('ok'),reply
+        assert select.select([child.stdout],[],[],2)[0] and child.stdout.readline().strip()=='closed'
+        assert 'error' in call(_closeNotification=key)
+        print('AppKit close only, stale and repeated action rejection OK')
+    finally:
+        for p in (watcher,child):
+            if p:p.terminate();p.wait()

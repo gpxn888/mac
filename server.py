@@ -168,12 +168,23 @@ class Handler(BaseHTTPRequestHandler):
     result=push.web.configure(q)
     if 'error' not in result and q.get('action') in ('bind','remove','popups','test'):push.popups.reset()
     return self.reply(result)
+   if native and secure and push and cmd=='dismissPopup':
+    with lock:
+     if identify(auth)!='ios':return self.reply({},401)
+     digest=iphone.active_digest()
+    event=push.popups.take_close(q.get('route'),digest)
+    if not event:return self.reply({'error':'提示已过期或不支持关闭'})
+    return self.reply(monitor(dict(_session=auth,_closeNotification=event)))
    if native and cmd=='monitor':
+    q.pop('_closeNotification',None)
+    q.pop('terminalSignals',None)
     with lock:
      if not identify(auth):return self.reply({},401)
      mobile=identify(auth)=='ios'
      digest=iphone.active_digest() if mobile and iphone else ''
      q['_session']=auth
+     if mobile and secure and q.get('watch') and not (push and push.current):
+      q['terminalSignals']=True
     result=monitor(q)
     if mobile and push and q.get('popupVersion')==1 and not q.get('press') and 'error' not in result:
      result['popups']=push.popups.observe(result,digest,q.get('visible') is True)
@@ -181,7 +192,8 @@ class Handler(BaseHTTPRequestHandler):
      if not q.get('watch'):result.pop('dialogs',None)
     elif mobile and q.get('active') and not q.get('press') and not q.get('watch'):
      result['dialogs']=[item for item in result.get('dialogs',[]) if item.get('id')!=q['active']]
-    if secure and push and push.current and q.get('watch'):
+    if secure and mobile and push and push.current and q.get('watch'):
+     push.merge_terminal(result,q['watch'])
      result['iosPushError']=push.failure
     return self.reply(result)
    if secure and cmd=='peer' and peer:

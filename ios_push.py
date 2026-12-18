@@ -16,9 +16,9 @@ def update(scan, target, previous):
     state = next((s for s in scan.get('states', []) if all(
         s.get(k)==target[k] for k in ('id','pid','window'))), {})
     dialog = next((d for d in scan.get('dialogs', []) if
-                   d.get('pid')==target['pid'] or d.get('system')), None)
+                   d.get('pid')==target['pid'] or (d.get('system') and not state.get('terminal'))), None)
     kind = state.get('state','unknown')
-    if kind=='idle' and previous in ('busy','done'):
+    if kind=='idle' and not state.get('terminal') and previous in ('busy','done'):
         kind='done'
     text = state.get('preview') or ''
     if dialog:
@@ -39,6 +39,7 @@ class Push:
     def __init__(self, state, pair):
         self.pair,self.state=pair,state
         self.current=None
+        self.terminal=None
         self.web=WebAlerts(state,pair)
         self.popups=PopupAlerts(self.web)
         self.failure=0
@@ -112,6 +113,20 @@ class Push:
             except (ValueError,OSError):
                 self.popups.failure=-1
 
+    def merge_terminal(self,result,wanted):
+        item,cache=self.current,self.terminal
+        if not item or not isinstance(wanted,list) or item[2] not in wanted:return
+        if item[2].get('id')!='io.github.lee-xeo.claude-cage':return
+        target=item[2]
+        state=dict(target,terminal=True,state='unknown',preview='等待终端状态')
+        if cache and cache[0]==target and time.monotonic()-cache[1]<10:
+            state=cache[2]
+        rows=result.get('states',[])
+        for i,row in enumerate(rows):
+            if all(row.get(k)==target[k] for k in ('id','pid','window')):
+                if row.get('state')!='approval':rows[i]=state
+                return
+
     def run(self):
         last=None
         while not self.stop.wait(2):
@@ -126,17 +141,35 @@ class Push:
                     if self.current is item:self.current=None
                 continue
             if last is None or last[1:]!=item[1:]:
-                previous='';sent=[None,None];retry=[0,0]
+                previous='';sent=[None,None];retry=[0,0];completion=None;self.terminal=None
+                backoff=[4,4];pending_finish=None
             last=item
             try:
-                scan=self.call('scanner','./watcher',{'watch':[target],'active':target['id']})
+                scan=self.call('scanner','./watcher',{'watch':[target],'active':target['id'],'terminalSignals':True})
+                if self.current is not item:continue
+                signal=next((r for r in scan.get('states',[]) if r.get('terminal') and
+                             all(r.get(k)==target[k] for k in ('id','pid','window'))),None)
+                if signal:
+                    self.terminal=(target,time.monotonic(),signal)
+                    if signal.get('state')=='busy':
+                        completion=None;pending_finish=None
+                    if signal.get('state')=='done' and signal.get('completion')!=completion:
+                        completion=signal.get('completion')
+                        sent[0]=None
                 previous,content=update(scan,target,previous)
-                routed=global_alerts and any(d.get('system') or d.get('pid')==target['pid']
+                if signal and previous=='done':
+                    pending_finish=content
+                elif pending_finish and previous=='unknown':
+                    # A brief OCR gap should not lose a failed delivery.
+                    content=pending_finish
+                routed=global_alerts and previous=='approval' and any(d.get('system') or d.get('pid')==target['pid']
                                              for d in scan.get('dialogs',[]))
                 for i,token in enumerate(tokens):
                     if not token or self.current is not item:continue
                     if not i and (not content['pending'] or (routed and token=='web')):
-                        sent[i]=None;continue
+                        # Brief OCR gaps or a hidden window must not repeat the last finish.
+                        if not completion:sent[i]=None
+                        continue
                     if sent[i]==content or time.monotonic()<retry[i]:continue
                     msg=payload(content,bool(i),name)
                     if not i and route:msg['route']=route
@@ -147,8 +180,14 @@ class Push:
                             payload=json.dumps(msg,ensure_ascii=False)))
                     if status in (404,410):retry[i]=expiry;self.failure=status;continue
                     self.failure=0 if status==200 else status or -1
-                    if status==200:sent[i]=content
-                    retry[i]=time.monotonic()+(15 if status==200 else 120)
+                    if status==200:
+                        sent[i]=content
+                        if not i:pending_finish=None
+                        backoff[i]=4
+                        retry[i]=time.monotonic()+(15 if i else 2)
+                    else:
+                        retry[i]=time.monotonic()+max(60 if status==429 else 0,backoff[i])
+                        backoff[i]=min(120,2*backoff[i])
             except (ValueError,OSError):
                 self.failure=-1
                 self.stop.wait(2)

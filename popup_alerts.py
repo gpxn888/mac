@@ -61,12 +61,17 @@ class PopupAlerts:
                 # across the foreground and background scanners instead.
                 fingerprint=hashlib.sha256(json.dumps(dest,sort_keys=True).encode()).digest()
                 row=self.rows.get(fingerprint)
-                if not row or now-row['seen']>6:
+                replaced=visible and row and row.get('foreground_event') and row['foreground_event']!=d.get('event')
+                if not row or replaced or now-row['seen']>6:
                     row=dict(route=str(uuid.uuid4()),first=now,done=False,retry=0)
                     self.rows[fingerprint]=row
                 row['seen']=now
                 if visible:row['done']=True
-                event=dict(dest,route=row['route'])
+                can_close=bool(dest['system'] and not dest['protected'] and d.get('closable') and d.get('event'))
+                if visible:
+                    if can_close:row['foreground_event']=d['event']
+                    row['close']=(now,d['event']) if can_close else None
+                event=dict(dest,route=row['route'],closable=can_close)
                 row['target']=dict(event,summary='')
                 if row['done']:row.pop('pending',None)
                 elif not row.get('pending'):row['pending']=event
@@ -79,6 +84,15 @@ class PopupAlerts:
         with self.lock:
             self.rows.clear()
             self.failure=self.next_send=0
+
+    def take_close(self,route,digest):
+        # Only a foreground observation can authorize one close on that scanner.
+        with self.lock:
+            if not digest or digest!=self.digest or digest!=self.web.pair.active_digest():return
+            for row in self.rows.values():
+                if row['route']!=route:continue
+                entry=row.pop('close',None)
+                if entry and time.monotonic()-entry[0]<6:return entry[1]
 
     def target(self,route):
         if not isinstance(route,str):return {}

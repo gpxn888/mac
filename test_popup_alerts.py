@@ -64,6 +64,22 @@ class PopupTests(unittest.TestCase):
         self.assertNotIn('Continue?',str(presentation(dict(self.dialog,protected=True))))
         self.assertTrue(presentation(dict(self.dialog,system=True,banner=True,buttons=[])))
 
+    def test_close_is_scoped_to_visible_system_notification(self):
+        banner=dict(self.dialog,system=True,banner=True,closable=True,event="first")
+        def take(event):return self.alerts.take_close(event["route"],"pair")
+        self.assertIsNone(take(self.record(banner)[0]))
+        old=self.record(banner,visible=True)[0]
+        new=self.record(dict(banner,event="replacement"),visible=True)[0]
+        self.assertIsNone(take(old))
+        self.assertIsNone(self.alerts.take_close(new["route"],"other"))
+        self.assertEqual(take(new),"replacement")
+        self.assertIsNone(take(new))
+        for extra in [dict(protected=True),dict(system=False),dict(closable=False)]:
+            self.assertIsNone(take(self.record(dict(banner,**extra),visible=True)[0]))
+        expiring=self.record(banner,visible=True)[0]
+        self.time.return_value+=7
+        self.assertIsNone(take(expiring))
+
     def test_off(self):
         self.record(self.dialog)
         self.web.read.return_value={'subscription':True,'popups':False}

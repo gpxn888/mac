@@ -8,6 +8,42 @@ from ios_push import Push, update, payload
 class PushTests(unittest.TestCase):
     target=dict(id='test.window',window=7,pid=9)
 
+    def test_cage_completion_survives_unrelated_system_notice(self):
+        row=dict(self.target,state="done",terminal=True,preview="终端任务已完成")
+        kind,content=update(dict(states=[row],dialogs=[dict(system=True,lines=["unrelated"])]),self.target,"busy")
+        self.assertEqual(kind,"done")
+        self.assertEqual(content["preview"],"终端任务已完成")
+        self.assertTrue(content["pending"])
+        self.assertFalse(update(dict(states=[dict(row,state="idle")]),self.target,"busy")[1]["pending"])
+
+    def test_terminal_push_dedup_retry_and_route(self):
+        from unittest.mock import Mock,patch
+        target=dict(self.target,id='io.github.lee-xeo.claude-cage')
+        p=object.__new__(Push)
+        p.current=(1000,'pair',target,['web',''],'Cage','route')
+        p.pair=Mock()
+        p.pair.active_digest.return_value='pair'
+        p.popups=Mock()
+        p.popups.enabled.return_value=True
+        p.web=Mock()
+        p.web.notify.side_effect=[503,200,200]
+        p.stop=Mock()
+        seq=['busy','done','done','unknown','done','busy','done','done']
+        def event(state):
+            return dict(states=[dict(target,terminal=True,state=state,completion='same',preview='终端状态')])
+        p.call=Mock(side_effect=map(event,seq))
+        clock=[0]
+        def tick(seconds):
+            clock[0]+=seconds
+            return clock[0]>len(seq)*2
+        p.stop.wait.side_effect=tick
+        with patch("ios_push.time.monotonic",side_effect=lambda:clock[0]):
+            p.run()
+        self.assertEqual(p.web.notify.call_count,3)
+        self.assertTrue(all(c.args[1]['state']=='已完成' and c.args[2]=='route'
+                            for c in p.web.notify.call_args_list))
+        self.assertEqual(p.failure,0)
+
     def test_notification(self):
         original="确认？\nKeep UPPer Case"
         dialog=dict(pid=9,lines=original.splitlines())
