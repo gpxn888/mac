@@ -28,7 +28,7 @@ enum DeviceCheck {
             for _ in 0..<150 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}
             log("usb=\(d.connected) state=\(d.status)")
             if CommandLine.arguments.contains("PalmDeskLayout"),d.connected,let client=d.link,
-               let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).first(where:{$0.activationState == .active}){
+               let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).first(where:{$0.activationState == .foregroundActive}){
                 if let sample{await sample.end(nil,dismissalPolicy:.immediate)}
                 let saved=Quality.load(client.profile)
                 let original=scene.interfaceOrientation
