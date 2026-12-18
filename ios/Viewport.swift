@@ -14,8 +14,8 @@ struct Viewport {
             if center.y>h-margin || center.y<margin{offset.y=(0.5-p.y)*height+h*0.06}
             if center.x>w-32 || center.x<32{offset.x=(0.5-p.x)*width}
         }
-        let dx=max(0,(width-w)/2)+(editing ? 16:0)
-        let dy=max(0,(height-h)/2)+(editing ? min(h*0.24,60):0)
+        let dx=(zoom>1 && !editing ? abs(width-w)/2:max(0,(width-w)/2))+(editing ? 16:0)
+        let dy=(zoom>1 && !editing ? abs(height-h)/2:max(0,(height-h)/2))+(editing ? min(h*0.24,60):0)
         offset.x=min(dx,max(-dx,offset.x))
         offset.y=min(dy,max(-dy,offset.y))
         let left:CGFloat=(w-width)*0.5+offset.x

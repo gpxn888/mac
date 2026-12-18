@@ -105,6 +105,31 @@ enum DeviceCheck {
                         log("quality=\(preset.rawValue) ready=\(d.ready) size=\(d.dimensions)")
                     }
                 }
+                if CommandLine.arguments.contains("PalmDeskFloating"),d.ready,let client=d.link{
+                    defer{log("done")}
+                    d.floating.setEnabled(true)
+                    for _ in 0..<95 where !d.pipStarted && d.inPiP{try? await Task.sleep(nanoseconds:100_000_000)}
+                    log("pip=\(d.pipStarted) error=\(d.error.prefix(70))")
+                    let original=client.stream
+                    d.home()
+                    try? await Task.sleep(nanoseconds:1_600_000_000)
+                    log("catalog=\(d.parked) same=\(original != nil && client.stream===original) pip=\(d.pipStarted) ready=\(d.ready)")
+                    d.open(fixture)
+                    try? await Task.sleep(nanoseconds:1_500_000_000)
+                    log("back=\(!d.parked && d.ready) same=\(client.stream===original)")
+                    d.showDesktop()
+                    for _ in 0..<100 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+                    log("desktop=\(d.ready && d.desktop) pip=\(d.pipStarted)")
+                    d.returnFromDesktop()
+                    for _ in 0..<100 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+                    try? await Task.sleep(nanoseconds:1_100_000_000)
+                    log("switch=\(d.ready && d.active?.id==fixture.id) pip=\(d.pipStarted) connected=\(d.link===client)")
+                    d.home();d.floating.setEnabled(false)
+                    await d.navigation?.value
+                    log("closed=\(d.active==nil && !d.inPiP && !d.pipEnabled && client.stream==nil)")
+                    if let sample{await sample.end(nil,dismissalPolicy:.immediate)}
+                    return
+                }
                 if d.ready{d.floating.start()}
                 for _ in 0..<90 where !d.pipStarted && d.inPiP{try? await Task.sleep(nanoseconds:100_000_000)}
                 try? await Task.sleep(nanoseconds:4_000_000_000)

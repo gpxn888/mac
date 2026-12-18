@@ -3,13 +3,14 @@ import SwiftUI
 struct MacPopup:Identifiable,Equatable{
     let id:String,app:String,title:String,summary:String
     let pid:Int,window:Int
-    let system:Bool,protected:Bool
+    let system:Bool,protected:Bool,closable:Bool
     init?(_ value:Row){
         guard let key=value["route"] as? String,UUID(uuidString:key) != nil,
               let bundle=value["id"] as? String,let process=value["pid"] as? Int else{return nil}
         id=key;app=bundle;pid=process
         window=value["window"] as? Int ?? 0
         system=value["system"] as? Bool==true
+        closable=value["closable"] as? Bool==true
         protected=value["protected"] as? Bool==true
         title=system ? "Mac 系统提示":value["source"] as? String ?? "Mac"
         summary=value["summary"] as? String ?? "查看原窗口"
@@ -39,15 +40,30 @@ extension Desk{
         ignoredPopups.insert(popup.id)
         popups.removeAll{$0.id==popup.id}
     }
+    func closePopup(_ popup:MacPopup){
+        guard popups.contains(where:{$0.id==popup.id}) else{return}
+        dismissPopup(popup)
+        guard popup.system,!popup.protected else{return}
+        guard popup.closable,let client=link else{error="仅收起手机提示，Mac 没有提供单独关闭按钮";return}
+        Task{
+            do{
+                let r=try await client.post(["cmd":"dismissPopup","route":popup.id])
+                guard r["ok"] as? Bool==true else{throw Problem("未确认 Mac 关闭这条通知")}
+            }catch{
+                guard link===client else{return}
+                ignoredPopups.remove(popup.id)
+                report(error)
+            }
+        }
+    }
     func viewPopup(_ popup:MacPopup){
         guard !busy else{return}
         dismissPopup(popup)
-        if inPiP{floating.stop()}
         if popup.protected{error="请在 Mac 上完成安全验证";return}
         if popup.system{showDesktop(fromNotification:true);return}
         guard let item=apps.first(where:{$0.id==popup.app}) ??
             AppItem(["id":popup.app,"name":popup.title,"running":true]) else{return}
-        if currentTarget?["pid"] as? Int==popup.pid,currentTarget?["window"] as? Int==popup.window{setSessionQuality(true);return}
+        if currentTarget?["pid"] as? Int==popup.pid,currentTarget?["window"] as? Int==popup.window{parked=false;setSessionQuality(true);return}
         open(item,focusPID:popup.pid,focusWindow:popup.window,fromNotification:true)
     }
     func resolvePopup(_ route:String){
@@ -68,6 +84,7 @@ extension Desk{
 struct PopupBanner:View{
     @ObservedObject var desk:Desk
     let popup:MacPopup
+    @GestureState private var drag=CGSize.zero
     var body:some View{
         HStack(spacing:4){
             Button{desk.viewPopup(popup)}label:{
@@ -81,11 +98,37 @@ struct PopupBanner:View{
                     Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
                 }.contentShape(Rectangle())
             }
-            Button{desk.dismissPopup(popup)}label:{
+            Button{desk.closePopup(popup)}label:{
                 Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary).frame(width:44,height:44)
-            }.accessibilityLabel("收起这条提醒")
+            }.accessibilityLabel(popup.closable ? "同时关闭 Mac 系统通知":"收起这条提醒")
         }.buttonStyle(.plain).padding(.leading,14).padding(.vertical,8)
         .background(.regularMaterial,in:RoundedRectangle(cornerRadius:19))
         .shadow(color:.black.opacity(0.12),radius:8,y:3).padding(.horizontal,12).padding(.top,6)
+        .offset(x:drag.width,y:min(0,drag.height))
+        .simultaneousGesture(DragGesture(minimumDistance:14).updating($drag){value,state,_ in
+            state=value.translation
+        }.onEnded{value in
+            if value.translation.height < -32 || abs(value.translation.width)>72{desk.closePopup(popup)}
+        })
+    }
+}
+
+struct CompletionBanner:View{
+    @ObservedObject var desk:Desk
+    var body:some View{
+        HStack{
+            Button{
+                desk.completionNotice=false
+                desk.handleWatchLink(URL(string:"palmdesk://watch")!)
+            }label:{
+                Label(desk.watchedName+" · 任务已完成",systemImage:"checkmark.circle.fill")
+                    .font(.subheadline.bold()).frame(maxWidth:.infinity,alignment:.leading)
+                    .contentShape(Rectangle())
+            }
+            Button{desk.completionNotice=false}label:{
+                Image(systemName:"xmark.circle.fill").frame(width:44,height:44)
+            }.accessibilityLabel("收起完成提醒")
+        }.buttonStyle(.plain).padding(.leading,16).padding(6)
+            .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)).padding(.horizontal,12)
     }
 }

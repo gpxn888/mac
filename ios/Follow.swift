@@ -80,7 +80,7 @@ extension Desk {
             error="提醒已过期或原应用不可用，请从首页重新打开";return
         }
         if currentTarget?["pid"] as? Int==pid,currentTarget?["window"] as? Int==win{
-            if inPiP{floating.stop()}
+            parked=false
             setSessionQuality(true)
         }else{open(item,focusPID:pid,focusWindow:win,fromNotification:true)}
     }
@@ -167,7 +167,7 @@ extension Desk {
         liveInfo="";remoteLive=false;webEnabled=false;tokenTask?.cancel();activityToken="";watchInfo=""
         let old=followed;followed=nil
         for key in ["watch","watchName","watchExpires","watchRead","watchRoute"]{UserDefaults.standard.removeObject(forKey:key)}
-        previousKind=""
+        previousKind="";completionNotice=false;completedRevision="";watchStatus=""
         for a in WindowLive.activities{await a.end(nil,dismissalPolicy:.immediate)}
         if old != nil,let client=link,let grant=saved?.grant{
             do{_=try await client.post(["cmd":"iosWatch","grant":grant,"off":true])}
@@ -176,6 +176,27 @@ extension Desk {
     }
     func refreshWatch(_ r:Row) async{
         guard let target=followed else{return}
+        let row=(r["states"] as? [Row])?.first{row in
+            row["window"] as? Int==target["window"] as? Int && row["pid"] as? Int==target["pid"] as? Int && row["id"] as? String==target["id"] as? String
+        } ?? [:]
+        let prompt=(r["dialogs"] as? [Row])?.first{($0["pid"] as? Int)==(target["pid"] as? Int) || $0["system"] as? Bool==true}
+        var kind=prompt==nil ? row["state"] as? String ?? "unknown":"approval"
+        if kind=="idle" && ["busy","done"].contains(previousKind) && row["terminal"] as? Bool != true{kind="done"}
+        if kind != "unknown"{previousKind=kind}
+        var lines=prompt?["lines"] as? [String] ?? []
+        if let title=prompt?["title"] as? String,!title.isEmpty,!lines.contains(title){lines.insert(title,at:0)}
+        let text=lines.isEmpty ? (row["preview"] as? String ?? ""):lines.joined(separator:"\n")
+        let name=["approval":"等待确认","busy":"进行中","idle":"等待中","question":"需要回答","done":"已完成"][kind] ?? "关注中"
+        if watchStatus != name{watchStatus=name}
+        if kind=="busy"{completedRevision="";completionNotice=false}
+        if kind=="done"{
+            let revision=row["completion"] as? String ?? "done"
+            if revision != completedRevision{
+                completedRevision=revision
+                completionNotice=true
+                if UIApplication.shared.applicationState == .active{UINotificationFeedbackGenerator().notificationOccurred(.success)}
+            }
+        }
         guard let a=watchedActivity else{
             if liveInfo=="实时活动已启动"{
                 liveInfo="实时活动已结束";remoteLive=false
@@ -184,17 +205,6 @@ extension Desk {
             return
         }
         if liveInfo != "实时活动已启动"{liveInfo="实时活动已启动"}
-        let row=(r["states"] as? [Row])?.first{row in
-            row["window"] as? Int==a.attributes.window && row["pid"] as? Int==target["pid"] as? Int && row["id"] as? String==a.attributes.appID
-        } ?? [:]
-        let prompt=(r["dialogs"] as? [Row])?.first{($0["pid"] as? Int)==(target["pid"] as? Int) || $0["system"] as? Bool==true}
-        var kind=prompt==nil ? row["state"] as? String ?? "unknown":"approval"
-        if kind=="idle" && ["busy","done"].contains(previousKind){kind="done"}
-        previousKind=kind
-        var lines=prompt?["lines"] as? [String] ?? []
-        if let title=prompt?["title"] as? String,!title.isEmpty,!lines.contains(title){lines.insert(title,at:0)}
-        let text=lines.isEmpty ? (row["preview"] as? String ?? ""):lines.joined(separator:"\n")
-        let name=["approval":"等待确认","busy":"进行中","idle":"等待中","question":"需要回答","done":"已完成"][kind] ?? "关注中"
         let summary=String(text.prefix(280))
         var content=WindowAttributes.ContentState(state:name,preview:summary.isEmpty ? a.attributes.name:summary,pending:["approval","question","done"].contains(kind))
         if let session=a.attributes.session,let read=UserDefaults.standard.string(forKey:"watchRead"){

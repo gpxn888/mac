@@ -49,6 +49,7 @@ struct WatchPanel:View {
                                 Image(systemName:"arrow.up.forward")
                             }
                         }
+                        if !desk.watchStatus.isEmpty{Label(desk.watchStatus,systemImage:"waveform.path.ecg")}
                         Label(desk.liveInfo.isEmpty ? "正在检查实时活动":desk.liveInfo,systemImage:"iphone.gen3")
                         if !ActivityAuthorizationInfo().areActivitiesEnabled{
                             Button("打开掌桌系统设置"){if let url=URL(string:UIApplication.openSettingsURLString){openURL(url)}}

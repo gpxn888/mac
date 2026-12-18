@@ -20,7 +20,7 @@ enum Route:String,CaseIterable,Identifiable {
 }
 extension Desk{
     func changeRoute(_ route:Route){
-        guard let p=saved,!busy,active==nil else{return}
+        guard let p=saved,!busy,atHome else{return}
         if connected{disconnect(switching:true)}
         connect(p,route:route)
     }

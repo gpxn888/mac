@@ -9,7 +9,7 @@ extension Desk {
             defer{if link===client{iconJob=nil}}
             try? await Task.sleep(nanoseconds:50_000_000)
             while !wanted.isEmpty && link===client && !Task.isCancelled {
-                if active != nil{wanted.removeAll();break}
+                if !atHome{wanted.removeAll();break}
                 let batch=Array(wanted.prefix(10))
                 wanted.subtract(batch)
                 guard let r=try? await client.post(["cmd":"icons","ids":batch]),
@@ -31,7 +31,7 @@ extension Desk {
         if !focus.isEmpty{request["editor"]=focus}
         let g=ticket
         var r=try await client.post(request)
-        guard id != "@desktop",!inPiP,g==ticket,!Task.isCancelled,r["childWindow"] as? Bool != true,!menu,focus.isEmpty,
+        guard id != "@desktop",!parked,UIApplication.shared.applicationState == .active,g==ticket,!Task.isCancelled,r["childWindow"] as? Bool != true,!menu,focus.isEmpty,
               let win=r["window"] as? Int,viewport.width>100,viewport.height>100 else{return r}
         let layout=r["layout"] as? String ?? "original"
         let key="\(win)-\(Int(viewport.width))-\(Int(viewport.height))-\(autoFit)"

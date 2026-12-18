@@ -30,17 +30,21 @@ struct Home:View{
         NavigationStack{
             ZStack{
                 Color(uiColor:.systemGroupedBackground).ignoresSafeArea()
+                if d.connected,d.active != nil{
+                    control.allowsHitTesting(!d.parked).accessibilityHidden(d.parked)
+                }
                 if !d.connected{pairing}
-                else if d.active != nil{control}
-                else{catalog}
+                else if d.atHome{catalog.background(Color(uiColor:.systemGroupedBackground).ignoresSafeArea())}
                 if !d.recovery.isEmpty{Text(d.recovery).font(.caption).padding(8).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
                 if d.busy{ProgressView().padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))}
                 if phase == .background || !unlocked{Color(uiColor:.systemBackground).ignoresSafeArea()}
             }
         }
         .overlay(alignment:.top){
-            if unlocked,phase == .active,d.connected,!d.busy,let popup=d.popups.first{
-                PopupBanner(desk:d,popup:popup)
+            if unlocked,phase == .active,d.connected,!d.busy{
+                if let popup=d.popups.first{
+                    PopupBanner(desk:d,popup:popup).id(popup.id)
+                }else if d.completionNotice{CompletionBanner(desk:d)}
             }
         }
         .tint(.blue)
@@ -58,10 +62,10 @@ struct Home:View{
         }
         .onChange(of:phase){state in
             if state == .background{d.suspendSession()}
-            if state == .active{unlocked=UIApplication.shared.isProtectedDataAvailable;d.returnToWatch()}
+            if state == .active{unlocked=UIApplication.shared.isProtectedDataAvailable;if unlocked{d.resumeSession();d.returnToWatch()}}
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.protectedDataWillBecomeUnavailableNotification)){_ in
-            unlocked=false;d.floating.stop();d.suspendSession()
+            unlocked=false;d.suspendSession(locked:true)
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.protectedDataDidBecomeAvailableNotification)){_ in
             unlocked=true
@@ -125,6 +129,16 @@ struct Home:View{
             LazyVStack(alignment:.leading,spacing:24){
                 if search.isEmpty{
                     VStack(spacing:10){
+                        if d.parked,let app=d.active{
+                            HStack{
+                                Button{d.parked=false}label:{
+                                    Label("返回 "+app.name,systemImage:"pip.exit").lineLimit(1)
+                                        .frame(maxWidth:.infinity,alignment:.leading)
+                                }
+                                Button("关闭小窗"){d.floating.setEnabled(false)}
+                            }.padding(.horizontal,16).frame(minHeight:48)
+                            .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
+                        }
                         transferCard
                         Button{showingWatch=true}label:{
                             HStack(spacing:10){
@@ -157,6 +171,7 @@ struct Home:View{
             }
             ToolbarItem(placement:.navigationBarTrailing){Menu{
                 qualityMenu
+                pipToggle
                 Button("连接方式"){routes=true}
                 Button("后台提醒"){webAlerts=true}
                 Button("刷新应用"){d.refreshApps()}
@@ -252,6 +267,11 @@ struct Home:View{
     var windowMenu:some View{
         Menu{windowActions}label:{Label("更多操作",systemImage:"ellipsis.circle").frame(maxWidth:.infinity,minHeight:44)}
     }
+    var pipToggle:some View{
+        Toggle(isOn:Binding(get:{d.pipEnabled},set:{d.floating.setEnabled($0)})){
+            Label("自动系统小窗",systemImage:"pip")
+        }
+    }
     @ViewBuilder var windowActions:some View{
             Button{if d.desktop{d.returnFromDesktop()}else{d.home()}}label:{
                 Label(d.desktop ? "返回应用":"返回首页",systemImage:"chevron.backward")
@@ -264,9 +284,10 @@ struct Home:View{
                     d.toast(d.trackpad ? "单指移动，双指轻点右键，长按拖动":"直接点按，双指平移")
                 }label:{Label(d.trackpad ? "切换为直接触摸":"切换为触控板",systemImage:"hand.point.up.left")}
             }
-            Button{if d.inPiP{d.floating.stop()}else{d.floating.start()}}label:{
-                Label(d.inPiP ? "退出画中画":"系统画中画",systemImage:"pip")
-            }.disabled(!d.ready && !d.inPiP)
+            pipToggle
+            if d.pipEnabled && !d.inPiP{
+                Button("立即显示小窗"){d.floating.start()}.disabled(!d.ready)
+            }
             if !d.desktop{
                 Button{d.showDesktop()}label:{Label("全屏桌面",systemImage:"desktopcomputer")}
                 Button(d.autoFit ? "恢复原始窗口":"按手机屏幕适配"){d.autoFit.toggle();d.focus="";d.zoom=1;d.fitKey=""}
@@ -292,7 +313,7 @@ struct Home:View{
         railLeading=cutout>0 && scene.interfaceOrientation == .landscapeLeft
     }
     private func resize(_ size:CGSize){
-        if d.focus.isEmpty || size.width != d.viewport.width{d.viewport=size}
+        if !d.parked && (d.focus.isEmpty || size.width != d.viewport.width){d.viewport=size}
     }
     var remoteSurface:some View{
         GeometryReader{geo in
@@ -300,6 +321,7 @@ struct Home:View{
                 .onAppear{resize(geo.size)}
                 .onChange(of:geo.size){resize($0)}
                 .onChange(of:d.ticket){_ in resize(geo.size)}
+                .onChange(of:d.parked){_ in resize(geo.size)}
                 .overlay{if !d.ready && d.recovery.isEmpty{ProgressView("正在连接窗口…").modifier(DelayedSpinner())}}
                 .overlay{
                     if !d.notice.isEmpty{
@@ -331,11 +353,7 @@ struct Home:View{
                 }.disabled(!d.ready || d.focus.isEmpty || d.secureInput)
             }
         }
-        if d.desktop{
-            if d.followed != nil{Button("窗口关注与灵动岛"){showingWatch=true}}
-            Button("显示桌面"){d.touch("showDesktop")}.disabled(!d.ready)
-            Button("所有窗口"){d.touch("allWindows")}.disabled(!d.ready)
-        }
+        Button("窗口关注与灵动岛"){showingWatch=true}
     }
     func rail(_ height:CGFloat)->some View{
         let short=height<208
@@ -347,16 +365,10 @@ struct Home:View{
                 railLabel(d.focus.isEmpty ? "键盘":"收起",d.focus.isEmpty ? "keyboard":"keyboard.chevron.compact.down",compact)
             }.disabled(!d.ready && d.focus.isEmpty)
             if !short{
-                if d.desktop{
-                    Button{d.touch("showDesktop")}label:{railLabel("显示桌面","desktopcomputer",compact)}.disabled(!d.ready)
-                    Button{d.touch("allWindows")}label:{railLabel("所有窗口","rectangle.split.2x2",compact)}.disabled(!d.ready)
-                }else{
-                    Button{destination=AttachmentTarget(d);sharing=true}label:{railLabel("传送","arrow.up.arrow.down",compact)}
-                    Button{
-                        if d.followed==nil{d.startWatch()}
-                        showingWatch=true
-                    }label:{railLabel(d.watchingCurrent ? "已关注":"关注",d.watchingCurrent ? "eye.fill":"eye",compact)}
-                }
+                Button{destination=AttachmentTarget(d);sharing=true}label:{railLabel("传送","arrow.up.arrow.down",compact)}
+                Button{d.floating.setEnabled(!d.pipEnabled)}label:{
+                    railLabel(d.pipEnabled ? "关小窗":"小窗",d.pipEnabled ? "pip.fill":"pip",compact)
+                }.disabled(!d.ready && !d.pipEnabled)
             }
         }.buttonStyle(.plain).foregroundStyle(Color.white.opacity(0.82))
             .padding(.vertical,min(12,height*0.035))
@@ -381,9 +393,9 @@ struct Home:View{
             }
         }
         .ignoresSafeArea(.container,edges:wide ? .all:[])
-        .toolbar(.hidden,for:.navigationBar)
-        .statusBarHidden(wide || d.followed==nil)
-        .persistentSystemOverlays(wide ? .hidden:.automatic)
+        .toolbar(d.parked ? .visible:.hidden,for:.navigationBar)
+        .statusBarHidden(!d.parked && (wide || d.followed==nil))
+        .persistentSystemOverlays(wide && !d.parked ? .hidden:.automatic)
         .onAppear{updateEdges()}
         .onChange(of:wide){_ in updateEdges()}
         .onReceive(NotificationCenter.default.publisher(for:UIDevice.orientationDidChangeNotification)){_ in

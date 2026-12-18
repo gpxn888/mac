@@ -25,6 +25,22 @@ import CoreGraphics
                 if q == .retina{precondition(hd == .retina)}
             }
         }
+        for size in [CGSize(width:402,height:730),CGSize(width:726,height:402)]{
+            for ratio:CGFloat in [0.56,16/9]{
+                for zoom:CGFloat in [1.25,2,4]{
+                    for x:CGFloat in [-1,1]{
+                        for y:CGFloat in [-1,1]{
+                            var offset=CGPoint(x:x*10000,y:y*10000)
+                            let f=Viewport.frame(size:size,ratio:ratio,baseHeight:size.height,zoom:zoom,
+                                                 offset:&offset,anchor:nil,editing:false)
+                            precondition(abs(f.midX-size.width/2-x*abs(f.width-size.width)/2)<0.01)
+                            precondition(abs(f.midY-size.height/2-y*abs(f.height-size.height)/2)<0.01)
+                        }
+                    }
+                }
+            }
+        }
+        print("Zoom pan 48")
         var count=0
         for size in [CGSize(width:393,height:316),CGSize(width:760,height:108),CGSize(width:320,height:214)]{
             for ratio:CGFloat in [0.48,0.8,1.5,2.3]{

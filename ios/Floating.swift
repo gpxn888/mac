@@ -26,6 +26,37 @@ final class VideoCanvas:UIView{
     private var audioActive=false
     private var paused=false
     private var starting=false
+    private var restoring=false
+    private var attemptTicket:Int?
+    func setEnabled(_ value:Bool){
+        guard let desk else{return}
+        desk.pipEnabled=value
+        if !DeviceCheck.enabled{UserDefaults.standard.set(value,forKey:"automaticPiP")}
+        if value{
+            if desk.ready{start()}
+        }else{
+            stop()
+            if desk.parked{desk.leaveWindow()}
+        }
+    }
+    func presentIfNeeded(){
+        guard let desk,desk.pipEnabled,desk.ready,!desk.inPiP,UIApplication.shared.applicationState == .active else{return}
+        if attemptTicket != desk.ticket{start()}else{arm()}
+    }
+    func arm(){
+        guard let desk,desk.pipEnabled,desk.ready else{return}
+        prepare()
+        guard let controller else{return}
+        controller.canStartPictureInPictureAutomaticallyFromInline=true
+        if !audioActive{try? activateAudio()}
+    }
+    private func activateAudio()throws{
+        guard !audioActive else{return}
+        let session=AVAudioSession.sharedInstance()
+        try session.setCategory(.playback,mode:.moviePlayback,options:[])
+        try session.setActive(true)
+        audioActive=true
+    }
     init(_ desk:Desk){self.desk=desk}
     func prepare(){
         guard controller==nil,let desk,desk.canvas.window != nil,
@@ -33,19 +64,17 @@ final class VideoCanvas:UIView{
         let source=AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer:desk.layer,playbackDelegate:self)
         let pip=AVPictureInPictureController(contentSource:source)
         pip.delegate=self
+        pip.canStartPictureInPictureAutomaticallyFromInline=desk.pipEnabled
         pip.requiresLinearPlayback=true
         controller=pip
     }
     func start(){
         guard let desk,desk.ready,!desk.inPiP else{return}
         prepare()
-        guard let pip=controller else{desk.error="系统不支持画中画或视频尚未就绪";return}
-        do{
-            let session=AVAudioSession.sharedInstance()
-            try session.setCategory(.playback,mode:.moviePlayback,options:[])
-            try session.setActive(true)
-            audioActive=true
-        }catch{desk.error="无法启用画中画音频会话";return}
+        attemptTicket=desk.ticket
+        guard let pip=controller else{finish("系统不支持画中画或视频尚未就绪");return}
+        pip.canStartPictureInPictureAutomaticallyFromInline=desk.pipEnabled
+        do{try activateAudio()}catch{finish("无法启用画中画音频会话");return}
         desk.focus="";paused=false;desk.inPiP=true
         startTask=Task{[weak self] in
             // Audio category changes can briefly leave AVKit's platform adapter
@@ -78,26 +107,41 @@ final class VideoCanvas:UIView{
         }
         controller?.delegate=nil;controller=nil;paused=false;starting=false
         desk?.inPiP=false;desk?.pipPaused=false;desk?.pipStarted=false
-        if let message{desk?.error=message}
+        restoring=false
+        if let message{
+            desk?.error=message
+            if desk?.parked==true{desk?.leaveWindow()}
+        }
         if UIApplication.shared.applicationState == .background{desk?.blankVideo()}
     }
     func pictureInPictureControllerWillStartPictureInPicture(_ pip:AVPictureInPictureController){
-        if pip===controller{starting=true}
+        if pip===controller{starting=true;desk?.inPiP=true}
     }
     func pictureInPictureControllerDidStartPictureInPicture(_ pip:AVPictureInPictureController){
         guard pip===controller else{return}
         startTask?.cancel();desk?.pipStarted=true
     }
     func pictureInPictureControllerDidStopPictureInPicture(_ pip:AVPictureInPictureController){
-        if pip===controller{finish(nil)}
+        guard pip===controller else{return}
+        if restoring{
+            finish(nil)
+            arm()
+        }else{
+            // The system close button stops automatic floating as well.
+            setEnabled(false)
+        }
     }
     func pictureInPictureController(_ pip:AVPictureInPictureController,failedToStartPictureInPictureWithError error:Error){
         if pip===controller{finish("画中画启动失败（\((error as NSError).code)）"+error.localizedDescription)}
     }
     func pictureInPictureController(_ pip:AVPictureInPictureController,restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completion:@escaping(Bool)->Void){
-        completion(desk?.active != nil)
+        guard pip===controller,let desk,desk.active != nil else{completion(false);return}
+        restoring=true
+        desk.parked=false
+        completion(true)
     }
     func pictureInPictureController(_ pip:AVPictureInPictureController,setPlaying playing:Bool){
+        guard pip===controller else{return}
         paused = !playing;desk?.pipPaused=paused
         if paused{desk?.link?.stop();desk?.ready=false}
         pip.invalidatePlaybackState()

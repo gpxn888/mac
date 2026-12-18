@@ -15,6 +15,9 @@ struct AppItem:Identifiable {
 @MainActor final class Desk:ObservableObject {
     @Published var followed:Row?
     @Published var watchInfo=""
+    @Published var watchStatus=""
+    @Published var completionNotice=false
+    var completedRevision=""
     @Published var liveInfo=""
     @Published var changingWatch=false
     @Published var remoteLive=false
@@ -70,6 +73,12 @@ struct AppItem:Identifiable {
     var noticeJob:Task<Void,Never>?
     var navigation:Task<Void,Never>?
     var openPending=false
+    // The preference outlives a particular AVKit presentation or Mac window.
+    @Published var pipEnabled = !DeviceCheck.enabled && UserDefaults.standard.bool(forKey:"automaticPiP")
+    @Published var parked=false
+    var atHome:Bool{active==nil || parked}
+    var routeInUse=Route.saved
+    var suspendJob:Task<Void,Never>?
     @Published var inPiP=false
     @Published var pipPaused=false
     @Published var zoom:CGFloat=1
@@ -81,7 +90,7 @@ struct AppItem:Identifiable {
         link?.stop();ready=false;focus="";layer.flushAndRemoveImage()
     }
     func showDesktop(fromNotification:Bool=false){
-        if desktop && fromNotification{setSessionQuality(true);return}
+        if desktop{parked=false;if fromNotification{setSessionQuality(true)};return}
         guard !desktop,let item=AppItem(["id":"@desktop","name":"Mac 桌面","running":true]) else{return}
         previousApp=active ?? previousApp
         open(item,fromNotification:fromNotification)
@@ -102,11 +111,27 @@ struct AppItem:Identifiable {
     var inputEpoch=0
     var needsProbe=false
     var lastRepair:TimeInterval = -100
-    func suspendSession(){
-        inputEpoch &+= 1;needsProbe=true
+    func clearInput(){
+        inputEpoch &+= 1
         input?.cancel();input=nil;motionSerial &+= 1;scrollPending=false
         focus="";menu=false
-        if !inPiP{blankVideo()}
+    }
+    func resumeSession(){
+        suspendJob?.cancel();suspendJob=nil
+        if ready && layer.status == .failed{blankVideo()}
+        if ready && pipEnabled && !inPiP{floating.presentIfNeeded()}
+    }
+    func suspendSession(locked:Bool=false){
+        suspendJob?.cancel()
+        clearInput();needsProbe=true
+        if locked{floating.stop();if parked{leaveWindow()};blankVideo();return}
+        // AVKit can start after the scene changes phase. Keep the same decoder
+        // through quick app switches. The scene is covered and input is revoked.
+        suspendJob=Task{[weak self] in
+            try? await Task.sleep(nanoseconds:3_000_000_000)
+            guard !Task.isCancelled,let self,!self.inPiP,UIApplication.shared.applicationState == .background else{return}
+            self.blankVideo()
+        }
     }
     @Published var childWindow=false
     @Published var aspect:CGFloat=1
@@ -195,7 +220,7 @@ struct AppItem:Identifiable {
                 }
                 status=link?.profile=="direct" ? "P2P 直连":(route.remote ? "异地中继":route.rawValue)
                 setSessionQuality(false)
-                connected=true;if !DeviceCheck.enabled{UserDefaults.standard.set(route.rawValue,forKey:"route");restoreWatch()}
+                routeInUse=route;connected=true;if !DeviceCheck.enabled{UserDefaults.standard.set(route.rawValue,forKey:"route");restoreWatch()}
             }catch{
                 disconnect(switching:route == .lan);status="连接失败"
                 if let e=error as? URLError{
@@ -215,9 +240,10 @@ struct AppItem:Identifiable {
         let r=try await client.post(["cmd":"apps","compactIcons":true])
         if link===client{apps=(r["apps"] as? [Row] ?? []).compactMap(AppItem.init)}
     }
-    func reset(){
+    func reset(switchingWindow:Bool=false){
         if notificationHD{setSessionQuality(false)}
-        floating.stop()
+        parked=false;clearInput()
+        if !switchingWindow || !pipEnabled{floating.stop()}
         zoom=1;openPending=false;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
         active=nil;ready=false;dimensions="";stamp="";focus="";childWindow=false;menu=false
     }
@@ -235,6 +261,11 @@ struct AppItem:Identifiable {
     // Navigation is immediate on the phone. Keep host mutations ordered so
     // a delayed leave cannot close the next app or take another device's lease.
     func home(){
+        guard pipEnabled,ready,active != nil else{leaveWindow();return}
+        clearInput();parked=true
+        if !inPiP{floating.start()}
+    }
+    func leaveWindow(){
         guard let client=link,active != nil else{return}
         previousApp=nil;reset()
         let previous=navigation
@@ -245,7 +276,8 @@ struct AppItem:Identifiable {
         }
     }
     func refreshApps(){
-        guard let client=link,!busy,active==nil else{return}
+        guard let client=link,!busy,atHome else{return}
+        if parked{leaveWindow()}
         busy=true
         Task{
             defer{busy=false}
@@ -255,8 +287,13 @@ struct AppItem:Identifiable {
     }
     func open(_ item:AppItem,focusPID:Int?=nil,focusWindow:Int?=nil,fromNotification:Bool=false){
         guard let client=link,!busy else{return}
+        if parked,item.id==active?.id,focusPID==nil,ready{
+            parked=false
+            if fromNotification{setSessionQuality(true)}
+            return
+        }
         if item.id != "@desktop"{previousApp=nil}
-        reset();setSessionQuality(fromNotification);active=item;openPending=true
+        reset(switchingWindow:true);setSessionQuality(fromNotification);active=item;openPending=true
         desktopOffer=false
         let previous=navigation,g=ticket
         navigation=Task{
@@ -270,15 +307,17 @@ struct AppItem:Identifiable {
                 guard ticket==g else{return}
                 openPending=false
                 if let index=apps.firstIndex(where:{$0.id==item.id}){apps[index].running=true}
-            }catch{if ticket==g{home();report(error)}}
+            }catch{if ticket==g{leaveWindow();report(error)}}
         }
     }
     func quit(_ item:AppItem){
         guard let client=link,!busy else{return}
+        if parked{leaveWindow()}
         busy=true
         Task{
             defer{busy=false}
             do{
+                await navigation?.value
                 let q:Row=["cmd":"appState","id":item.id]
                 let s=try await client.post(q)
                 guard let pid=s["pid"] as? Int,pid>0 else{throw Problem("应用已关闭")}
@@ -298,7 +337,7 @@ struct AppItem:Identifiable {
             watchInfo="推送未送达，请检查 Mac 配置（"+String(failure)+"）"
         }
         await refreshWatch(r)
-        guard generation==ticket,!Task.isCancelled,active==nil else{return}
+        guard generation==ticket,!Task.isCancelled,atHome else{return}
         if let running=r["running"] as? [String]{
             let ids=Set(running)
             for i in apps.indices where apps[i].running != ids.contains(apps[i].id){
@@ -312,15 +351,16 @@ struct AppItem:Identifiable {
               UIApplication.shared.applicationState == .active,now-lastRepair>30 else{return false}
         lastRepair=now
         let restore:Row?=desktop ? ["id":"@desktop"]:currentTarget
-        let hd=notificationHD
+        let hd=notificationHD,route=routeInUse
         disconnect()
-        connect(pair,route:.saved,restore:restore,restoreHD:hd)
+        connect(pair,route:route,restore:restore,restoreHD:hd)
         return true
     }
     func watch()async{
         guard let client=link else{return}
         let generation=ticket
         await navigation?.value
+        guard generation==ticket,link===client,!Task.isCancelled else{return}
         if needsProbe,!busy,!openPending,UIApplication.shared.applicationState == .active{
             do{
                 _=try await client.post(["cmd":"probe"])
@@ -329,7 +369,8 @@ struct AppItem:Identifiable {
                 if followed != nil{Task{await registerWatch()}}
             }catch{
                 guard !Task.isCancelled,link===client,ticket==generation else{return}
-                if error is URLError,repairTransport(client){return}
+                // A stale idle socket is common after suspension. Let live/monitor
+                // confirm the failure before replacing the entire session.
             }
         }
         var observation:Task<Void,Never>?
@@ -347,9 +388,9 @@ struct AppItem:Identifiable {
                         continue
                     }
                     if let message=r["missingWindow"] as? String{
-                        home();previousApp=item;desktopOffer=true;error=message;return
+                        leaveWindow();previousApp=item;desktopOffer=true;error=message;return
                     }
-                    guard let key=r["stamp"] as? String,let w=r["width"] as? Double,let h=r["height"] as? Double,h>0 else{home();return}
+                    guard let key=r["stamp"] as? String,let w=r["width"] as? Double,let h=r["height"] as? Double,h>0 else{leaveWindow();return}
                     if !focus.isEmpty,let x=r["anchorX"] as? Double,let y=r["anchorY"] as? Double{
                         let point=CGPoint(x:x,y:y)
                         if point != editorAnchor{editorAnchor=point}
@@ -364,8 +405,10 @@ struct AppItem:Identifiable {
                         stamp=key;ready=false;windowWidth=CGFloat(w);aspect=w/h
                         let decoder=DecoderH264(layer,keepLast:sameWindow)
                         decoder.ready={ [weak self,weak decoder] in
-                            self?.dimensions=decoder?.dimensions ?? ""
-                            self?.ready=true
+                            guard let self,let decoder,self.ticket==generation,self.link?.decoder===decoder else{return}
+                            self.dimensions=decoder.dimensions
+                            self.ready=true
+                            if self.pipEnabled,!self.inPiP{self.floating.presentIfNeeded()}
                         }
                         try client.play(item.id,key,decoder){[weak self] in self?.ready=false}
                     }
@@ -379,20 +422,34 @@ struct AppItem:Identifiable {
                         try? await monitor(client,generation)
                     }
                 }
+                if needsProbe,UIApplication.shared.applicationState == .active{
+                    needsProbe=false
+                    if followed != nil{Task{await registerWatch()}}
+                }
                 failures=0;recovery=""
             }catch{
                 guard !Task.isCancelled,generation==ticket else{return}
                 if let issue=error as? Problem,issue.localizedDescription.contains("控制权"){
-                    home();report(issue);return
+                    leaveWindow();report(issue);return
                 }
                 if let issue=error as? Problem,issue.localizedDescription.contains("重新扫码"){
                     disconnect();report(issue);return
                 }
+                if active==nil,error is URLError{
+                    // A slow AX monitor need not mean that transport is down.
+                    let ok=try? await client.post(["cmd":"probe"])
+                    guard !Task.isCancelled,generation==ticket,client===link else{return}
+                    if ok?["ok"] as? Bool==true{
+                        failures=0;recovery=""
+                        try? await Task.sleep(nanoseconds:950_000_000)
+                        continue
+                    }
+                }
                 failures+=1
                 let healthy=ready && client.receiving
                 if failures>=2 && error is URLError && (!healthy || failures>=4) && useRelay(){return}
-                if failures>=3,!healthy,error is URLError,repairTransport(client){return}
-                recovery=(error is URLError) ? (healthy ? (failures<2 ? "":"控制响应较慢"):"网络波动，正在重连…"):error.localizedDescription
+                if failures>=4,!healthy,error is URLError,repairTransport(client){return}
+                recovery=(error is URLError) ? (failures<2 ? "":(healthy ? "控制响应较慢":"网络波动，正在重试…")):error.localizedDescription
                 if failures>=2 && !healthy && error is URLError{client.stop();ready=false;focus=""}
                 try? await Task.sleep(nanoseconds:UInt64(min(failures,4))*400_000_000)
             }
@@ -400,7 +457,7 @@ struct AppItem:Identifiable {
         }
     }
     func touch(_ kind:String,_ args:Row=[:]){
-        guard let item=active,let client=link,ready,!busy else{return}
+        guard !parked,let item=active,let client=link,ready,!busy else{return}
         var q:Row=["cmd":"touch","id":item.id,"stamp":stamp,"kind":kind]
         q.merge(args){_,v in v}
         if ["tap","double","keyboard","context"].contains(kind){q["secureKeyboard"]=true}
