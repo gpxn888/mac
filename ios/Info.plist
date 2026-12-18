@@ -6,15 +6,16 @@
 <key>CFBundleIdentifier</key><string>local.palmdesk.ios</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-<key>CFBundleShortVersionString</key><string>0.28</string>
-<key>CFBundleVersion</key><string>29</string>
+<key>CFBundleShortVersionString</key><string>0.29</string>
+<key>CFBundleVersion</key><string>30</string>
 <key>MinimumOSVersion</key><string>16.2</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 <key>UILaunchScreen</key><dict/>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationPortraitUpsideDown</string></array>
 <key>NSLocalNetworkUsageDescription</key><string>连接你已配对的 Mac，显示并操作应用窗口。</string>
-<key>NSCameraUsageDescription</key><string>扫描 Mac 上的掌桌配对二维码。</string>
+<key>NSCameraUsageDescription</key><string>扫描 Mac 配对码，或拍摄照片和视频传到已配对的 Mac。</string>
+<key>NSMicrophoneUsageDescription</key><string>为你拍摄的视频录制声音。</string>
 <key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>Palm120</string><string>Palm180</string></array></dict></dict>
 <key>CFBundleIcons~ipad</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>Palm152</string><string>Palm167</string></array></dict></dict>
 <key>UIBackgroundModes</key><array><string>audio</string></array>

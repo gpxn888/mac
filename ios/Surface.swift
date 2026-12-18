@@ -30,32 +30,29 @@ final class Keyboard:UITextField,UITextFieldDelegate{
         super.init(frame:frame);delegate=self
         autocorrectionType = .no;autocapitalizationType = .none
         smartQuotesType = .no;smartDashesType = .no
-        borderStyle = .roundedRect
-        placeholder="在 Mac 上输入"
+        // Only host the system keyboard and its IME. The Mac draws the text.
+        textColor = .clear
+        tintColor = .clear
+        backgroundColor = .clear
+        isAccessibilityElement=false
         font = .preferredFont(forTextStyle:.body)
         addTarget(self,action:#selector(commit),for:.editingChanged)
     }
     required init?(coder:NSCoder){fatalError()}
-    private var recent=""
-    func clearPreview(){
-        recent="";text="";placeholder=isSecureTextEntry ? "密码输入 · 不显示内容":"在 Mac 上输入"
-    }
     @objc func commit(){
         guard markedTextRange==nil,let value=text,!value.isEmpty else{return}
+        text=""
         if isSecureTextEntry || desk?.secureInput==true{
-            clearPreview()
-            guard desk?.secureInput==true else{return}
+            guard isSecureTextEntry,desk?.secureInput==true else{return}
             desk?.touch("type",["text":value])
-            return
+        }else{
+            desk?.touch(value.utf8.count>1500 || value.contains("\n") ? "paste":"type",["text":value])
         }
-        recent=String((recent+value).suffix(22))
-        text="";placeholder="已输入  "+recent
-        desk?.touch(value.utf8.count>1500 || value.contains("\n") ? "paste":"type",["text":value])
     }
     override func deleteBackward(){
-        if hasText || markedTextRange != nil {super.deleteBackward()}else if isSecureTextEntry{desk?.touch("delete")}else{recent=String(recent.dropLast());placeholder=recent.isEmpty ? "在 Mac 上输入":"已输入  "+recent;desk?.touch("delete")}
+        if hasText || markedTextRange != nil {super.deleteBackward()}else{desk?.touch("delete")}
     }
-    func textFieldShouldReturn(_ field:UITextField)->Bool{clearPreview();desk?.touch("enter");return false}
+    func textFieldShouldReturn(_ field:UITextField)->Bool{text="";desk?.touch("enter");return false}
 }
 final class Pad:UIView {
     let desk:Desk,keyboard=Keyboard(frame:.zero)
@@ -75,7 +72,7 @@ final class Pad:UIView {
         desk.layer.videoGravity = .resize
         desk.layer.masksToBounds=true
         clipsToBounds=true;isMultipleTouchEnabled=true;addSubview(desk.canvas)
-        keyboard.desk=desk;keyboard.backgroundColor = .secondarySystemBackground
+        keyboard.desk=desk
         addSubview(keyboard)
         addInteraction(edit)
         for handle in handles{
@@ -112,9 +109,7 @@ final class Pad:UIView {
         let w=bounds.width,h=bounds.height
         guard w>0,h>0,ratio>0 else{return}
         let editing = !editorKey.isEmpty
-        let inputHeight:CGFloat=editing ? min(42,h*0.28):0
-        let usable=max(1,h-inputHeight)
-        let rect=Viewport.frame(size:CGSize(width:w,height:usable),ratio:ratio,
+        let rect=Viewport.frame(size:bounds.size,ratio:ratio,
             baseHeight:editing ? desk.viewport.height:h,zoom:zoom,offset:&shift,
             anchor:revealEditor ? anchor:nil,editing:editing)
         CATransaction.begin();CATransaction.setDisableActions(true)
@@ -124,7 +119,7 @@ final class Pad:UIView {
         CATransaction.commit()
         updateHandles()
         if pendingMenu{pendingMenu=false;presentEdit()}
-        keyboard.frame=CGRect(x:8,y:usable,width:max(w-16,1),height:inputHeight)
+        keyboard.frame=CGRect(x:-2,y:0,width:1,height:1)
     }
     func point(_ p:CGPoint)->Row?{
         let f=desk.layer.frame
@@ -133,12 +128,11 @@ final class Pad:UIView {
     }
     @objc func tap(_ g:UITapGestureRecognizer){
         clearSelection()
-        if !keyboard.isHidden && keyboard.frame.contains(g.location(in:self)){return}
         if let p=point(g.location(in:self)){desk.touch("tap",p)}
     }
     @objc func magnify(_ g:UITapGestureRecognizer){
         let p=g.location(in:self)
-        guard desk.layer.frame.contains(p),keyboard.isHidden || !keyboard.frame.contains(p) else{return}
+        guard desk.layer.frame.contains(p) else{return}
         scale(at:p,to:zoom>1.05 ? 1:2)
     }
     func scale(at p:CGPoint,to next:CGFloat){
@@ -196,6 +190,7 @@ final class Pad:UIView {
 }
 struct Surface:UIViewRepresentable{
     @ObservedObject var desk:Desk
+    var transferring:Bool
     func makeUIView(context:Context)->Pad{Pad(desk)}
     func updateUIView(_ pad:Pad,context:Context){
         let zoom:CGFloat=desk.zoom
@@ -215,7 +210,7 @@ struct Surface:UIViewRepresentable{
                 pad.keyboard.isSecureTextEntry=desk.secureInput
                 pad.keyboard.textContentType=desk.secureInput ? .password:nil
             }
-            pad.keyboard.clearPreview()
+            pad.keyboard.text=""
             pad.editorKey=desk.focus
             pad.revealEditor = !desk.focus.isEmpty
             if desk.focus.isEmpty{pad.shift=pad.savedShift}
@@ -225,7 +220,7 @@ struct Surface:UIViewRepresentable{
             pad.presented=desk.editRequest;pad.pendingMenu=true;pad.setNeedsLayout()
         }
         let k=pad.keyboard
-        k.isHidden=desk.focus.isEmpty
+        k.isHidden=desk.focus.isEmpty || transferring
         if k.isHidden{k.resignFirstResponder();k.text=""}
         else if !k.isFirstResponder{k.becomeFirstResponder()}
     }

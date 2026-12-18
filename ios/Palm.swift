@@ -11,6 +11,7 @@ struct Home:View{
     @Environment(\.scenePhase) private var phase
     @StateObject private var transfers=Transfers()
     @State private var sharing=false
+    @State private var destination:AttachmentTarget?
     @State private var webAlerts=false
     @State private var routes=false
     @State private var scan=false
@@ -55,7 +56,7 @@ struct Home:View{
     var sheets:some View{
         monitoredPage.sheet(isPresented:$webAlerts){WebAlerts(d:d)}
         .sheet(isPresented:$routes){Routes(desk:d)}
-        .sheet(isPresented:$sharing){TransferSheet(desk:d,model:transfers)}
+        .sheet(isPresented:$sharing){TransferSheet(desk:d,model:transfers,destination:destination)}
         .sheet(isPresented:$scan){
             ZStack(alignment:.top){
                 Scanner{code in
@@ -145,7 +146,7 @@ struct Home:View{
         }
     }
     var transferCard:some View{
-        Button{sharing=true}label:{
+        Button{destination=nil;sharing=true}label:{
             HStack(spacing:14){
                 Image(systemName:"arrow.up.arrow.down").font(.title3.bold()).foregroundStyle(.white)
                     .frame(width:46,height:46).background(.blue.gradient,in:RoundedRectangle(cornerRadius:14,style:.continuous))
@@ -154,7 +155,7 @@ struct Home:View{
                     if transfers.running{
                         ProgressView(value:transfers.progress)
                     }else{
-                        Text("剪贴板、照片与文件").font(.subheadline).foregroundStyle(.secondary)
+                        Text("剪贴板、照片、视频与文件").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
@@ -192,7 +193,7 @@ struct Home:View{
     }
     var controls:some View{
         HStack(spacing:0){
-            Button{d.focus="";sharing=true}label:{Label("传送",systemImage:"arrow.up.arrow.down").frame(maxWidth:.infinity,minHeight:44)}
+            Button{destination=AttachmentTarget(d);sharing=true}label:{Label("传送",systemImage:"arrow.up.arrow.down").frame(maxWidth:.infinity,minHeight:44)}
             Button{d.touch("copy")}label:{Label("复制",systemImage:"doc.on.doc").frame(maxWidth:.infinity,minHeight:44)}.disabled(!d.ready || d.secureInput)
             if let copy=d.macCopy{
                 Button{d.pasteMac()}label:{
@@ -245,7 +246,7 @@ struct Home:View{
     var control:some View{
         VStack(spacing:0){
             GeometryReader{geo in
-                Surface(desk:d)
+                Surface(desk:d,transferring:sharing)
                     .onAppear{if d.focus.isEmpty{d.viewport=geo.size}}
                     .onChange(of:geo.size){size in
                         if d.focus.isEmpty || size.width != d.viewport.width{d.viewport=size}

@@ -117,9 +117,19 @@ struct Receipt:Identifiable {
     }
 }
 
-struct TransferSheet:View {
+extension AttachmentTarget {
+    @MainActor init?(_ desk:Desk){
+        guard desk.ready,!desk.busy else{return nil}
+        self.init(app:desk.active?.id,stamp:desk.stamp,focus:desk.focus,generation:desk.ticket)
+    }
+}
+
+@MainActor struct TransferSheet:View {
     @ObservedObject var desk:Desk
     @ObservedObject var model:Transfers
+    let destination:AttachmentTarget?
+    @State private var camera:CameraMode?
+    @State private var requestingCamera=false
     @Environment(\.dismiss) private var dismiss
     @State private var photos=[PhotosPickerItem]()
     @State private var importing=false
@@ -129,11 +139,61 @@ struct TransferSheet:View {
             let r=try await model.copyBatch(client,ids)
             guard desk.link===client else{throw Problem("连接已改变")}
             desk.useMacCopy(r)
-            return "已复制到 Mac（\(ids.count) 项），可在目标位置直接粘贴"
+            let copied="已复制到 Mac（\(ids.count) 项）"
+            guard let destination,let token=desk.macCopy?.token else{return copied+"，可在目标位置直接粘贴"}
+            await desk.input?.value
+            guard desk.link===client,desk.ready,!desk.busy,!Task.isCancelled,
+                  UIApplication.shared.applicationState == .active,
+                  let request=destination.request(app:desk.active?.id,stamp:desk.stamp,focus:desk.focus,
+                                                  generation:desk.ticket,token:token)
+            else{return copied+"，输入位置已改变，请手动粘贴"}
+            do{
+                let result=try await client.post(request)
+                guard desk.link===client,desk.macCopy?.token==token else{return "请检查 Mac 上的粘贴结果"}
+                if result["expired"] as? Bool==true{
+                    desk.macCopy=nil
+                    return "文件已保存，剪贴板已改变，请重新复制"
+                }
+                guard result["ok"] as? Bool==true else{return copied+"，请手动粘贴"}
+                desk.macCopy=nil
+                dismiss()
+                desk.toast("已请求粘贴 \(ids.count) 项")
+                return copied+"，已请求粘贴"
+            }catch{
+                return copied+"，未确认粘贴，请检查原输入框"
+            }
         }catch{
             if desk.link===client{desk.macCopy=nil}
             throw Problem("文件已保存，未确认整批复制。"+error.localizedDescription)
         }
+    }
+    private func openCamera(_ mode:CameraMode){
+        requestingCamera=true
+        Task{
+            defer{requestingCamera=false}
+            do{try await mode.authorize();camera=mode}
+            catch{model.failure=error.localizedDescription}
+        }
+    }
+    private func captured(_ result:Result<Capture,Error>?){
+        camera=nil
+        guard let result,let client=desk.link else{return}
+        model.start("正在发送拍摄内容"){
+            let id:String
+            switch try result.get(){
+            case .video(let movie):
+                id=try await sendMedia(client,movie)
+            case .photo(let image):
+                let jpeg=await Task.detached(priority:.userInitiated){image.jpegData(compressionQuality:0.94)}.value
+                guard let jpeg else{throw Problem("照片编码失败，请重试")}
+                id=try await model.sendBytes(client,jpeg,name:"IMG_\(Int(Date().timeIntervalSince1970)).jpg")
+            }
+            return try await copied(client,[id])
+        }
+    }
+    private func sendMedia(_ client:Link,_ media:MediaFile) async throws -> String{
+        defer{withExtendedLifetime(media){}}
+        return try await model.file(client,media.url)
     }
     var body:some View{
         NavigationStack{
@@ -159,11 +219,16 @@ struct TransferSheet:View {
                         Button{model.fromMac(client)}label:{Label("Mac 复制到手机",systemImage:"iphone")}
                     } header:{Text("剪贴板")} footer:{Text("仅在点按时传送文字或图片，并替换接收端的剪贴板。")}.disabled(model.running)
                     Section{
-                        PhotosPicker(selection:$photos,maxSelectionCount:20,selectionBehavior:.ordered,matching:.images,preferredItemEncoding:.current){
-                            Label("选择照片",systemImage:"photo.on.rectangle.angled")
+                        PhotosPicker(selection:$photos,maxSelectionCount:20,selectionBehavior:.ordered,matching:.any(of:[.images,.videos]),preferredItemEncoding:.current){
+                            Label("照片和视频",systemImage:"photo.on.rectangle.angled")
                         }
+                        Button{openCamera(.photo)}label:{Label("拍照",systemImage:"camera")}
+                        Button{openCamera(.video)}label:{Label("录制视频",systemImage:"video")}
                         Button{importing=true}label:{Label("选择文件",systemImage:"folder")}
-                    } header:{Text("发送到 Mac")} footer:{Text("整批上传成功后自动替换 Mac 剪贴板，可直接粘贴。原件保存在「下载 / 掌桌接收」，单个文件最大 512 MB。")}.disabled(model.running)
+                    } header:{Text("发送到 Mac")} footer:{
+                        Text(destination == nil ? "上传后整批复制到 Mac。原件保存在「下载 / 掌桌接收」，每项最多 512 MB。" :
+                            "上传后整批复制到 Mac 并粘贴到当前输入框，不按回车。原件保存在「下载 / 掌桌接收」，每项最多 512 MB。")
+                    }.disabled(model.running || requestingCamera)
                     if !model.receipts.isEmpty{
                         Section("最近发送"){
                             ForEach(model.receipts){file in
@@ -190,8 +255,13 @@ struct TransferSheet:View {
                     }
                 }
             }.navigationTitle("传送").navigationBarTitleDisplayMode(.inline)
-                .toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){dismiss()}}}
+                .toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){dismiss()}.disabled(model.running || requestingCamera)}}
+                .interactiveDismissDisabled(model.running || requestingCamera)
+                .fullScreenCover(item:$camera){mode in
+                    MediaCamera(mode:mode,finish:captured).ignoresSafeArea()
+                }
                 .fileImporter(isPresented:$importing,allowedContentTypes:[.item],allowsMultipleSelection:true){result in
+                    if case .failure(let error)=result,(error as NSError).code==NSUserCancelledError{return}
                     guard let client=desk.link else{return}
                     model.start("正在读取文件"){
                         let urls=try result.get()
@@ -207,16 +277,16 @@ struct TransferSheet:View {
                 .onChange(of:photos){items in
                     guard !items.isEmpty,let client=desk.link else{return}
                     photos=[]
-                    model.start("正在读取照片"){
+                    model.start("正在读取照片和视频"){
                         var ids=[String]()
                         for (i,item) in items.enumerated(){
                             try Task.checkCancellation()
-                            model.current="正在发送照片  \(i+1) / \(items.count)"
+                            model.current="正在发送  \(i+1) / \(items.count)"
                             model.progress=0
-                            guard let bytes=try await item.loadTransferable(type:Data.self) else{throw Problem("无法读取照片，请检查 iCloud 下载状态")}
-                            let ext=item.supportedContentTypes.first(where:{$0.conforms(to:.image)})?.preferredFilenameExtension ?? "img"
-                            let name="IMG_\(Int(Date().timeIntervalSince1970))_\(i+1)."+ext
-                            ids.append(try await model.sendBytes(client,bytes,name:name))
+                            guard let media=try await item.loadTransferable(type:MediaFile.self) else{
+                                throw Problem("无法读取照片或视频，请检查 iCloud 下载状态")
+                            }
+                            ids.append(try await sendMedia(client,media))
                         }
                         return try await copied(client,ids)
                     }
