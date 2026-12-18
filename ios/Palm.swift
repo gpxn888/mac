@@ -112,15 +112,7 @@ struct Home:View{
                     transferCard
                     let running=d.apps.filter{$0.running}
                     if !running.isEmpty{
-                        VStack(alignment:.leading,spacing:12){
-                            sectionHeading("正在运行",running.count)
-                            ScrollView(.horizontal,showsIndicators:false){
-                                LazyHStack(alignment:.top,spacing:8){
-                                    ForEach(running){app in tile(app).frame(width:78)}
-                                }.padding(.horizontal,8)
-                            }.padding(.vertical,14)
-                                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:24,style:.continuous))
-                        }
+                        group("正在运行",running,highlighted:true)
                     }
                 }
                 group(search.isEmpty ? "全部应用":"搜索结果",d.apps.filter{search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)})
@@ -182,12 +174,16 @@ struct Home:View{
             if app.running{Button(role:.destructive){quit=app}label:{Label("关闭应用",systemImage:"xmark.circle")}}
         }
     }
-    func group(_ title:String,_ apps:[AppItem])->some View{
+    func group(_ title:String,_ apps:[AppItem],highlighted:Bool=false)->some View{
         VStack(alignment:.leading,spacing:16){
             sectionHeading(title,apps.count)
             if apps.isEmpty{Text("没有匹配的应用").foregroundStyle(.secondary).frame(maxWidth:.infinity).padding()}
             LazyVGrid(columns:[GridItem(.adaptive(minimum:70),spacing:10)],spacing:22){
                 ForEach(apps){app in tile(app)}
+            }
+            .padding(.vertical,highlighted ? 14:0)
+            .background{
+                if highlighted{RoundedRectangle(cornerRadius:24,style:.continuous).fill(.regularMaterial)}
             }
         }
     }
