@@ -64,7 +64,17 @@ class PushTests(unittest.TestCase):
                 self.assertIn('error',p.web.configure(q))
                 self.assertFalse(p.web.read().get('subscription'))
                 call.return_value=201
-                self.assertTrue(p.web.configure(q)['bound'])
+                response=p.web.configure(q)
+                self.assertTrue(response['bound'])
+                self.assertTrue(response['popups'])
+                self.assertEqual(p.web.notify('private',dict(state='有新弹窗',preview='private-text'),
+                                              popup_owner=pair.active_digest()),200)
+                self.assertNotIn('private-text',str(call.call_args))
+                self.assertIn('轻点查看 Mac 上的提示',str(call.call_args))
+                response=p.web.configure(dict(grant=q['grant'],action='popups',popups=False))
+                self.assertTrue(response['bound'])
+                self.assertFalse(response['popups'])
+                self.assertEqual(p.web.notify('test',{},popup_owner=pair.active_digest()),410)
                 self.assertTrue(p.configure(dict(grant=q['grant'],target=self.target))['web'])
                 self.assertFalse(p.configure(dict(grant=q['grant'],target=self.target))['live'])
                 self.assertEqual(p.current[3],['web',''])

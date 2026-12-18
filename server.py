@@ -1,4 +1,4 @@
-import socket, socketserver, hashlib, os, json, ssl, secrets, subprocess as sp, time, threading, ipaddress, tempfile, base64, sys
+import select, socket, socketserver, hashlib, os, json, ssl, secrets, subprocess as sp, time, threading, ipaddress, tempfile, base64, sys
 from pathlib import Path
 from native_view import prepare
 from connection_health import Health, remote_catalog
@@ -79,6 +79,9 @@ def monitor(q):
   if observer is None or observer.poll() is not None:
    observer=observers[role]=sp.Popen(['./watcher'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
   observer.stdin.write(json.dumps(q)+'\n');observer.stdin.flush()
+  if not select.select([observer.stdout],[],[],4)[0]:
+   observer.kill();observer.wait()
+   return {'error':'Mac 弹窗检测超时，正在重启检测服务'}
   return json.loads(observer.stdout.readline())
 def rpc(q):
  global worker
@@ -162,14 +165,21 @@ class Handler(BaseHTTPRequestHandler):
    if secure and push and cmd=='webAlert':
     with lock:
      if identify(auth)!='ios':return self.reply({},401)
-    return self.reply(push.web.configure(q))
+    result=push.web.configure(q)
+    if 'error' not in result and q.get('action') in ('bind','remove','popups','test'):push.popups.reset()
+    return self.reply(result)
    if native and cmd=='monitor':
     with lock:
      if not identify(auth):return self.reply({},401)
      mobile=identify(auth)=='ios'
+     digest=iphone.active_digest() if mobile and iphone else ''
      q['_session']=auth
     result=monitor(q)
-    if mobile and q.get('active') and not q.get('press') and not q.get('watch'):
+    if mobile and push and q.get('popupVersion')==1 and not q.get('press') and 'error' not in result:
+     result['popups']=push.popups.observe(result,digest,q.get('visible') is True)
+     result['popupError']=push.popups.failure if push.popups.enabled() else 0
+     if not q.get('watch'):result.pop('dialogs',None)
+    elif mobile and q.get('active') and not q.get('press') and not q.get('watch'):
      result['dialogs']=[item for item in result.get('dialogs',[]) if item.get('id')!=q['active']]
     if secure and push and push.current and q.get('watch'):
      result['iosPushError']=push.failure
@@ -220,6 +230,9 @@ class Handler(BaseHTTPRequestHandler):
     if "code" in q:return self.reply({"error":"配对码已失效"},401)
     role=identify(auth)
     if not role:return self.reply({'error':'登录已过期，请重新连接'},401)
+    if secure and push and cmd=='popupTarget':
+     if role!='ios':return self.reply({},403)
+     return self.reply(push.popups.target(q.get('route')))
     if secure and push and cmd=='iosWatch':
      if role!='ios':return self.reply({},403)
      return self.reply(push.configure(q))
@@ -336,7 +349,10 @@ if native:
    self.request.settimeout(2)
    command=self.request.recv(4)
    if command==b'diag':
-    self.request.sendall(json.dumps(health.snapshot()).encode());return
+    log=health.snapshot()
+    if push and push.popups.last_status:
+     log.append(dict(stage='popup-web-'+str(push.popups.last_status),ago=None,ms=None))
+    self.request.sendall(json.dumps(log).encode());return
    if command==b'ios!':
     if iphone and net:
      with lock:self.request.sendall(json.dumps(iphone.invite(network)).encode())

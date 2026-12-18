@@ -1,0 +1,71 @@
+import unittest
+from unittest.mock import Mock,patch
+from popup_alerts import PopupAlerts,presentation
+
+
+class PopupTests(unittest.TestCase):
+    def setUp(self):
+        self.web=Mock()
+        self.web.pair.active_digest.return_value='pair'
+        self.web.read.return_value={'subscription':True,'popups':True}
+        self.web.notify.return_value=200
+        self.alerts=PopupAlerts(self.web)
+        self.dialog=dict(id='test',source='Test',pid=7,window=19,
+                         buttons=[dict(title='OK')],lines=['Continue?'])
+        self.clock=patch('popup_alerts.time.monotonic',return_value=100)
+        self.time=self.clock.start()
+        self.addCleanup(self.clock.stop)
+
+    def record(self,*items,visible=False):
+        return self.alerts.observe(dict(dialogs=list(items)),'pair',visible)
+
+    def send(self,now):
+        self.time.return_value=now
+        self.alerts.send()
+
+    def test_foreground_and_background_dedup(self):
+        first=self.record(self.dialog)[0]
+        second=self.record(dict(self.dialog,event='other-process'),visible=True)[0]
+        self.assertEqual(first,second)
+        self.send(101)
+        self.web.notify.assert_not_called()
+        self.assertEqual(self.alerts.target(first['route'])['window'],19)
+        self.assertNotIn('Continue?',str(self.alerts.target(first['route'])))
+
+    def test_two_windows_and_expiry(self):
+        first,second=self.record(self.dialog,dict(self.dialog,window=22,system=True))
+        self.assertNotEqual(first['route'],second['route'])
+        for i in (101,102,103,105):self.send(i)
+        self.assertEqual(self.web.notify.call_count,2)
+        self.assertTrue(self.alerts.target(second['route'])['system'])
+        self.send(701)
+        self.assertFalse(self.alerts.target(first['route']))
+
+    def test_retry_and_revocation(self):
+        self.web.notify.side_effect=[503,200]
+        first=self.record(self.dialog)[0]
+        self.send(101)
+        self.assertEqual(self.alerts.failure,503)
+        self.send(106)
+        self.record(self.dialog)
+        self.send(111)
+        self.assertEqual(self.alerts.failure,0)
+        self.assertEqual(self.web.notify.call_count,2)
+        self.record(dict(self.dialog,window=22))
+        self.web.pair.active_digest.return_value='other'
+        self.send(115)
+        self.assertEqual(self.web.notify.call_count,2)
+        self.assertFalse(self.alerts.target(first['route']))
+
+    def test_filter_and_secure(self):
+        self.assertIsNone(presentation(dict(self.dialog,lines=['a']*14)))
+        self.assertIsNone(presentation(dict(self.dialog,buttons=[],lines=['表情'])))
+        self.assertIsNone(presentation(dict(self.dialog,banner=True,lines=['掌桌提醒'])))
+        self.assertNotIn('Continue?',str(presentation(dict(self.dialog,protected=True))))
+        self.assertTrue(presentation(dict(self.dialog,system=True,banner=True,buttons=[])))
+
+    def test_off(self):
+        self.record(self.dialog)
+        self.web.read.return_value={'subscription':True,'popups':False}
+        self.send(101)
+        self.web.notify.assert_not_called()

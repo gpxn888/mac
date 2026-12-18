@@ -1,8 +1,8 @@
 # mac · 掌桌 PalmDesk
 
-[iPhone / iPad 个人签名与配对](ios/README.md) · [下载 iOS 预览包](https://github.com/gpxn888/mac/releases/download/v0.31-ios-preview/PalmDesk.ipa)
+[iPhone / iPad 个人签名与配对](ios/README.md) · [下载 iOS 预览包](https://github.com/gpxn888/mac/releases/download/v0.32-ios-preview/PalmDesk.ipa)
 
-iOS 0.31 增加了局域网换址恢复和 USB 切换时的通道复用，支持分线路画质、静止画面保活和全屏桌面触控板。点选输入框后，可以直接选择照片、视频和文件，或拍摄照片和视频。掌桌在上传后尝试粘贴到原输入框。Mac 端支持[登录自启](ios/README.md#mac-登录自启)。可在首页和控制页点「传送」，双向复制文字或图片，也能把照片、视频和文件发送到 Mac 的「下载 / 掌桌接收」。[使用说明](ios/README.md#剪贴板与文件传送)
+iOS 0.32 增加了跨应用弹窗横幅、独立的后台弹窗提醒和前台连接恢复，支持分线路画质、静止画面保活和全屏桌面触控板。点选输入框后，可以直接选择照片、视频和文件，或拍摄照片和视频。掌桌在上传后尝试粘贴到原输入框。Mac 端支持[登录自启](ios/README.md#mac-登录自启)。可在首页和控制页点「传送」，双向复制文字或图片，也能把照片、视频和文件发送到 Mac 的「下载 / 掌桌接收」。[使用说明](ios/README.md#剪贴板与文件传送)
 
 Mac 应用在电脑上运行，Android 客户端通过 USB、局域网、WebRTC 直连或 VPS 中继接收单窗口 H.264 / H.265 视频并回传操作，也可以切换到原生控件重排。项目包括 Swift 桌面桥接、Python 本地服务、原生 Android 客户端、浏览器客户端和测试。
 

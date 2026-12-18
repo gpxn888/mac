@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 from web_push import WebAlerts
+from popup_alerts import PopupAlerts
 
 LABELS = dict(approval='等待确认', question='需要回答', busy='进行中',
               idle='等待中', done='已完成', unknown='关注中')
@@ -39,10 +40,13 @@ class Push:
         self.pair,self.state=pair,state
         self.current=None
         self.web=WebAlerts(state,pair)
+        self.popups=PopupAlerts(self.web)
         self.failure=0
         self.lock=threading.Lock()
         self.stop=threading.Event()
-        self.sender=self.scanner=None
+        self.sender=self.scanner=self.popup_scanner=None
+        threading.Thread(target=self.scan_popups,daemon=True).start()
+        threading.Thread(target=self.popups.sender,args=(self.stop,),daemon=True).start()
         self.thread=threading.Thread(target=self.run,daemon=True)
         self.thread.start()
 
@@ -97,24 +101,41 @@ class Push:
             raise TimeoutError()
         return json.loads(p.stdout.readline())
 
+    def scan_popups(self):
+        # Neither a slow push endpoint nor an ActivityKit update can block detection.
+        while not self.stop.wait(1.1):
+            if not self.popups.enabled() or time.monotonic()-self.popups.foreground<1.2:continue
+            try:
+                digest=self.pair.active_digest()
+                scan=self.call('popup_scanner','./watcher',{})
+                self.popups.observe(scan,digest)
+            except (ValueError,OSError):
+                self.popups.failure=-1
+
     def run(self):
         last=None
         while not self.stop.wait(2):
             item=self.current
-            if not item:continue
+            if not item:
+                last=None
+                continue
+            global_alerts=self.popups.enabled()
             expiry,digest,target,tokens,name,route=item
             if time.monotonic()>expiry or digest!=self.pair.active_digest():
                 with self.lock:
                     if self.current is item:self.current=None
                 continue
-            if last is not item:
-                last=item;previous='';sent=[None,None];retry=[0,0]
+            if last is None or last[1:]!=item[1:]:
+                previous='';sent=[None,None];retry=[0,0]
+            last=item
             try:
                 scan=self.call('scanner','./watcher',{'watch':[target],'active':target['id']})
                 previous,content=update(scan,target,previous)
+                routed=global_alerts and any(d.get('system') or d.get('pid')==target['pid']
+                                             for d in scan.get('dialogs',[]))
                 for i,token in enumerate(tokens):
                     if not token or self.current is not item:continue
-                    if not i and not content['pending']:
+                    if not i and (not content['pending'] or (routed and token=='web')):
                         sent[i]=None;continue
                     if sent[i]==content or time.monotonic()<retry[i]:continue
                     msg=payload(content,bool(i),name)
@@ -130,9 +151,9 @@ class Push:
                     retry[i]=time.monotonic()+(15 if status==200 else 120)
             except (ValueError,OSError):
                 self.failure=-1
-                self.stop.wait(20)
+                self.stop.wait(2)
 
     def close(self):
         self.stop.set()
-        for p in (self.sender,self.scanner):
+        for p in (self.sender,self.scanner,self.popup_scanner):
             if p and p.poll() is None:p.terminate()

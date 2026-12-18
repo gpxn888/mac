@@ -86,7 +86,7 @@ func popup(_ a:NSRunningApplication,_ root:AX,_ win:Int,_ banner:Bool)->Row?{
   actions[key]=Action(element:elements[i],label:buttonName(elements[i]),pid:pid)
   buttons[i]["key"]=key
  }
- return ["event":identity,"source":a.localizedName ?? "Mac","id":id,"pid":pid,"window":win,"title":title,"lines":lines,"buttons":buttons,"system":a.activationPolicy != .regular || systemIDs.contains(id),"banner":banner]
+ return ["event":identity,"source":a.localizedName ?? "Mac","id":id,"pid":pid,"window":win,"title":title,"lines":lines,"buttons":buttons,"system":a.activationPolicy != .regular || systemIDs.contains(id),"banner":banner,"protected":protectedIDs.contains(id),"modal":readAX(root,"AXModal") as? Bool==true || text(root,"AXSubrole").contains("Dialog")]
 }
 func task(_ window:AX)->Row{
  var busy=false,approval=false,question=false,done=false,found=false
@@ -159,12 +159,12 @@ func scan(_ q:Row)->Row{
    }?["kCGWindowNumber"] as? Int ?? 0
    let followed=win>0 && wlist.contains{$0["window"] as? Int==win}
    var roots=[AX]()
-   if text(w,"AXSubrole").contains("Dialog") || readAX(w,"AXModal") as? Bool==true || protectedIDs.contains(id){roots=[w]}
+   if text(w,"AXSubrole").contains("Dialog") || text(w,"AXSubrole")=="AXAlert" || readAX(w,"AXModal") as? Bool==true || protectedIDs.contains(id){roots=[w]}
    else{roots=children(w).filter{text($0,"AXRole")=="AXSheet"}}
    if roots.isEmpty && (banner || followed || id==active || a.processIdentifier==front){
     walk(w,350,ProcessInfo.processInfo.systemUptime+0.09){x,r in
      let sub=text(x,"AXSubrole")
-     if sub.contains("Dialog") || r=="AXSheet" || (banner && (sub.contains("Notification") || text(x,"AXIdentifier").lowercased().contains("notificationbanner"))){
+     if sub.contains("Dialog") || sub=="AXAlert" || r=="AXAlert" || r=="AXSheet" || (banner && (sub.contains("Notification") || text(x,"AXIdentifier").lowercased().contains("notificationbanner"))){
       roots.append(x);return false
      }
      return true

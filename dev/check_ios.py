@@ -4,7 +4,7 @@ from pathlib import Path
 
 with tempfile.TemporaryDirectory() as tmp:
     base=Path(tmp)
-    for name in ('connection_health.py','display','stream','watcher','live_host.py','transfers.py','relay.py','native_view.py','ios_pair.py','ios_push.py','web_push.py','peer_link.py','palm-peer'):
+    for name in ('connection_health.py','display','stream','watcher','live_host.py','transfers.py','relay.py','native_view.py','ios_pair.py','ios_push.py','popup_alerts.py','web_push.py','peer_link.py','palm-peer'):
         (base/name).symlink_to(Path(name).resolve())
     if os.getenv("PALM_STEADY"):
         # Suppress new encoded frames after the first keyframe in the test

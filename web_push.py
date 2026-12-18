@@ -52,6 +52,10 @@ class WebAlerts:
         if action=='remove':
             row.pop('subscription',None)
             self.write(row)
+        elif action=='popups':
+            if not row.get('subscription'):return {'error':'请先绑定'}
+            row['popups']=q.get('popups') is True
+            self.write(row)
         elif action in ('test','bind'):
             if action=='bind':
                 raw=q.get('data','')
@@ -60,6 +64,7 @@ class WebAlerts:
                 if not isinstance(data,dict) or data.get('key')!=row['public']:
                     return {'error':'回执与本机不匹配，请重新复制绑定码'}
                 row['subscription']=data['subscription']
+                row['popups']=True
                 row['preview']=q.get('preview') is True
             if not row.get('subscription'):return {'error':'请先绑定'}
             status=invoke([],dict(row,title='掌桌提醒',body='测试通知 · 这台 Mac 已连接'))
@@ -69,14 +74,16 @@ class WebAlerts:
             message='Apple 已接受测试通知，请检查锁屏或通知中心'
         elif action!='status':return {'error':'操作无效'}
         bound=bool(row.get('subscription'))
-        return dict(key=row['public'],bound=bound,preview=row.get('preview',False),
+        return dict(key=row['public'],bound=bound,popups=bound and row.get('popups',False),preview=row.get('preview',False),
                     message=message or ('已绑定' if bound else '尚未绑定'))
 
-    def notify(self,name,content,route=""):
+    def notify(self,name,content,route="",popup_owner=None):
         row=self.read()
         if not row.get('subscription'):return 410
+        if popup_owner and (row.get('owner')!=popup_owner or not row.get('popups')):return 410
         title=name if row.get('preview') else '掌桌提醒'
-        body=content['preview'] if row.get('preview') else '请打开掌桌查看关注窗口'
+        if popup_owner and row.get('preview'):title='掌桌提醒 · '+name[:48]
+        body=content['preview'] if row.get('preview') else ('轻点查看 Mac 上的提示' if popup_owner else '请打开掌桌查看关注窗口')
         try:
             code=invoke([],dict(row,route=route,title=title+' · '+content['state'],body=body))
             return 200 if code in (201,202) else code
