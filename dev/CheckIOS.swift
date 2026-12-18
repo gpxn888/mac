@@ -32,6 +32,36 @@ import AVFoundation
         guard try await client.exchange(["cmd":"clipboardRead"]).0==401 else{throw Problem("unauthorized clipboard")}
         let r=try await client.post(["cmd":"iosPair","ticket":p.ticket!])
         guard let grant=r["grant"] as? String else{throw Problem("pair")}
+        #if ROUTES
+        var staleAddress=p
+        staleAddress.host="127.0.0.2"
+        let found=try Link(staleAddress,wan:false)
+        let moved=try await found.post(["cmd":"resume","grant":grant])
+        guard moved["token"] is String,found.url.host?.hasSuffix(".local")==true else{
+            throw Problem("stale LAN address")
+        }
+        found.close()
+        print("TLS authenticated after stale address via Bonjour")
+        var port=0
+        for index in 0..<21 {
+            let usb=index%2==0
+            if usb{
+                let next=try await Direct.usb()
+                guard port==0 || next==port else{throw Problem("USB listener replaced")}
+                port=next
+            }
+            let switched=try Link(p,wan:false,loopback:usb ? port:nil,cable:usb)
+            let login=try await switched.post(["cmd":"resume","grant":grant])
+            guard let auth=login["token"] as? String else{throw Problem("route auth")}
+            switched.auth=auth
+            let probe=try await switched.post(["cmd":"probe"])
+            guard probe["ok"] as? Bool==true else{throw Problem("route probe")}
+            switched.close()
+            Direct.stop(switching:true)
+        }
+        Direct.stop()
+        print("Control USB to LAN to USB x10 authenticated (simulated mux)")
+        #endif
         let resumed=try await client.post(["cmd":"resume","grant":grant])
         client.keys.grant=grant
         client.auth=resumed["token"] as! String

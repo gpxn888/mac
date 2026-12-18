@@ -34,13 +34,17 @@ with tempfile.TemporaryDirectory() as tmp:
     # Simulate the second paired device on the loopback-only disposable host.
     server=server.replace("  iphone=IOSPair(state,pin)", "  grant='fixture-android';grant_end=time.monotonic()+120\n  iphone=IOSPair(state,pin)")
     flags=[]
+    routes='--routes' in sys.argv
+    if routes:
+        assert '--rtc' in sys.argv
+        flags+=['-D','ROUTES']
     if '--rtc' in sys.argv:
         server=server.replace('  iphone=IOSPair(state,pin)', '''  iphone=IOSPair(state,pin)
   from peer_link import Peer
   peer=Peer('127.0.0.1',19996)
   network['remote']='127.0.0.1' ''')
         sp.run(['go','build','-tags','palmios','-buildmode=c-archive','-o',base/'rtc.a','.'],cwd='peer',check=True)
-        flags=['-D','RTC','ios/Direct.swift','-import-objc-header',base/'rtc.h',base/'rtc.a','-framework','Security','-framework','CoreFoundation','-framework','SystemConfiguration']
+        flags+=['-D','RTC','ios/Direct.swift','-import-objc-header',base/'rtc.h',base/'rtc.a','-framework','Security','-framework','CoreFoundation','-framework','SystemConfiguration']
     (base/'server.py').write_text(server)
     (base/'Link.swift').write_text(Path('ios/Link.swift').read_text().replace('18996','19996').replace('18995','19995'))
     (base/'Video.swift').write_text(Path('ios/Video.swift').read_text()+'\nextension DecoderH264 {var testFormat:CMVideoFormatDescription? {format}}\n')
@@ -56,11 +60,28 @@ with tempfile.TemporaryDirectory() as tmp:
             time.sleep(.05)
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(path);s.sendall(b'ios!');invite=s.recv(1024)
+        if routes:
+            # Replace only the physical mux. Use the real Mac Cable, Swift
+            # transport, Go listeners and disposable pinned loopback host.
+            sys.path.insert(0,str(Path.cwd()))
+            import cable
+            cable.devices=lambda:[1]
+            cable.mux=lambda *args,**kwargs:(socket.create_connection(('127.0.0.1',48996),timeout=1),{})
+            from unittest.mock import Mock
+            usb=cable.Cable(Mock(),19996)
+            import json
+            from lan_listener import alias
+            label=alias(json.loads(invite)['pin'])
+            ad=sp.Popen(['/usr/bin/dns-sd','-P',label,'_palmdesk._tcp','local',
+                         '19996',label+'.local','127.0.0.1'],stdout=sp.DEVNULL)
+            time.sleep(1)
         time.sleep(.8)
         sp.run([base/'check']+(['--transfers-only'] if only else [base/'image-pasted']),input=invite+b'\n',check=True,timeout=90,env=dict(os.environ,PALM_TEST_BOARD=name))
         if fixture:assert (base/'image-pasted').read_text()=='image'
         assert (base/'掌桌接收'/'test.bin').read_bytes()==bytes([255])*260000
     finally:
+        if routes and 'ad' in locals():ad.terminate();ad.wait()
+        if routes and 'usb' in locals():usb.closed.set()
         import signal
         if fixture:
             if fixture.poll() is None:os.killpg(fixture.pid,signal.SIGTERM)

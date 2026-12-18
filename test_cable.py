@@ -28,3 +28,29 @@ class CableTests(unittest.TestCase):
             d.shutdown(socket.SHUT_RDWR)
             t.join(3)
             self.assertFalse(t.is_alive())
+
+    def test_stalled_mux_does_not_block_switch(self):
+        idle,stuck=socket.socketpair()
+        wire,phone=socket.socketpair()
+        opened=threading.Event()
+        joined=threading.Event()
+        attempts=iter([idle,wire])
+        def attach(*args,**kwargs):
+            sock=next(attempts,None)
+            if sock is None:raise ConnectionRefusedError()
+            if sock is idle:opened.set()
+            return sock,{}
+        def connected(_,sock):
+            joined.set()
+            sock.close()
+        with idle,stuck,wire,phone,patch('cable.devices',return_value=[1]), \
+                patch('cable.mux',side_effect=attach),patch.object(cable.Cable,'connect',connected):
+            from unittest.mock import Mock
+            host=cable.Cable(Mock(),1)
+            try:
+                self.assertTrue(opened.wait(1))
+                phone.sendall(b'PDUSB1')
+                self.assertTrue(joined.wait(1))
+            finally:
+                host.closed.set()
+                stuck.close()
