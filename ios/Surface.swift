@@ -56,6 +56,8 @@ final class Keyboard:UITextField,UITextFieldDelegate{
 }
 final class Pad:UIView {
     let desk:Desk,keyboard=Keyboard(frame:.zero)
+    var motion=TouchpadMotion(),padFingers=0,dragPath=[CGPoint]()
+    let pointer=UIView()
     var ratio:CGFloat=1,zoom:CGFloat=1,shift=CGPoint.zero,start=CGPoint.zero,initial=""
     var editorKey="",revealEditor=false
     var savedShift=CGPoint.zero,anchor=CGPoint.zero
@@ -83,6 +85,10 @@ final class Pad:UIView {
             handle.isUserInteractionEnabled=false;handle.isHidden=true
             addSubview(handle)
         }
+        preparePointer()
+        let secondary=UITapGestureRecognizer(target:self,action:#selector(secondaryClick))
+        secondary.numberOfTouchesRequired=2
+        addGestureRecognizer(secondary)
         let back=UIScreenEdgePanGestureRecognizer(target:self,action:#selector(goBack))
         back.edges = .left
         addGestureRecognizer(back)
@@ -117,6 +123,7 @@ final class Pad:UIView {
         desk.layer.cornerRadius=desk.desktop ? 0:min(36,ceil(20*rect.width/max(1,desk.windowWidth))+2)
         desk.canvas.frame=rect
         CATransaction.commit()
+        showPointer()
         updateHandles()
         if pendingMenu{pendingMenu=false;presentEdit()}
         keyboard.frame=CGRect(x:-2,y:0,width:1,height:1)
@@ -128,9 +135,11 @@ final class Pad:UIView {
     }
     @objc func tap(_ g:UITapGestureRecognizer){
         clearSelection()
+        if usingPad{desk.touch("tap",coords(motion.position));return}
         if let p=point(g.location(in:self)){desk.touch("tap",p)}
     }
     @objc func magnify(_ g:UITapGestureRecognizer){
+        if usingPad{desk.touch("double",coords(motion.position));return}
         let p=g.location(in:self)
         guard desk.layer.frame.contains(p) else{return}
         scale(at:p,to:zoom>1.05 ? 1:2)
@@ -146,6 +155,7 @@ final class Pad:UIView {
         if g.state == .ended && (g.translation(in:self).x>65 || g.velocity(in:self).x>420){if desk.desktop{desk.returnFromDesktop()}else{desk.home()}}
     }
     @objc func hold(_ g:UILongPressGestureRecognizer){
+        if usingPad{pointerDrag(g);return}
         let p=g.location(in:self)
         if g.state == .began{
             guard desk.ready,let origin=normalized(p) else{return}
@@ -163,6 +173,7 @@ final class Pad:UIView {
         }
     }
     @objc func movePad(_ g:UIPanGestureRecognizer){
+        if usingPad{relativePan(g);return}
         let delta=g.translation(in:self)
         if g.state == .began{
             start=g.location(in:self);initial=desk.stamp
@@ -193,6 +204,7 @@ struct Surface:UIViewRepresentable{
     var transferring:Bool
     func makeUIView(context:Context)->Pad{Pad(desk)}
     func updateUIView(_ pad:Pad,context:Context){
+        pad.showPointer()
         let zoom:CGFloat=desk.zoom
         if pad.ratio != desk.aspect || pad.zoom != zoom {
             pad.ratio=desk.aspect;pad.zoom=zoom

@@ -143,6 +143,7 @@ struct Home:View{
                 Button{d.showDesktop()}label:{Label("全屏桌面",systemImage:"desktopcomputer")}
             }
             ToolbarItem(placement:.navigationBarTrailing){Menu{
+                qualityMenu
                 Button("连接方式"){routes=true}
                 Button("后台提醒"){webAlerts=true}
                 Button("刷新应用"){d.refreshApps()}
@@ -226,10 +227,26 @@ struct Home:View{
         }.labelStyle(.iconOnly).font(.title3).padding(.horizontal,6)
             .frame(maxWidth:560).background(.regularMaterial,in:Capsule()).padding(.horizontal,6)
     }
+    var qualityMenu:some View{
+        Menu{
+            if !d.dimensions.isEmpty{Text("当前 "+d.dimensions+" · "+d.status)}
+            Picker("视频长边上限（像素）",selection:Binding(get:{d.quality},set:{d.applyQuality($0)})){
+                ForEach(Quality.allCases){option in Text(option.label).tag(option)}
+            }
+        }label:{Label("分辨率 · "+d.quality.label,systemImage:"rectangle.expand.vertical")}
+    }
     var windowMenu:some View{
         Menu{
             Button{if d.desktop{d.returnFromDesktop()}else{d.home()}}label:{
                 Label(d.desktop ? "返回应用":"返回首页",systemImage:"chevron.backward")
+            }
+            qualityMenu
+            if d.desktop{
+                Button{
+                    d.trackpad.toggle()
+                    UserDefaults.standard.set(d.trackpad,forKey:"desktopPad")
+                    d.toast(d.trackpad ? "单指移动，双指轻点右键，长按拖动":"直接点按，双指平移")
+                }label:{Label(d.trackpad ? "切换为直接触摸":"切换为触控板",systemImage:"hand.point.up.left")}
             }
             Button{if d.inPiP{d.floating.stop()}else{d.floating.start()}}label:{
                 Label(d.inPiP ? "退出画中画":"系统画中画",systemImage:"pip")
@@ -260,7 +277,7 @@ struct Home:View{
                     .onChange(of:geo.size){size in
                         if d.focus.isEmpty || size.width != d.viewport.width{d.viewport=size}
                     }
-                    .overlay{if !d.ready && d.recovery.isEmpty{ProgressView("正在连接窗口…")}}
+                    .overlay{if !d.ready && d.recovery.isEmpty{ProgressView("正在连接窗口…").modifier(DelayedSpinner())}}
                     .overlay{
                         if !d.notice.isEmpty{
                             Text(d.notice).font(.callout).padding(10).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)
@@ -269,5 +286,16 @@ struct Home:View{
             }
             controls
         }.toolbar(.hidden,for:.navigationBar).statusBarHidden(d.followed==nil)
+    }
+}
+
+
+private struct DelayedSpinner:ViewModifier {
+    @State private var visible=false
+    func body(content:Content)->some View{
+        content.opacity(visible ? 1:0).task{
+            try? await Task.sleep(nanoseconds:500_000_000)
+            if !Task.isCancelled{visible=true}
+        }
     }
 }

@@ -46,8 +46,10 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         config.urlCache=nil
         config.httpShouldSetCookies=false
         config.timeoutIntervalForRequest=profile=="remote" ? 22:12
+        if profile=="usb"{config.httpMaximumConnectionsPerHost=5}
         return URLSession(configuration:config,delegate:self,delegateQueue:.main)
     }()
+    var quality:Quality = .auto
     var stream:URLSessionDataTask?
     var decoder:DecoderH264?
     var failed:(()->Void)?
@@ -89,9 +91,16 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     }
     @MainActor func post(_ row:Row) async throws->Row{
         let original=auth
-        let (status,result)=try await exchange(row)
-        if status != 401{return result}
         let cmd=row["cmd"] as? String ?? ""
+        let readOnly=["probe","appState","apps","icons","live","monitor"].contains(cmd) &&
+            row["press"]==nil && row["fit"]==nil
+        let (status,result):(Int,Row)
+        do{(status,result)=try await exchange(row)}
+        catch let e as URLError where readOnly && [.networkConnectionLost,.cannotConnectToHost].contains(e.code){
+            try await Task.sleep(nanoseconds:180_000_000)
+            (status,result)=try await exchange(row)
+        }
+        if status != 401{return result}
         if cmd=="iosPair"{throw Problem("二维码已使用或过期。已有配对请直接连接，否则在 Mac 重新生成二维码")}
         guard cmd != "resume",let grant=keys.grant,!original.isEmpty else{
             throw Problem("Mac 未接受配对凭据，请确认连接的是原来的 Mac 并重新扫码")
@@ -112,8 +121,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         }
         try Task.checkCancellation()
         // Never repeat an input, dialog press, app launch or other mutation.
-        guard ["probe","appState","apps","icons","live","monitor"].contains(cmd),
-              row["press"]==nil,row["fit"]==nil else{
+        guard readOnly else{
             throw Problem("连接已恢复，请重新确认刚才的操作")
         }
         let (retry,reply)=try await exchange(row)
@@ -127,7 +135,8 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     func play(_ id:String,_ stamp:String,_ decoder:DecoderH264,onEnd:@escaping()->Void)throws{
         stop()
         self.decoder=decoder;failed=onEnd
-        stream=session.dataTask(with:try request(["cmd":"video","originalUI":true,"id":id,"stamp":stamp,"profile":profile]))
+        stream=session.dataTask(with:try request(["cmd":"video","originalUI":true,"id":id,"stamp":stamp,"profile":profile,
+            "quality":quality.rawValue,"adaptive":true,"heartbeat":true]))
         stream?.resume()
     }
     func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive data:Data){

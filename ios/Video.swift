@@ -7,21 +7,44 @@ final class DecoderH264 {
     private let layer:AVSampleBufferDisplayLayer
     private let marker=Data([0,0,0,1])
     var ready:(()->Void)?
-    init(_ layer:AVSampleBufferDisplayLayer){self.layer=layer;layer.flushAndRemoveImage()}
+    private var timed=false
+    private var floor:Int64?
+    private var delay = -1
+    private(set) var dimensions=""
+    private(set) var pulses=0
+    func feedback()->Int {defer{delay = -1};return delay}
+    init(_ layer:AVSampleBufferDisplayLayer,keepLast:Bool=false){
+        self.layer=layer
+        if keepLast && layer.status != .failed{layer.flush()}else{layer.flushAndRemoveImage()}
+    }
     func feed(_ data:Data)->Bool{
         buffer.append(data)
         if !header {
             guard buffer.count>=8 else{return true}
             let dimensions=buffer.prefix(8).map{Int($0)}
-            guard dimensions[0...1]==[0,0],dimensions[4...5]==[0,0] else{return false}
+            guard dimensions[0...1]==[0,0],dimensions[4]==0,dimensions[5]<=1 else{return false}
+            timed=dimensions[5]==1
+            let width=dimensions[2]*256+dimensions[3],height=dimensions[6]*256+dimensions[7]
+            guard width>0,height>0 else{return false}
+            self.dimensions="\(width) × \(height)"
             buffer.removeFirst(8);header=true
         }
         while buffer.count>=4 {
             let n=buffer.prefix(4).reduce(0){$0*256+Int($1)}
+            if n==0{buffer.removeFirst(4);pulses+=1;continue}
             guard n>4,n<=8_388_608 else{return false}
-            guard buffer.count>=4+n else{break}
-            let packet=Data(buffer.dropFirst(4).prefix(n))
-            buffer.removeFirst(4+n)
+            let prefix=timed ? 12:4
+            guard buffer.count>=prefix+n else{break}
+            if timed{
+                let stamp=buffer.dropFirst(4).prefix(8).reduce(UInt64(0)){($0<<8)|UInt64($1)}
+                guard stamp<=UInt64(Int64.max) else{return false}
+                let offset=Int64(DispatchTime.now().uptimeNanoseconds/1_000_000)-Int64(stamp)
+                let baseline=min(floor ?? offset,offset)
+                floor=baseline
+                delay=max(delay,Int(min(10_000,offset &- baseline)))
+            }
+            let packet=Data(buffer.dropFirst(prefix).prefix(n))
+            buffer.removeFirst(prefix+n)
             guard decode(packet) else{return false}
         }
         return true

@@ -35,6 +35,17 @@ enum DeviceCheck {
                 d.open(fixture)
                 for _ in 0..<140 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
                 log("video=\(d.ready) attached=\(d.canvas.window != nil) size=\(Int(d.viewport.width))x\(Int(d.viewport.height))")
+                if CommandLine.arguments.contains("PalmDeskStability"),d.ready,let client=d.link{
+                    let first=client.stream
+                    try? await Task.sleep(nanoseconds:26_000_000_000)
+                    log("steady=\(first != nil && first===client.stream && d.ready) size=\(d.dimensions) pulses=\(client.decoder?.pulses ?? 0)")
+                    let original=client.quality
+                    for preset in [Quality.low,Quality.standard,original]{
+                        client.quality=preset;client.stop();d.ready=false
+                        for _ in 0..<60 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+                        log("quality=\(preset.rawValue) ready=\(d.ready) size=\(d.dimensions)")
+                    }
+                }
                 if d.ready{d.floating.start()}
                 for _ in 0..<90 where !d.pipStarted && d.inPiP{try? await Task.sleep(nanoseconds:100_000_000)}
                 try? await Task.sleep(nanoseconds:4_000_000_000)

@@ -24,6 +24,10 @@ extension Desk {
 
     func frame(_ client:Link,_ id:String) async throws -> Row {
         var request:Row=["cmd":"live","id":id]
+        if let decoder=client.decoder{
+            let delay=decoder.feedback()
+            if delay>=0{request["videoDelay"]=delay;request["videoStamp"]=stamp}
+        }
         if !focus.isEmpty{request["editor"]=focus}
         let g=ticket
         var r=try await client.post(request)

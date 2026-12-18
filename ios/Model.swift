@@ -42,6 +42,18 @@ struct AppItem:Identifiable {
     @Published var focus=""
     var secureInput:Bool{focus.hasPrefix("secure:")}
     @Published var ready=false
+    @Published var dimensions=""
+    @Published var quality=Quality.auto
+    @Published var trackpad=UserDefaults.standard.object(forKey:"desktopPad") as? Bool ?? true
+    func applyQuality(_ next:Quality){
+        guard let client=link else{return}
+        quality=next
+        UserDefaults.standard.set(next.rawValue,forKey:"quality."+client.profile)
+        if client.quality != next{
+            client.quality=next
+            client.stop();ready=false
+        }
+    }
     @Published var menu=false
     @Published var editRequest=0
     @Published var notice=""
@@ -91,6 +103,7 @@ struct AppItem:Identifiable {
     var input:Task<Void,Never>?
     @Published var ticket=0
     var scrollPending=false
+    var motionSerial=0
     func report(_ e:Error){error=e.localizedDescription}
     func connect(_ pair:Pair,route:Route){
         guard !busy else{return}
@@ -98,8 +111,9 @@ struct AppItem:Identifiable {
         Task {
             defer{busy=false;if connected{returnToWatch()}else{Notifications.pending=false}}
             do {
-                let client:Link
+                var client:Link
                 if route == .usb{
+                    status="正在等待 Mac 建立 USB 通道…"
                     let port=await Direct.background{Int(PalmCable())}
                     guard port>0 else{throw Problem("无法启动 USB，请重试")}
                     client=try Link(pair,wan:false,loopback:port,cable:true)
@@ -116,7 +130,18 @@ struct AppItem:Identifiable {
                     updated.ticket=nil;updated.grant=grant;client.keys.grant=grant
                     try updated.store();saved=updated
                 }else{
-                    r=try await client.post(["cmd":"resume","grant":pair.grant ?? ""])
+                    let resume:Row=["cmd":"resume","grant":pair.grant ?? ""]
+                    do{r=try await client.post(resume)}
+                    catch let e as URLError where route == .usb && [.networkConnectionLost,.timedOut,.cannotConnectToHost,.secureConnectionFailed].contains(e.code){
+                        // Rebuild only the wired listener. Never replay input or switch to Wi-Fi.
+                        status="正在重新建立 USB 通道…"
+                        client.close()
+                        let port=await Direct.background{Int(PalmCable())}
+                        guard port>0 else{throw Problem("无法重建 USB 通道")}
+                        client=try Link(pair,wan:false,loopback:port,cable:true)
+                        link=client
+                        r=try await client.post(resume)
+                    }
                 }
                 guard let auth=r["token"] as? String else{throw Problem("连接已失效")}
                 client.auth=auth
@@ -138,6 +163,7 @@ struct AppItem:Identifiable {
                     try await list(client)
                 }
                 status=link?.profile=="direct" ? "P2P 直连":(route.remote ? "异地中继":route.rawValue)
+                if let link{applyQuality(Quality.load(link.profile))}
                 connected=true;if !DeviceCheck.enabled{UserDefaults.standard.set(route.rawValue,forKey:"route");restoreWatch()}
             }catch{
                 disconnect();status="连接失败"
@@ -161,11 +187,11 @@ struct AppItem:Identifiable {
     func reset(){
         floating.stop()
         zoom=1;openPending=false;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
-        active=nil;ready=false;stamp="";focus="";pendingApp=nil;childWindow=false;menu=false
+        active=nil;ready=false;dimensions="";stamp="";focus="";pendingApp=nil;childWindow=false;menu=false
     }
     func useRelay()->Bool{
         guard let relay=fallback else{return false}
-        iconJob?.cancel();iconJob=nil;link?.close();Direct.stop();link=relay;fallback=nil
+        iconJob?.cancel();iconJob=nil;link?.close();Direct.stop();link=relay;fallback=nil;applyQuality(Quality.load(relay.profile))
         stamp="";ready=false;focus="";status="异地中继";ticket+=1
         return true
     }
@@ -255,13 +281,17 @@ struct AppItem:Identifiable {
                     }
                     if !desktop,let pid=r["pid"] as? Int,let win=r["window"] as? Int{currentTarget=["id":item.id,"window":win,"pid":pid]}
                     if !pipPaused && (stamp != key || client.stream==nil){
-                        if stamp != key{
+                        let sameWindow=stamp==key
+                        if !sameWindow{
                             focus="";menu=false
                         }
                         childWindow=r["childWindow"] as? Bool == true
                         stamp=key;ready=false;windowWidth=CGFloat(w);aspect=w/h
-                        let decoder=DecoderH264(layer)
-                        decoder.ready={ [weak self] in self?.ready=true }
+                        let decoder=DecoderH264(layer,keepLast:sameWindow)
+                        decoder.ready={ [weak self,weak decoder] in
+                            self?.dimensions=decoder?.dimensions ?? ""
+                            self?.ready=true
+                        }
                         try client.play(item.id,key,decoder){[weak self] in self?.ready=false}
                     }
                 }
@@ -295,7 +325,7 @@ struct AppItem:Identifiable {
                 }
                 failures+=1
                 if failures>=2 && error is URLError && useRelay(){return}
-                recovery=(error is URLError) ? "网络波动，正在重连…":error.localizedDescription
+                recovery=(error is URLError) ? (failures==1 && ready ? "":"网络波动，正在重连…"):error.localizedDescription
                 if failures>=2 && error is URLError{client.stop();ready=false;focus=""}
                 try? await Task.sleep(nanoseconds:UInt64(min(failures,4))*400_000_000)
             }
@@ -306,9 +336,9 @@ struct AppItem:Identifiable {
         guard let item=active,let client=link,ready,!busy else{return}
         var q:Row=["cmd":"touch","id":item.id,"stamp":stamp,"kind":kind]
         q.merge(args){_,v in v}
-        if ["tap","keyboard","context"].contains(kind){q["secureKeyboard"]=true}
+        if ["tap","double","keyboard","context"].contains(kind){q["secureKeyboard"]=true}
         if secureInput && ["copy","paste","pasteMac","selectAll","selectText"].contains(kind){return}
-        if kind=="tap"{q["detectEditor"]=true}
+        if kind=="tap" || kind=="double"{q["detectEditor"]=true}
         if kind=="keyboard"{q["manual"]=true}
         if kind=="type"{q["keyEvents"]=true}
         if kind=="pasteMac",!focus.isEmpty{q["focus"]=focus}
@@ -320,16 +350,20 @@ struct AppItem:Identifiable {
             if scrollPending{return}
             scrollPending=true
         }
+        // Coalesce queued hover updates, never clicks or key events.
+        if kind=="move"{motionSerial &+= 1}
+        let serial=motionSerial
         let previous=input,g=ticket,window=stamp
         input=Task{
             defer{if kind=="scroll" && ticket==g{scrollPending=false}}
             await previous?.value
             guard ticket==g,stamp==window,ready,!Task.isCancelled else{return}
+            if kind=="move",serial != motionSerial{return}
             if let f=q["focus"] as? String,f != focus{return}
             do{
                 let r=try await client.post(q)
                 guard ticket==g,stamp==window else{return}
-                if ["keyboard","tap","context"].contains(kind) || (kind=="selectText" && r["focus"] != nil){
+                if ["keyboard","tap","double","context"].contains(kind) || (kind=="selectText" && r["focus"] != nil){
                     editorAnchor=CGPoint(x:r["anchorX"] as? Double ?? 0.5,y:r["anchorY"] as? Double ?? 0.8)
                     focus=r["focus"] as? String ?? ""
                 }
