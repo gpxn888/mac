@@ -8,6 +8,18 @@ enum Direct {
         }
     }
     static func stop(){queue.async{PalmStop();PalmCableStop()}}
+    static func relay(_ pair:Pair) async throws -> Link {
+        guard let host=pair.remote,host.range(of:"^[A-Za-z0-9.-]{1,253}$",options:.regularExpression) != nil else{
+            throw Problem("配对码缺少中继地址，请在 Mac 打开掌桌 iPhone 异地重新扫码")
+        }
+        let port=await background{host.withCString{PalmRelayStart(UnsafeMutablePointer(mutating:$0))}}
+        guard port>0 else{throw Problem("无法启动异地连接，请重试")}
+        do{
+            let client=try Link(pair,wan:true,loopback:Int(port))
+            client.closeTransport={queue.async{PalmRelayStop(port)}}
+            return client
+        }catch{PalmRelayStop(port);throw error}
+    }
     static func connect(_ relay:Link,_ pair:Pair)async->Link?{
         guard let host=pair.remote else{return nil}
         var local:Link?

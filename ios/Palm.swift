@@ -12,10 +12,7 @@ struct Home:View{
     @StateObject private var transfers=Transfers()
     @State private var sharing=false
     @State private var webAlerts=false
-    @State private var chrome=false
     @State private var routes=false
-    @State private var side=false
-    @State private var ribbonY:CGFloat=0.25
     @State private var scan=false
     @State private var search=""
     @State private var quit:AppItem?
@@ -28,7 +25,7 @@ struct Home:View{
             ZStack{
                 Color(uiColor:.systemGroupedBackground).ignoresSafeArea()
                 if !d.connected{pairing}
-                else if let selected=d.active{control(selected)}
+                else if d.active != nil{control}
                 else{catalog}
                 if !d.recovery.isEmpty{Text(d.recovery).font(.caption).padding(8).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
                 if d.busy{ProgressView().padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))}
@@ -40,7 +37,6 @@ struct Home:View{
             if !connected{transfers.job?.cancel();sharing=false;transfers.receipts=[];transfers.result="";transfers.failure=""}
         }
         .onChange(of:d.busy){busy in if !busy && d.connected{d.returnToWatch()}}
-        .onChange(of:d.ticket){_ in chrome=false}
         .onAppear{Notifications.desk=d;d.returnToWatch()}
         .task{await DeviceCheck.run(d)}
         .onOpenURL{url in d.handleWatchLink(url)}
@@ -196,16 +192,7 @@ struct Home:View{
     }
     var controls:some View{
         HStack(spacing:0){
-            Button{
-                d.zoom=d.zoom<1.45 ? 1.5:(d.zoom<1.95 ? 2:1)
-                d.toast(d.zoom==1 ? "全览":"双指平移 · 双击全览")
-            }label:{
-                Text(String(format:"%g×",Double((d.zoom*10).rounded()/10))).font(.subheadline.bold().monospacedDigit()).frame(maxWidth:.infinity,minHeight:44)
-            }.disabled(!d.ready).contextMenu{
-                Button("全览"){d.zoom=1}
-                Button("放大到 2 倍"){d.zoom=2}
-                Button("放大到 3 倍"){d.zoom=3}
-            }
+            Button{d.focus="";sharing=true}label:{Label("传送",systemImage:"arrow.up.arrow.down").frame(maxWidth:.infinity,minHeight:44)}
             Button{d.touch("copy")}label:{Label("复制",systemImage:"doc.on.doc").frame(maxWidth:.infinity,minHeight:44)}.disabled(!d.ready)
             if let copy=d.macCopy{
                 Button{d.pasteMac()}label:{
@@ -220,26 +207,28 @@ struct Home:View{
                 PasteButton(payloadType:String.self){items in if let text=items.first{d.touch("paste",["text":text])}}
                     .disabled(!d.ready || d.focus.isEmpty).frame(maxWidth:.infinity,minHeight:44)
             }
-            Button{d.focus="";sharing=true}label:{Label("传送",systemImage:"arrow.up.arrow.down").frame(maxWidth:.infinity,minHeight:44)}
             Button{if d.focus.isEmpty{d.touch("keyboard")}else{d.focus=""}}label:{
                 Label(d.focus.isEmpty ? "键盘":"收起",systemImage:d.focus.isEmpty ? "keyboard":"keyboard.chevron.compact.down").frame(maxWidth:.infinity,minHeight:44)
             }.disabled(!d.ready)
-        }.labelStyle(.iconOnly).font(.title3).padding(.horizontal,8).padding(.vertical,2)
-            .background(.regularMaterial,in:Capsule()).padding(.horizontal,12).padding(.top,4)
+            if !d.desktop || d.followed != nil{followMenu}
+            windowMenu
+        }.labelStyle(.iconOnly).font(.title3).padding(.horizontal,6)
+            .frame(maxWidth:560).background(.regularMaterial,in:Capsule()).padding(.horizontal,6)
     }
     var windowMenu:some View{
         Menu{
+            Button{if d.desktop{d.returnFromDesktop()}else{d.home()}}label:{
+                Label(d.desktop ? "返回应用":"返回首页",systemImage:"chevron.backward")
+            }
             Button{if d.inPiP{d.floating.stop()}else{d.floating.start()}}label:{
                 Label(d.inPiP ? "退出画中画":"系统画中画",systemImage:"pip")
             }.disabled(!d.ready && !d.inPiP)
-            if d.desktop{Button("返回应用"){d.returnFromDesktop()}}
-            else{
+            if !d.desktop{
                 Button{d.showDesktop()}label:{Label("全屏桌面",systemImage:"desktopcomputer")}
                 Button(d.autoFit ? "恢复原始窗口":"按手机屏幕适配"){d.autoFit.toggle();d.focus="";d.zoom=1;d.fitKey=""}
             }
-            Button("移动到另一侧"){side.toggle();chrome=false}
             Button("重连"){d.link?.stop();d.ready=false}
-        }label:{Image(systemName:"ellipsis.circle").frame(width:44,height:44)}
+        }label:{Label("更多操作",systemImage:"ellipsis.circle").frame(maxWidth:.infinity,minHeight:44)}
     }
     var followMenu:some View{
         Menu{
@@ -249,51 +238,26 @@ struct Home:View{
                 Button("取消关注"){Task{await d.endWatch()}}
             }
             if !d.desktop{
-                Button(d.followed==nil ? "关注当前窗口":"重新关注当前窗口"){d.startWatch();chrome=false}.disabled(!d.ready)
+                Button(d.followed==nil ? "关注当前窗口":"重新关注当前窗口"){d.startWatch()}.disabled(!d.ready)
             }
-        }label:{Image(systemName:d.followed==nil ? "bell":"bell.fill").frame(width:44,height:44)}
+        }label:{Label("关注窗口",systemImage:d.followed==nil ? "bell":"bell.fill").frame(maxWidth:.infinity,minHeight:44)}
     }
-    func control(_ item:AppItem)->some View{
-        GeometryReader{geo in
-            ZStack{
+    var control:some View{
+        VStack(spacing:0){
+            GeometryReader{geo in
                 Surface(desk:d)
                     .onAppear{if d.focus.isEmpty{d.viewport=geo.size}}
                     .onChange(of:geo.size){size in
                         if d.focus.isEmpty || size.width != d.viewport.width{d.viewport=size}
                     }
                     .overlay{if !d.ready && d.recovery.isEmpty{ProgressView("正在连接窗口…")}}
-                if chrome{
-                    VStack(spacing:4){
-                        HStack(spacing:2){
-                            Button{if d.desktop{d.returnFromDesktop()}else{d.home()}}label:{Image(systemName:"chevron.left").frame(width:44,height:44)}
-                            Text(item.name).font(.subheadline.bold()).lineLimit(1).frame(maxWidth:.infinity,alignment:.leading)
-                            Button{if d.inPiP{d.floating.stop()}else{d.floating.start()}}label:{Image(systemName:d.inPiP ? "pip.exit":"pip.enter").frame(width:44,height:44)}
-                            followMenu
-                            windowMenu
-                            Button{chrome=false}label:{Image(systemName:"xmark").frame(width:44,height:44)}
-                        }.background(.regularMaterial,in:Capsule()).padding(.horizontal,10)
-                        Spacer()
-                        if d.focus.isEmpty{controls}
-                    }.padding(.vertical,5)
-                }
-                if !d.focus.isEmpty{
-                    VStack{Spacer();controls}.padding(.bottom,3)
-                }
-                if !chrome{
-                    Button{chrome=true}label:{
-                        Image(systemName:side ? "chevron.right":"chevron.left")
-                            .font(.footnote.bold()).foregroundStyle(.white)
-                            .frame(width:22,height:46).background(.black.opacity(0.42),in:Capsule())
-                            .frame(width:44,height:52).contentShape(Rectangle())
-                    }.accessibilityLabel("显示控制栏")
-                    .position(x:side ? 15:geo.size.width-15,y:geo.size.height*ribbonY)
-                    .simultaneousGesture(DragGesture(minimumDistance:6,coordinateSpace:.named("remote")).onChanged{g in
-                        ribbonY=min(0.88,max(0.12,g.location.y/max(1,geo.size.height)))
-                    })
-                }
-                if !d.notice.isEmpty{Text(d.notice).font(.callout).padding(10).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
-            }.coordinateSpace(name:"remote")
+                    .overlay{
+                        if !d.notice.isEmpty{
+                            Text(d.notice).font(.callout).padding(10).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)
+                        }
+                    }
+            }
+            controls
         }.toolbar(.hidden,for:.navigationBar).statusBarHidden(true)
-        .ignoresSafeArea(.container,edges:.bottom)
     }
 }

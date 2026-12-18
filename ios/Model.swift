@@ -99,7 +99,10 @@ struct AppItem:Identifiable {
                     let port=await Direct.background{Int(PalmCable())}
                     guard port>0 else{throw Problem("无法启动 USB，请重试")}
                     client=try Link(pair,wan:false,loopback:port,cable:true)
-                }else{client=try Link(pair,wan:route.remote)}
+                }else if route.remote{
+                    status="正在连接异地中继…"
+                    client=try await Direct.relay(pair)
+                }else{client=try Link(pair,wan:false)}
                 link?.close();link=client
                 var updated=pair
                 let r:Row
@@ -113,6 +116,11 @@ struct AppItem:Identifiable {
                 }
                 guard let auth=r["token"] as? String else{throw Problem("连接已失效")}
                 client.auth=auth
+                if let address=r["lanHost"] as? String,address != updated.host,
+                   address.range(of:"^[0-9.]{7,15}$",options:.regularExpression) != nil{
+                    updated.host=address
+                    if (try? updated.store()) != nil{saved=updated}
+                }
                 if route == .peer || route == .automatic{
                     guard route != .peer || r["peer"] as? Bool==true else{throw Problem("Mac 未开启 P2P 服务")}
                     status="尝试 WebRTC 直连…"
@@ -127,7 +135,19 @@ struct AppItem:Identifiable {
                 }
                 status=link?.profile=="direct" ? "P2P 直连":(route.remote ? "异地中继":route.rawValue)
                 connected=true;if !DeviceCheck.enabled{UserDefaults.standard.set(route.rawValue,forKey:"route");restoreWatch()}
-            }catch{disconnect();status="连接失败";if route == .usb && error is URLError{self.error="USB 未连接，请检查数据线、设备信任和 Mac 掌桌服务"}else{report(error)}}
+            }catch{
+                disconnect();status="连接失败"
+                if let e=error as? URLError{
+                    if route == .usb{self.error="USB 未连接，请检查数据线、设备信任和 Mac 掌桌服务"}
+                    else if route.remote{
+                        switch e.code{
+                        case .secureConnectionFailed,.cancelled,.serverCertificateUntrusted:
+                            self.error="异地安全连接未通过，请检查 Mac 中继是否在线、证书是否匹配（\(e.errorCode)）"
+                        default:self.error="无法连接异地服务，请检查网络和 Mac 上的掌桌 iPhone 异地服务（\(e.errorCode)）"
+                        }
+                    }else{self.error="局域网连接失败。Mac 换网后，可先用 USB 或异地连接更新地址，或重新扫码（\(e.errorCode)）"}
+                }else{report(error)}
+            }
         }
     }
     func list(_ client:Link)async throws{

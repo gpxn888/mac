@@ -204,7 +204,7 @@ class Handler(BaseHTTPRequestHandler):
       if not pairing.valid(supplied):return self.reply({},401)
      elif not grant or now>=grant_end or not secrets.compare_digest(grant,supplied):return self.reply({},401)
      if self.server is public:health.note('authenticated')
-     return self.reply({'token':issue(role),'peer':bool(peer),'fastInput':True,'monitor':True})
+     return self.reply({'token':issue(role),'lanHost':lan,'peer':bool(peer),'fastInput':True,'monitor':True})
     if not secure and code and now<until and q.get('code')==code:
      token=issue('android' if native else 'browser');code=None
      print('已配对',self.client_address[0],flush=True)

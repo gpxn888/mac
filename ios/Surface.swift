@@ -107,7 +107,7 @@ final class Pad:UIView {
         guard w>0,h>0,ratio>0 else{return}
         let editing = !editorKey.isEmpty
         let inputHeight:CGFloat=editing ? min(42,h*0.28):0
-        let usable=max(1,h-inputHeight-(editing ? 56:0))
+        let usable=max(1,h-inputHeight)
         let rect=Viewport.frame(size:CGSize(width:w,height:usable),ratio:ratio,
             baseHeight:editing ? desk.viewport.height:h,zoom:zoom,offset:&shift,
             anchor:revealEditor ? anchor:nil,editing:editing)

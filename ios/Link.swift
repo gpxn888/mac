@@ -8,7 +8,8 @@ struct Problem: LocalizedError {
     init(_ s:String){errorDescription=s}
 }
 struct Pair: Codable {
-    let host:String, remote:String?, pin:String
+    var host:String
+    let remote:String?, pin:String
     var ticket:String?, grant:String?
     static let item:[String:Any] = [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"PalmDesk.ios.v1",kSecAttrAccount as String:"Mac"]
     static func load()->Pair? {
@@ -35,6 +36,7 @@ final class SessionKeys {
 final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     let url:URL, pin:String, profile:String
     var keys=SessionKeys()
+    var closeTransport:(()->Void)?
     var auth:String {
         get{keys.token}
         set{keys.token=newValue}
@@ -43,7 +45,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         let config=URLSessionConfiguration.ephemeral
         config.urlCache=nil
         config.httpShouldSetCookies=false
-        config.timeoutIntervalForRequest=12
+        config.timeoutIntervalForRequest=profile=="remote" ? 22:12
         return URLSession(configuration:config,delegate:self,delegateQueue:.main)
     }()
     var stream:URLSessionDataTask?
@@ -54,7 +56,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         guard host.range(of:"^[A-Za-z0-9.-]{1,253}$",options:.regularExpression) != nil,
               pair.pin.count==64, let endpoint=URL(string:"https://\(host):\(loopback ?? 18996)/api") else{throw Problem("配对地址无效")}
         keys.grant=pair.grant
-        url=endpoint;pin=pair.pin;profile=cable ? "usb":loopback != nil ? "direct":(wan ? "remote":"lan")
+        url=endpoint;pin=pair.pin;profile=cable ? "usb":wan ? "remote":loopback != nil ? "direct":"lan"
     }
     func urlSession(_ session:URLSession,didReceive challenge:URLAuthenticationChallenge,completionHandler done:@escaping(URLSession.AuthChallengeDisposition,URLCredential?)->Void){
         guard challenge.protectionSpace.authenticationMethod==NSURLAuthenticationMethodServerTrust,
@@ -121,7 +123,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     func stop(){
         stream?.cancel();stream=nil;decoder=nil;failed=nil
     }
-    func close(){stop();session.invalidateAndCancel()}
+    func close(){stop();session.invalidateAndCancel();closeTransport?();closeTransport=nil}
     func play(_ id:String,_ stamp:String,_ decoder:DecoderH264,onEnd:@escaping()->Void)throws{
         stop()
         self.decoder=decoder;failed=onEnd
