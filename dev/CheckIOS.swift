@@ -123,6 +123,18 @@ import AVFoundation
         }
         guard received, layer.status != .failed else{throw Problem("video")}
         print("H264 accepted, ready for display:",layer.isReadyForDisplay)
+        if ProcessInfo.processInfo.environment["PALM_STEADY"] != nil{
+            let originalTask=client.stream
+            for _ in 0..<13{
+                try await Task.sleep(nanoseconds:2_000_000_000)
+                let still=try await client.post(["cmd":"live","id":id,"videoStamp":stamp,"videoDelay":decoder.feedback()])
+                guard still["stamp"] as? String==stamp,client.stream===originalTask,client.stream != nil else{
+                    throw Problem("idle video restarted")
+                }
+            }
+            print("Idle 26s same task, pulses",decoder.pulses)
+            guard decoder.pulses>=4 else{throw Problem("missing heartbeat")}
+        }
         let tablet=try Link(p,wan:false)
         defer{tablet.close()}
         for _ in 0..<3 {
@@ -248,6 +260,23 @@ import AVFoundation
             print("H264",orientation,w,h,pixels.width,pixels.height)
             guard pixels.width>=w*2,pixels.height>=h*2,
                   abs(Double(pixels.width)/Double(pixels.height)-Double(w)/Double(h))<0.01 else{throw Problem("scale")}
+            if ProcessInfo.processInfo.environment["PALM_STEADY"] != nil && width==540{
+                let original=client.quality
+                for (quality,cap) in [(Quality.low,960),(.standard,1280),(.high,1920),(.retina,2880)]{
+                    client.quality=quality
+                    let test=DecoderH264(layer,keepLast:true)
+                    received=false
+                    test.ready={received=true}
+                    try client.play(id,adapted,test){}
+                    for _ in 0..<50 where !received{try await Task.sleep(nanoseconds:100_000_000)}
+                    guard received,let result=test.testFormat else{throw Problem("quality switch")}
+                    let actual=CMVideoFormatDescriptionGetDimensions(result)
+                    guard actual.height==min(cap,Int(pixels.height)) else{throw Problem("resolution ceiling")}
+                    print("Quality",quality.rawValue,test.dimensions)
+                    _=try await client.post(["cmd":"live","id":id])
+                }
+                client.quality=original
+            }
             let tap=try await client.post(["cmd":"touch","id":id,"kind":"tap","x":0.33,"y":60.0/Double(h),"detectEditor":true,"stamp":adapted])
             guard tap["focus"] as? String != nil else{throw Problem(orientation+" tap")}
             print("Remote",orientation,"field OK")

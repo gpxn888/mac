@@ -902,6 +902,7 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  }
  ev?.post(tap:.cghidEventTap)
  }
+ if kind=="move",desktop{mouse(.mouseMoved,start,0);return [:]}
  if kind=="context"{
   if editorAt(start,pid)==nil{
    guard originalUI else{return [:]}

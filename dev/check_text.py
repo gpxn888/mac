@@ -53,6 +53,8 @@ let monitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown){event in
  return event
 }
 w.makeKeyAndOrderFront(nil)'''))
+    if os.getenv("PALM_STEADY"):
+        src.write_text(src.read_text().replace("app.run()", "DispatchQueue.main.asyncAfter(deadline:.now()+0.5){w.makeFirstResponder(nil)};app.run()"))
     sp.run(['swiftc',src,'-o',path],check=True)
     proc=sp.Popen([path,'--input','--text'])
     try:

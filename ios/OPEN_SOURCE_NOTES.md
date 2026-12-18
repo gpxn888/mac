@@ -1,6 +1,6 @@
 # 远控方案对照与改进顺序
 
-这次对照了实现源码。掌桌继续使用 ScreenCaptureKit、VideoToolbox、Pion 和 Swift，没有整段移植第三方项目，也没有引入新的第三方运行库。
+全屏桌面采用 [Apache Guacamole 1.6.0 的 Mouse.Touchpad](https://github.com/apache/guacamole-client/blob/1.6.0/guacamole-common-js/src/main/webapp/modules/Mouse.js)。Swift 移植见 Touchpad.swift 与 DesktopPad.swift，保留按累计移动速度加速、位置限幅、双指滚轮阈值和双指右键。UIKit 识别手势，增加速度上限、缩放坐标映射与松手提交拖拽。保留掌桌的 ScreenCaptureKit、VideoToolbox 和 Pion 传输。许可与声明在 ThirdParty/Guacamole，构建时合入应用的 NOTICES.txt。
 
 | 项目 | 源码里值得参考的地方 | 掌桌如何使用 |
 | --- | --- | --- |

@@ -1,16 +1,23 @@
-# 掌桌 iOS 0.29 · 附件直达输入框、相机与多行应用网格
+# 掌桌 iOS 0.30 · 连接保活、分辨率与桌面触控板
 
 适用 iOS 16.2 及以上。需要支持实况文本扫描的设备完成首次配对。动态岛显示取决于 iPhone 机型，其他支持实时活动的设备可在锁屏查看。使用同版 Mac 服务。
 
 ## 签名安装
 
-[下载可重签的 PalmDesk.ipa](https://github.com/gpxn888/mac/releases/download/v0.29-ios-preview/PalmDesk.ipa)。包含 arm64 主应用和 PalmIsland.appex。发布包使用占位签名，未包含个人证书、配对信息或推送密钥。
+[下载可重签的 PalmDesk.ipa](https://github.com/gpxn888/mac/releases/download/v0.30-ios-preview/PalmDesk.ipa)。包含 arm64 主应用和 PalmIsland.appex。发布包使用占位签名，未包含个人证书、配对信息或推送密钥。
 
 1. iPhone 用 USB 连接并信任 Mac，开启「设置 → 隐私与安全性 → 开发者模式」，按系统提示重启确认。
 2. 本地账号签名可用 [AltServer](https://faq.altstore.io/release-notes/altserver)。按住 Option 点菜单栏菱形图标，选 Sideload .ipa、设备及安装包。请保留应用扩展，移除扩展将无法显示实时活动。仅在本机登录，不在聊天或仓库里提供密码、验证码或私钥。
 3. [个人团队](https://developer.apple.com/support/compare-memberships/)的描述文件通常七天到期。免费签名可尝试窗口控制和本地实时活动，无法提供 APNs 后台推送权限。实际可用能力取决于最终签名和系统授权。
 
 已有付费团队签名材料时，将发布包放到 ios 目录，在钥匙串安装开发证书及私钥，并执行 `bash ios/sign.sh 主应用.mobileprovision 灵动岛.mobileprovision`。两份描述文件须来自同一团队、包含目标设备、匹配同一证书，扩展标识以前者加点开头。主应用启用 Push Notifications。将生成的个人包 ios/PalmDesk-signed.ipa 安装到注册设备。配有 Xcode 和 Go 1.25 的 Mac 可用 `bash ios/build.sh` 重新构建。
+
+## 画质与全屏桌面
+
+- 首页或控制页点「··· → 分辨率」，可查看实际编码尺寸。每条线路独立记忆，切档仅重启视频流。长边上限可选 960、1280、1920、2880 像素，不放大源画面。
+- 「自动」在异地中继上限为 1280，P2P 为 1920，USB 和局域网为 2880。P2P 和中继按视频排队延迟调整码率。慢网建议「流畅 · 960」。
+- 全屏桌面默认触控板模式。单指移动鼠标，轻点单击，双击连续点击，双指轻点右键，双指上下滑滚动，捏合缩放。长按后移动，松手时一次提交拖拽。缩放后移动指针到边缘可带动画面。点「··· → 切换为直接触摸」可恢复直接点按。
+- 两端都更新后，画面静止时发送小型保活包。USB 断开后会清理失效通道，建立 USB 会话失败会重试一次。系统未识别手机时请先解锁并检查 USB 信任。掌桌不会自动换用无线线路，也不会自动重发点击或输入。
 
 ## 画面、输入与多任务
 

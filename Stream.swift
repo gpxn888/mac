@@ -10,6 +10,28 @@ func word(_ n:Int)->Data{
 let startCode=word(1)
 let adaptive=CommandLine.arguments.contains("--adaptive")
 let wantsHEVC=CommandLine.arguments.contains("--hevc")
+// A still ScreenCaptureKit window can go indefinitely without a frame.
+// Zero-length records carry no timestamp and never split a video packet.
+let bounded=CommandLine.arguments.contains("--bounded")
+let writeLock=NSLock()
+var lastPacket:TimeInterval=0
+func sendRecord(_ data:Data){
+ writeLock.lock();defer{writeLock.unlock()}
+ FileHandle.standardOutput.write(data)
+ lastPacket=ProcessInfo.processInfo.systemUptime
+}
+let heartbeat=DispatchSource.makeTimerSource(queue:DispatchQueue(label:"video.keepalive"))
+if CommandLine.arguments.contains("--heartbeat"){
+ heartbeat.schedule(deadline:.now()+3,repeating:2)
+ heartbeat.setEventHandler{
+  writeLock.lock();defer{writeLock.unlock()}
+  if lastPacket>0,ProcessInfo.processInfo.systemUptime-lastPacket>=3{
+   FileHandle.standardOutput.write(word(0))
+   lastPacket=ProcessInfo.processInfo.systemUptime
+  }
+ }
+ heartbeat.resume()
+}
 func packet(_ sample:CMSampleBuffer){
  guard let buffer=sample.dataBuffer,let format=sample.formatDescription else{return}
  var bytes=Data()
@@ -40,7 +62,7 @@ func packet(_ sample:CMSampleBuffer){
    var now=UInt64(DispatchTime.now().uptimeNanoseconds/1000000).bigEndian
    header.append(Data(bytes:&now,count:8))
   }
-  FileHandle.standardOutput.write(header+bytes)
+  sendRecord(header+bytes)
  }
 }
 final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
@@ -61,7 +83,7 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
  func refine(_ version:Int){
   guard serial==version,let image=latest,let enc=encoder else{return}
   latest=nil
-  let boost=max(rateLimit,6000000)
+  let boost=bounded ? rateLimit:max(rateLimit,6000000)
   VTSessionSetProperty(enc,key:kVTCompressionPropertyKey_AverageBitRate,value:boost as NSNumber)
   let opts=[kVTEncodeFrameOptionKey_ForceKeyFrame:true] as CFDictionary
   let stamp=CMTimeAdd(lastPTS,CMTime(value:1,timescale:1000))
@@ -103,7 +125,7 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
   if adaptive{
    DispatchQueue.global().async{[weak self] in
     while let line=readLine(),let rate=Int(line){
-     self?.queue.async{[weak self] in self?.tune(max(800000,min(12000000,rate)))}
+     self?.queue.async{[weak self] in self?.tune(max(600000,min(12000000,rate)))}
     }
    }
   }

@@ -6,6 +6,13 @@ with tempfile.TemporaryDirectory() as tmp:
     base=Path(tmp)
     for name in ('connection_health.py','display','stream','watcher','live_host.py','transfers.py','relay.py','native_view.py','ios_pair.py','ios_push.py','web_push.py','peer_link.py','palm-peer'):
         (base/name).symlink_to(Path(name).resolve())
+    if os.getenv("PALM_STEADY"):
+        # Suppress new encoded frames after the first keyframe in the test
+        # process. Mouse movement and blinking carets must not mask idle timeouts.
+        stream=Path('Stream.swift').read_text().replace(' sendRecord(header+bytes)',' if lastPacket==0{sendRecord(header+bytes)}')
+        (base/'stream').unlink()
+        (base/'Stream.swift').write_text(stream)
+        sp.run(['swiftc',base/'Stream.swift','-o',base/'stream'],check=True)
     # Only the transfer API uses this private board. Normal remote Cmd-C
     # still needs to share a pasteboard with the disposable text app.
     bridge=Path('Bridge.swift').read_text()
@@ -37,7 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (base/'server.py').write_text(server)
     (base/'Link.swift').write_text(Path('ios/Link.swift').read_text().replace('18996','19996').replace('18995','19995'))
     (base/'Video.swift').write_text(Path('ios/Video.swift').read_text()+'\nextension DecoderH264 {var testFormat:CMVideoFormatDescription? {format}}\n')
-    sp.run(['swiftc',*flags,'ios/Attachment.swift',base/'Link.swift',base/'Video.swift',base/'Sender.swift','dev/CheckIOS.swift','-o',base/'check'],check=True)
+    sp.run(['swiftc',*flags,'ios/Quality.swift','ios/Attachment.swift',base/'Link.swift',base/'Video.swift',base/'Sender.swift','dev/CheckIOS.swift','-o',base/'check'],check=True)
     service=sp.Popen([sys.executable,base/'server.py','--native','--lan','127.0.0.1','--ios','--quiet-login'],env=dict(os.environ,HOME=tmp))
     only="--transfers-only" in sys.argv
     fixture=None if only else sp.Popen([sys.executable,'dev/check_text.py','--tablet'],stdout=sp.PIPE,start_new_session=True,env=dict(os.environ,PALM_TEST_BOARD=name,PALM_TEST_RECEIPT=str(base/'image-pasted')))

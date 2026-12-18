@@ -64,9 +64,11 @@ class Cable:
 
     def listen(self):
         while not self.closed.is_set():
+            retry=0.45
             try:
                 ids=devices() if self.pair.active_digest() else []
                 if len(ids)==1:
+                    retry=0.65
                     wire,_=mux('Connect',DeviceID=ids[0],PortNumber=socket.htons(48996))
                     try:
                         wire.settimeout(18)
@@ -77,8 +79,8 @@ class Cable:
                         raise
                     threading.Thread(target=self.connect,args=(wire,),daemon=True).start()
                     continue
-            except (OSError,ValueError,plistlib.InvalidFileException):pass
-            self.closed.wait(1)
+            except (OSError,ValueError,KeyError,TypeError,AttributeError,plistlib.InvalidFileException):pass
+            self.closed.wait(retry)
 
     def connect(self,wire):
         try:

@@ -6,7 +6,23 @@ import time
 
 PROFILES={'direct':(2560,36,6500000),'remote':(2048,30,3200000),'usb':(2880,45,24000000),'lan':(2880,30,14000000),'wan':(1440,24,4000000)}
 
+# Resolution, fps and initial bitrate are negotiated independently of
+# window size. Older clients without a quality field retain their profile.
+PRESETS={'low':(960,15,950000),'standard':(1280,22,1800000),
+         'high':(1920,30,4200000),'retina':(2880,36,9500000)}
+
+def limits_for(q):
+    profile=q.get('profile')
+    defaults=PROFILES.get(profile,PROFILES['usb'])
+    quality=q.get('quality')
+    if quality=='auto':
+        quality={'remote':'standard','direct':'high'}.get(profile)
+    if quality not in PRESETS:return defaults
+    edge,fps,rate=PRESETS[quality]
+    return edge,min(fps,defaults[1]),rate
+
 class LiveHost:
+    minimum=950000
     def __init__(self,lock):
         self.lock=lock
         self.producer=self.display=self.stamp=self.idle=None
@@ -124,9 +140,9 @@ class LiveHost:
             return
         rate=self.rate
         if delay>240:
-            rate=max(950000,rate*65//100)
+            rate=max(self.minimum,rate*65//100)
         elif delay>120:
-            rate=max(950000,rate*85//100)
+            rate=max(self.minimum,rate*85//100)
         elif delay<60:
             rate=min(self.ceiling,rate+320000)
         if rate!=self.rate:
@@ -142,16 +158,22 @@ class LiveHost:
             if not d or not self.stamp or self.stamp!=d.get('stamp') or self.stamp!=q.get('stamp'):
                 return h.reply({},409)
             self.end_video()
-            limits=PROFILES.get(q.get('profile'),PROFILES['usb'])
+            limits=limits_for(q)
             adaptive=q.get('profile') in ('direct','remote') and q.get('adaptive') is True
             args=['./stream',str(d['pid']),str(d['window']),*map(str,limits)]
             if d['pid'] and q.get('originalUI') is True:
                 args.append('--app-ui')
+            if q.get('heartbeat') is True:
+                args.append('--heartbeat')
+            if q.get('quality') in ('low','standard') or (q.get('quality')=='auto' and q.get('profile')=='remote'):
+                args.append('--bounded')
             if adaptive:
                 args.append('--adaptive')
                 if q.get('hevc') is True:args.append('--hevc')
                 self.rate=limits[2]
+                self.minimum=min(950000,self.rate*3//4)
                 self.ceiling=10000000 if q['profile']=='direct' else 5400000
+                if 'quality' in q:self.ceiling=self.rate
             p=sp.Popen(args,stdout=sp.PIPE,stdin=sp.PIPE if adaptive else None,bufsize=0)
             self.producer=p
         try:
