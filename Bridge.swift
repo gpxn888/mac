@@ -619,7 +619,9 @@ struct TextFocus {
  let stamp:String
  let field:AX
  let manual:Bool
- let key=UUID().uuidString
+ let secure:Bool
+ let id=UUID().uuidString
+ var key:String{(secure ? "secure:":"")+id}
 }
 var inputFocus:TextFocus?
 // A long press on read-only text must never copy a different field's old selection.
@@ -631,6 +633,10 @@ func staticLabel(_ point:CGPoint,_ pid:pid_t)->AX?{
        get(item,"AXProtectedContent") as? Bool != true,axBox(item)?.contains(point)==true else{return nil}
  AXUIElementGetPid(item,&owner)
  return owner==pid ? item:nil
+}
+func secureEditor(_ field:AX)->Bool{
+ guard role(field)=="AXTextField" else{return false}
+ return str(field,"AXSubrole").contains("Secure") || get(field,"AXProtectedContent") as? Bool==true
 }
 func ordinaryEditor(_ field:AX)->Bool{
  if str(field,"AXSubrole").contains("Secure") || get(field,"AXProtectedContent") as? Bool==true{return false}
@@ -703,7 +709,7 @@ func editorGeometry(_ q:Row,_ w:AppWindow,_ pid:pid_t)->Row{
  guard let point,w.rect.contains(point) else{return [:]}
  return ["anchorX":(point.x-w.rect.minX)/w.rect.width,"anchorY":(point.y-w.rect.minY)/w.rect.height]
 }
-func armEditor(_ pid:pid_t,_ w:AppWindow,_ point:CGPoint?,_ desktop:Bool,original:Bool=false,manual:Bool=false)->Row {
+func armEditor(_ pid:pid_t,_ w:AppWindow,_ point:CGPoint?,_ desktop:Bool,original:Bool=false,manual:Bool=false,secureKeyboard:Bool=false)->Row {
  inputFocus=nil
  let app=AXUIElementCreateApplication(pid)
  AXUIElementSetMessagingTimeout(app,0.15)
@@ -712,15 +718,16 @@ func armEditor(_ pid:pid_t,_ w:AppWindow,_ point:CGPoint?,_ desktop:Bool,origina
  let rect=axBox(rawWin as! AX),matchesCanvas(rect,w,pid,desktop,original),
  let raw=get(app,"AXFocusedUIElement"),CFGetTypeID(raw as CFTypeRef)==AXUIElementGetTypeID() else{return [:]}
  let field=raw as! AX
- guard allowsInput(field,manual) else{return [:]}
+ let secure=secureKeyboard && secureEditor(field)
+ guard secure || allowsInput(field,manual) else{return [:]}
  if let pos=point{
   guard axBox(field)?.insetBy(dx:-3,dy:-3).contains(pos)==true || caretLine(field)?.contains(pos)==true || editorAt(pos,pid).map({CFEqual($0,field)})==true else{return [:]}
  }
- let focus=TextFocus(pid:pid,stamp:w.stamp,field:field,manual:manual)
+ let focus=TextFocus(pid:pid,stamp:w.stamp,field:field,manual:manual,secure:secure)
  inputFocus=focus
  var data:Row=["focus":focus.key,"editable":true]
  if let b=axBox(field){
-  let insertion=insertionPoint(field,w) ?? point
+  let insertion=secure ? point : insertionPoint(field,w) ?? point
   let x=insertion?.x ?? b.midX,y=insertion?.y ?? b.midY
   data["anchorX"]=Double((x-w.rect.minX)/w.rect.width)
   data["anchorY"]=Double((y-w.rect.minY)/w.rect.height)
@@ -762,15 +769,22 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
   return ["clipboard":value]
  }
  copySource=nil
+ let secureKeyboard=q["secureKeyboard"] as? Bool==true && q["originalUI"] as? Bool==true && q["native"] as? Bool==true
+ var secureCommit=false
  if let key=q["focus"] as? String{
   let ax=AXUIElementCreateApplication(pid)
   guard let focus=inputFocus,focus.key==key,focus.pid==pid,focus.stamp==w.stamp,
-   let f=get(ax,"AXFocusedUIElement"),CFEqual(f as CFTypeRef,focus.field),allowsInput(focus.field,focus.manual)
+   let f=get(ax,"AXFocusedUIElement"),CFEqual(f as CFTypeRef,focus.field),
+   focus.secure ? secureEditor(focus.field) : allowsInput(focus.field,focus.manual)
    else{return fail("输入位置已改变，请重新点选")}
+  if focus.secure{
+   guard ["type","delete","enter"].contains(kind),q["originalUI"] as? Bool==true else{return fail("密码框仅允许键盘输入")}
+   secureCommit=true
+  }
  }
  if kind=="keyboard"{
-  let result=armEditor(pid,w,nil,desktop,original:q["originalUI"] as? Bool==true,manual:q["manual"] as? Bool==true)
-  return result.isEmpty ? fail("请先点选 Mac 的普通输入框"):result
+  let result=armEditor(pid,w,nil,desktop,original:q["originalUI"] as? Bool==true,manual:q["manual"] as? Bool==true,secureKeyboard:secureKeyboard)
+  return result.isEmpty ? fail("请点选 Mac 输入框，密码输入需要新版掌桌"):result
  }
  if q["native"] as? Bool==true,["copy","paste","pasteMac","selectAll","undo","enter","escape","left","arrowRight","up","down","pageUp","pageDown","tab"].contains(kind){
   let ax=AXUIElementCreateApplication(pid)
@@ -779,6 +793,11 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
         let item=get(ax,"AXFocusedUIElement"),CFGetTypeID(item as CFTypeRef)==AXUIElementGetTypeID()
         else{return fail("先在目标窗口点选输入位置")}
   let field=item as! AX
+  if secureCommit && kind=="enter"{
+   guard let focus=inputFocus,CFEqual(field,focus.field),secureEditor(field),ws.frontmostApplication?.processIdentifier==pid else{return fail("密码框焦点已改变")}
+   macKey(pid,36,[])
+   return [:]
+  }
   guard !str(field,"AXSubrole").contains("Secure"),get(field,"AXProtectedContent") as? Bool != true,
         ws.frontmostApplication?.processIdentifier==pid else{return fail("受保护的输入框或已切换焦点")}
   if kind=="pasteMac"{return pasteTransfer(q,pid)}
@@ -807,7 +826,9 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  let ax=AXUIElementCreateApplication(pid)
  guard let item=get(ax,"AXFocusedUIElement"),CFGetTypeID(item as CFTypeRef)==AXUIElementGetTypeID() else{return fail("请先点击窗口内的输入框")}
  let field=item as! AX
- guard allowsInput(field,q["focus"] != nil && inputFocus?.manual==true) else{return fail("请先点击普通输入框")}
+ if secureCommit{
+  guard let focus=inputFocus,CFEqual(field,focus.field),secureEditor(field) else{return fail("密码框焦点已改变")}
+ }else if !allowsInput(field,q["focus"] != nil && inputFocus?.manual==true){return fail("请先点击输入框")}
  let text=q["text"] as? String ?? ""
  guard kind=="delete" || (!text.isEmpty && text.utf16.count<=1500 && !text.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)})) else{return fail("请输入 1500 字符以内的单行文字")}
  guard let win=get(ax,"AXFocusedWindow"),CFGetTypeID(win as CFTypeRef)==AXUIElementGetTypeID(),
@@ -816,7 +837,7 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
        ws.frontmostApplication?.processIdentifier==pid else{return fail("焦点已改变，请重新点选输入框")}
  // A terminal consumes DOM input events. AXSelectedText can report success
  // without triggering one. Send a single Unicode key event pair instead.
- if kind=="type" && q["keyEvents"] as? Bool != true && caretLine(field)==nil{
+ if !secureCommit && kind=="type" && q["keyEvents"] as? Bool != true && caretLine(field)==nil{
     var writable=DarwinBoolean(false)
     if AXUIElementIsAttributeSettable(field,kAXSelectedTextAttribute as CFString,&writable) == .success,writable.boolValue{
         let rc=AXUIElementSetAttributeValue(field,kAXSelectedTextAttribute as CFString,text as CFString)
@@ -879,7 +900,7 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
     copySource=(pid,w.stamp,start,item,Date().addingTimeInterval(15))
     return [:]
    }
-   let focused=armEditor(pid,w,start,desktop,original:true)
+   let focused=armEditor(pid,w,start,desktop,original:true,secureKeyboard:secureKeyboard)
    return focused.isEmpty ? fail("请长按并拖选文字，或长按输入框"):focused
   }
   mouse(.mouseMoved,start,0);mouse(.leftMouseDown,start);mouse(.leftMouseUp,start)
@@ -928,10 +949,10 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  if q["detectEditor"] as? Bool==true && (kind=="tap" || kind=="double"){
   RunLoop.current.run(until:Date(timeIntervalSinceNow:0.065))
   let editorPID=desktop ? (ws.frontmostApplication?.processIdentifier ?? pid):pid
-  let first=armEditor(editorPID,w,start,desktop,original:originalUI)
+  let first=armEditor(editorPID,w,start,desktop,original:originalUI,secureKeyboard:secureKeyboard)
   if !first.isEmpty{return first}
   RunLoop.current.run(until:Date(timeIntervalSinceNow:0.11))
-  return armEditor(editorPID,w,start,desktop,original:originalUI)
+  return armEditor(editorPID,w,start,desktop,original:originalUI,secureKeyboard:secureKeyboard)
  }
  }
  return [:]
@@ -1029,11 +1050,14 @@ func mirror(_ q:Row)->Row{
 var transferPaste:(token:String,revision:Int)?
 func transferBoard()->NSPasteboard{NSPasteboard.general}
 func putTransfer(_ board:NSPasteboard,_ item:NSPasteboardWriting,_ kind:String)->Row{
+ putBatch(board,[item],kind)
+}
+func putBatch(_ board:NSPasteboard,_ items:[NSPasteboardWriting],_ kind:String)->Row{
  board.clearContents()
- guard board.writeObjects([item]) else{return fail("写入剪贴板失败")}
+ guard board.writeObjects(items) else{return fail("写入剪贴板失败")}
  let token=UUID().uuidString
  transferPaste=(token,board.changeCount)
- return ["ok":true,"kind":kind,"pasteToken":token]
+ return ["ok":true,"kind":kind,"count":items.count,"pasteToken":token]
 }
 func pasteTransfer(_ q:Row,_ pid:pid_t)->Row{
  let board=transferBoard()
@@ -1043,23 +1067,38 @@ func pasteTransfer(_ q:Row,_ pid:pid_t)->Row{
  macKey(pid,9,.maskCommand)
  return ["ok":true]
 }
-func copyReceived(_ url:URL,_ board:NSPasteboard)->Row{
- // Inspect actual data. A picker can provide JPEG data under a HEIC name.
- let hint=UTType(filenameExtension:url.pathExtension)
- guard let source=CGImageSourceCreateWithURL(url as CFURL,nil),
-       let type=CGImageSourceGetType(source),UTType(type as String)?.conforms(to:.image)==true else{
-  if hint?.conforms(to:.image)==true && hint != .svg{return fail("图片无法读取，原文件仍在下载目录")}
-  return putTransfer(board,url as NSURL,"file")
+// A single photo is a bitmap. Multiple selections use one pasteboard item
+// per original, with both file and image representations when available.
+func copyReceived(_ urls:[URL],_ board:NSPasteboard)->Row{
+ guard !urls.isEmpty,urls.count<=512 else{return fail("文件数量无效")}
+ let revision=board.changeCount
+ var items=[NSPasteboardWriting](),images=0
+ let maxPixels=urls.count==1 ? 4096 : min(3072,Int(sqrt(24_000_000.0/Double(urls.count))))
+ for url in urls{
+  guard url.deletingLastPathComponent().lastPathComponent=="掌桌接收",
+        let info=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey]),
+        info.isRegularFile==true,info.isSymbolicLink != true else{return fail("接收的文件已移动")}
+  let item=NSPasteboardItem()
+  let photo:Bool=autoreleasepool{
+   // Detect actual bytes. A picker may supply JPEG data with a HEIC extension.
+   guard let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+         let type=CGImageSourceGetType(source),UTType(type as String)?.conforms(to:.image)==true else{return false}
+   let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
+     kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:maxPixels]
+   guard let image=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else{return false}
+   let bitmap=NSBitmapImageRep(cgImage:image)
+   guard let png=bitmap.representation(using:.png,properties:[:]),item.setData(png,forType:.png) else{return false}
+   if urls.count==1,let tiff=bitmap.tiffRepresentation{item.setData(tiff,forType:.tiff)}
+   return true
+  }
+  if photo{images+=1}
+  if !photo || urls.count>1{
+   guard item.setString(url.absoluteString,forType:.fileURL) else{return fail("文件复制失败")}
+  }
+  items.append(item)
  }
- // Limit the rendered copy, not the original on disk. Apply camera rotation.
- let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
-   kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:4096]
- guard let image=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else{return fail("图片解码失败，原文件仍在下载目录")}
- let bitmap=NSBitmapImageRep(cgImage:image),item=NSPasteboardItem()
- guard let bytes=bitmap.representation(using:.png,properties:[:]),item.setData(bytes,forType:.png)
- else{return fail("图片转换失败，原文件仍在下载目录")}
- if let tiff=bitmap.tiffRepresentation{item.setData(tiff,forType:.tiff)}
- return putTransfer(board,item,"image")
+ guard revision==board.changeCount else{return fail("复制期间 Mac 剪贴板已改变，请重新复制")}
+ return putBatch(board,items,images==items.count ? "image":"file")
 }
 // Only invoked by the paired iOS transfer handler. Never read a file from
 // a path supplied by the phone or implicitly open a received item.
@@ -1081,7 +1120,10 @@ func transferClipboard(_ cmd:String,_ q:Row)->Row{
  if cmd=="macClipboardFile",let path=q["path"] as? String{
   let url=URL(fileURLWithPath:path)
   guard url.deletingLastPathComponent().lastPathComponent=="掌桌接收",FileManager.default.fileExists(atPath:path) else{return fail("接收的文件已移动")}
-  return copyReceived(url,board)
+  return copyReceived([url],board)
+ }
+ if cmd=="macClipboardFiles",let paths=q["paths"] as? [String]{
+  return copyReceived(paths.map{URL(fileURLWithPath:$0)},board)
  }
  guard cmd=="macClipboardWrite",let payload=q["data"] as? String,
        let data=Data(base64Encoded:payload),!data.isEmpty,data.count<=limit else{return fail("剪贴板数据无效")}

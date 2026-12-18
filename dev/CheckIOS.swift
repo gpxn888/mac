@@ -37,7 +37,24 @@ import AVFoundation
             throw Problem("raw clipboard access")
         }catch let e as Problem where e.localizedDescription.contains("403"){}
         try await sender.sendBytes(client,image,name:"photo.heic")
-        let copied=try await client.post(["cmd":"clipboardFile","transfer":sender.receipts[0].id])
+        let firstPhoto=sender.receipts[0].id
+        let other=try await sender.sendBytes(client,image,name:"second.png")
+        let board=NSPasteboard(name:NSPasteboard.Name(ProcessInfo.processInfo.environment["PALM_TEST_BOARD"]!))
+        let twoPhotos=try await sender.copyBatch(client,[other,firstPhoto])
+        guard twoPhotos["kind"] as? String=="image",let photos=board.pasteboardItems,photos.count==2,
+              photos.allSatisfy({$0.data(forType:.png) != nil && $0.string(forType:.string)==nil}) else{throw Problem("batch photos")}
+        let mixed=try await sender.copyBatch(client,[other,receipt.id,firstPhoto])
+        guard mixed["kind"] as? String=="file",let items=board.pasteboardItems,items.count==3,
+              items.compactMap({$0.string(forType:.fileURL).flatMap{URL(string:$0)?.lastPathComponent}})==["second.png","test.bin","photo.heic"],
+              items[0].data(forType:.png) != nil,items[1].data(forType:.png)==nil,items[2].data(forType:.png) != nil else{throw Problem("mixed pasteboard")}
+        let change=board.changeCount
+        do{
+            _=try await sender.copyBatch(client,[other,"unknown"])
+            throw Problem("should reject a partial batch")
+        }catch let e as Problem where e.localizedDescription.contains("传送记录"){}
+        guard change==board.changeCount else{throw Problem("clipboard changed")}
+        print("Transfer ordered photos, mixed files and incomplete batch OK")
+        let copied=try await sender.copyBatch(client,[firstPhoto])
         let reread=try await client.post(["cmd":"clipboardRead"])
         guard let token=copied["pasteToken"] as? String,copied["kind"] as? String=="image",
               reread["kind"] as? String=="image",let png=Data(base64Encoded:reread["data"] as? String ?? ""),
@@ -118,6 +135,18 @@ import AVFoundation
         guard try await client.post(paste)["ok"] as? Bool==true,
               try await client.post(paste)["expired"] as? Bool==true else{throw Problem("paste replay")}
         print("Remote image paste and replay protection OK")
+        try await Task.sleep(nanoseconds:120_000_000)
+        let left=try await sender.sendBytes(client,image,name:"left.png")
+        let note=try await sender.sendBytes(client,Data([1,2,3]),name:"note.bin")
+        let right=try await sender.sendBytes(client,image,name:"right.png")
+        let group=try await sender.copyBatch(client,[left,note,right])
+        guard let groupToken=group["pasteToken"] as? String else{throw Problem("batch token")}
+        var groupPaste=paste
+        groupPaste["pasteToken"]=groupToken
+        guard try await client.post(groupPaste)["ok"] as? Bool==true else{throw Problem("batch paste")}
+        try await Task.sleep(nanoseconds:200_000_000)
+        guard FileManager.default.fileExists(atPath:command+".mixed") else{throw Problem("mixed Cmd-V order")}
+        print("Remote mixed Cmd-V delivered three items in order")
         _=try await client.post(["cmd":"resume","grant":grant])
         do{
             _=try await client.post(["cmd":"touch","id":id,"kind":"type","stamp":stamp,"focus":key,"text":"DO-NOT-REPLAY"])
@@ -137,6 +166,26 @@ import AVFoundation
         let copy=try await client.post(["cmd":"touch","id":id,"kind":"copy","stamp":stamp,"focus":key])
         guard copy["clipboard"] as? String=="Hello" else{throw Problem("round trip")}
         print("Remote tap, typing and copy OK")
+        let pw=try await client.post(["cmd":"touch","id":id,"kind":"tap","x":0.25,"y":0.91,"detectEditor":true,"secureKeyboard":true,"stamp":stamp])
+        guard let secure=pw["focus"] as? String,secure.hasPrefix("secure:") else{throw Problem("secure focus")}
+        let protected:Row=["cmd":"touch","id":id,"stamp":stamp,"focus":secure]
+        for k in ["copy","pasteMac","paste","selectAll"]{
+            do{
+                _=try await client.post(protected.merging(["kind":k]){_,v in v})
+                throw Problem("unexpected protected action")
+            }catch let e as Problem where e.localizedDescription.contains("仅允许键盘输入"){}
+        }
+        for operation in [["kind":"type","text":"Test42x"],["kind":"delete"]]{
+            _=try await client.post(protected.merging(operation){_,v in v})
+            try await Task.sleep(nanoseconds:150_000_000)
+        }
+        guard FileManager.default.fileExists(atPath:command+".secure") else{throw Problem("masked test field did not receive keystrokes")}
+        _=try await client.post(["cmd":"touch","id":id,"kind":"tap","x":0.25,"y":0.11,"detectEditor":true,"stamp":stamp])
+        do{
+            _=try await client.post(protected.merging(["kind":"type","text":"x"]){_,v in v})
+            throw Problem("stale secure focus")
+        }catch let e as Problem where e.localizedDescription.contains("输入位置已改变"){}
+        print("Remote secure typing, deletion, copy refusal and focus change OK")
         client.stop()
         // Resize the same live window across rotations, including the measured
         // compact iPhone canvas. Verify the encoded aspect ratio and hit testing.

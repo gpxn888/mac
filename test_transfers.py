@@ -48,6 +48,20 @@ class TransferTests(unittest.TestCase):
         self.box.reset()
         self.assertIn('error',self.call('clipboardFile',transfer=empty))
 
+    def test_batch_order_and_all_or_nothing(self):
+        keys=[]
+        for i in range(23):
+            key=self.begin(b'',name=f'file{i}.bin')
+            self.finish(key,b'')
+            keys.append(key)
+        result=self.call('clipboardFiles',transfers=keys[::-1],paths=['/tmp/not-mine'])
+        self.assertEqual(result['cmd'],'macClipboardFiles')
+        self.assertEqual(result['paths'],[str(self.root/f'file{i}.bin') for i in reversed(range(len(keys)))])
+        for bad in ([],keys[0],[keys[0]]*2,[None],keys+['absent'],[{}]):
+            self.assertIn('error',self.call('clipboardFiles',transfers=bad))
+        (self.root/'file4.bin').unlink()
+        self.assertIn('error',self.call('clipboardFiles',transfers=keys))
+
     def test_validation(self):
         for name in ['../x','foo/bar','/a','a\\b','a:b','..','.hidden','a\n.txt','a\u202etxt','x'*221]:
             self.assertIn('error',self.call('transferBegin',kind='file',name=name,size=1))

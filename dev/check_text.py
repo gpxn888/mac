@@ -20,7 +20,12 @@ with tempfile.TemporaryDirectory() as tmp:
  let second=NSTextField(frame:NSRect(x:80,y:350,width:640,height:60))
  w.contentView!.addSubview(second)
  let password=NSSecureTextField(frame:NSRect(x:80,y:425,width:640,height:60))
- w.contentView!.addSubview(password)''').replace('print(value=="掌桌 Test" ? "inserted" : value=="掌桌 Tes" ? "deleted" : "unexpected")','print("length",value.count,value=="Hello" ? "match":"")'))
+ w.contentView!.addSubview(password)
+ if let fixture=ProcessInfo.processInfo.environment["PALM_TEST_RECEIPT"]{
+  _=NotificationCenter.default.addObserver(forName:NSControl.textDidChangeNotification,object:password,queue:.main){_ in
+   if password.stringValue=="Test42"{try? "ok".write(toFile:fixture+".window.secure",atomically:true,encoding:.utf8)}
+  }
+ }''').replace('print(value=="掌桌 Test" ? "inserted" : value=="掌桌 Tes" ? "deleted" : "unexpected")','print("length",value.count,value=="Hello" ? "match":"")'))
     if os.getenv('PALM_TEST_BOARD'):
         src.write_text(src.read_text().replace('[.borderless,.resizable]', '[.borderless,.resizable,.miniaturizable]').replace('w.makeKeyAndOrderFront(nil)','''
 let testBoard=NSPasteboard(name:NSPasteboard.Name(ProcessInfo.processInfo.environment["PALM_TEST_BOARD"]!))
@@ -35,6 +40,11 @@ let timer=Timer.scheduledTimer(withTimeInterval:0.04,repeats:true){_ in
 }
 let monitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown){event in
  if event.keyCode==9 && event.modifierFlags.contains(.command){
+  if let items=testBoard.pasteboardItems,items.count==3,
+      items.compactMap({$0.string(forType:.fileURL).flatMap{URL(string:$0)?.lastPathComponent}})==["left.png","note.bin","right.png"],
+      items[0].data(forType:.png) != nil,items[2].data(forType:.png) != nil{
+   try? "ok".write(toFile:command+".mixed",atomically:true,encoding:.utf8)
+  }
   if NSImage(pasteboard:testBoard) != nil,testBoard.string(forType:.string)==nil,testBoard.data(forType:.fileURL)==nil{
    try? "image".write(toFile:ProcessInfo.processInfo.environment["PALM_TEST_RECEIPT"]!,atomically:true,encoding:.utf8)
   }

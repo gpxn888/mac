@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as tmp:
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(path);s.sendall(b'ios!');invite=s.recv(1024)
         time.sleep(.8)
-        sp.run([base/'check']+(['--transfers-only'] if only else [base/'image-pasted']),input=invite+b'\n',check=True,timeout=90)
+        sp.run([base/'check']+(['--transfers-only'] if only else [base/'image-pasted']),input=invite+b'\n',check=True,timeout=90,env=dict(os.environ,PALM_TEST_BOARD=name))
         if fixture:assert (base/'image-pasted').read_text()=='image'
         assert (base/'掌桌接收'/'test.bin').read_bytes()==bytes([255])*260000
     finally:

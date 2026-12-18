@@ -8,7 +8,7 @@ import tempfile
 import time
 import unicodedata
 
-COMMANDS={'transferBegin','transferChunk','transferCancel','transferFinish','clipboardRead','clipboardFile'}
+COMMANDS={'transferBegin','transferChunk','transferCancel','transferFinish','clipboardRead','clipboardFile','clipboardFiles'}
 CHUNK=120*1024
 FILE_LIMIT=512*1024*1024
 CLIP_LIMIT=20*1024*1024
@@ -74,14 +74,22 @@ class Inbox:
             self.active=dict(id=key,kind=kind,name=name,size=size,offset=0,part=part,sink=sink,
                              digest=hashlib.sha256(),expires=time.monotonic()+120)
             return {'transfer':key}
+        if cmd in ('clipboardFile','clipboardFiles'):
+            keys=[q['transfer']] if cmd=='clipboardFile' else q['transfers']
+            if not isinstance(keys,list) or not 1<=len(keys)<=512 or len(set(keys))!=len(keys):
+                raise ValueError()
+            paths=[]
+            for key in keys:
+                if not isinstance(key,str) or key not in self.files:
+                    return {'error':'传送记录已过期，请在 Mac 下载目录中查看'}
+                path,dev,ino,_=self.files[key]
+                if self.root.is_symlink() or not path.is_file() or path.is_symlink():raise ValueError()
+                st=path.stat()
+                if (st.st_dev,st.st_ino)!=(dev,ino):return {'error':'文件已更换，请在 Mac 上确认'}
+                paths.append(str(path))
+            if cmd=='clipboardFile':return rpc({'cmd':'macClipboardFile','path':paths[0]})
+            return rpc({'cmd':'macClipboardFiles','paths':paths})
         key=q['transfer']
-        if cmd=='clipboardFile':
-            if key not in self.files:return {'error':'传送记录已过期，请在 Mac 下载目录中查看'}
-            path,dev,ino,_=self.files[key]
-            if self.root.is_symlink() or not path.is_file() or path.is_symlink():raise ValueError()
-            st=path.stat()
-            if (st.st_dev,st.st_ino)!=(dev,ino):return {'error':'文件已更换，请在 Mac 上确认'}
-            return rpc({'cmd':'macClipboardFile','path':str(path)})
         a=self.active
         if not a or key!=a['id']:return {'error':'传送已过期，请重新发送'}
         if cmd=='transferCancel':
@@ -117,7 +125,7 @@ class Inbox:
                 try:os.link(a['part'],target,follow_symlinks=False)
                 except FileExistsError:continue
                 self.files[key]=(target,st.st_dev,st.st_ino,time.monotonic()+3600)
-                if len(self.files)>20:del self.files[next(iter(self.files))]
+                if len(self.files)>512:del self.files[next(iter(self.files))]
                 return {'ok':True,'name':target.name}
             return {'error':'同名文件太多，请换一个名称'}
         finally:self.cancel()
