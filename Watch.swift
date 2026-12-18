@@ -173,7 +173,16 @@ func scan(_ q:Row)->Row{
    if banner && roots.isEmpty,let b=bounds,b.width<550 && b.height<320{roots=[w]}
    let previousCount=dialogs.count
    for root in roots.prefix(5){
-    if let item=popup(a,root,win,banner){dialogs.append(item)}
+    if var item=popup(a,root,win,banner){
+     // An attached sheet may be its own frontmost CG window. Keep the
+     // parent for watch matching, but route taps to the actual sheet.
+     if let b=rect(root),let n=visible.first(where:{v in
+      guard v["kCGWindowLayer"] as? Int==0,let r=v["kCGWindowBounds"] as? Row,
+            let box=CGRect(dictionaryRepresentation:r as CFDictionary) else{return false}
+      return matches(b,box)
+     })?["kCGWindowNumber"] as? Int{item["targetWindow"]=n}
+     dialogs.append(item)
+    }
    }
    if followed{
     var state=task(w)

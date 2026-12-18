@@ -74,6 +74,11 @@ app.run()"""))
             trigger('ask')
             item=popup()
             assert item and '是否继续测试？' in item['lines']
+            request=dict(cmd='open',id=bid,targetPid=target['pid'],native=True,
+                         targetWindow=item.get('targetWindow',item['window']))
+            result=json.loads(sp.check_output(['./bridge'],input=json.dumps(request)+'\n',text=True))
+            assert 'error' not in result,result
+            print('Open original modal via notification target OK')
             assert not any(b['title'].startswith('com.apple.keylayout.') for b in item['buttons'])
             button=next(b for b in item['buttons'] if b['title']=='拒绝')
             assert scan(press=button['key']).get('ok')

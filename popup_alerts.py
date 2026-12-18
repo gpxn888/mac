@@ -24,7 +24,7 @@ def presentation(d):
     summary = ' · '.join(dict.fromkeys(pieces))[:160] or '请查看原窗口'
     if protected:
         summary = '请在 Mac 上完成安全验证'
-    return dict(id=d['id'],pid=d['pid'],window=d.get('window',0),source=source,
+    return dict(id=d['id'],pid=d['pid'],window=d.get('targetWindow',d.get('window',0)),source=source,
                 summary=summary,system=bool(d.get('system')),protected=protected)
 
 
