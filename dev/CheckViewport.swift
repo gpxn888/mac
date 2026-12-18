@@ -2,6 +2,29 @@ import Foundation
 import CoreGraphics
 @main struct CheckViewport {
     static func main(){
+        for size in [CGSize(width:912,height:420),CGSize(width:844,height:390),
+                     CGSize(width:667,height:375),CGSize(width:912,height:133)]{
+            for leading in [false,true]{
+                let layout=LandscapeLayout(size:size,cutout:size.width>700 ? 67:0,leading:leading)
+                var offset=CGPoint.zero
+                let frame=Viewport.frame(size:layout.surface.size,ratio:16/9,baseHeight:size.height,
+                                         zoom:1,offset:&offset,anchor:nil,editing:false)
+                    .offsetBy(dx:layout.surface.minX,dy:0)
+                precondition(!layout.rail.intersects(frame))
+                precondition(abs(frame.width/frame.height-16/9)<0.001)
+                if size.width==912 && size.height==420{
+                    precondition(abs(frame.height-420)<0.01 && abs(frame.midX-456)<0.01)
+                    print("Landscape 3x",frame.width*3,frame.height*3)
+                }
+            }
+        }
+        for profile in ["usb","lan","direct","remote"]{
+            for q in Quality.allCases{
+                let hd=q.forNotification(profile)
+                precondition(hd == .high || hd == .retina || (hd == .auto && ["usb","lan"].contains(profile)))
+                if q == .retina{precondition(hd == .retina)}
+            }
+        }
         var count=0
         for size in [CGSize(width:393,height:316),CGSize(width:760,height:108),CGSize(width:320,height:214)]{
             for ratio:CGFloat in [0.48,0.8,1.5,2.3]{

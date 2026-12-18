@@ -27,6 +27,32 @@ enum DeviceCheck {
             d.connect(pair,route:.usb)
             for _ in 0..<150 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}
             log("usb=\(d.connected) state=\(d.status)")
+            if CommandLine.arguments.contains("PalmDeskLayout"),d.connected,let client=d.link,
+               let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).first(where:{$0.activationState == .active}){
+                if let sample{await sample.end(nil,dismissalPolicy:.immediate)}
+                let saved=Quality.load(client.profile)
+                let original=scene.interfaceOrientation
+                let event:Row=["id":"test.system","route":UUID().uuidString,"pid":1,"system":true]
+                if let popup=MacPopup(event){d.viewPopup(popup)}
+                for _ in 0..<110 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+                log("noticeHD=\(d.notificationHD && d.desktop && d.ready) preset=\(client.quality.rawValue) encoded=\(d.dimensions)")
+                // Measure the video layer only. Never take screenshots or post Mac input.
+                for orientation:UIInterfaceOrientationMask in [.landscapeRight,.landscapeLeft,.portrait]{
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations:orientation)){_ in log("rotation declined")}
+                    try? await Task.sleep(nanoseconds:1_900_000_000)
+                    if let win=d.canvas.window {
+                        let f=d.canvas.convert(d.canvas.bounds,to:win),size=win.bounds.size
+                        log("screen=\(Int(size.width))x\(Int(size.height)) canvas=\(Int(f.width.rounded()))x\(Int(f.height.rounded())) origin=\(Int(f.minX)),\(Int(f.minY))")
+                    }
+                }
+                d.home();await d.navigation?.value
+                log("restored=\(!d.notificationHD && saved==client.quality && saved==Quality.load(client.profile))")
+                if original.isLandscape{
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations:original == .landscapeLeft ? .landscapeLeft:.landscapeRight))
+                }
+                log("done")
+                return
+            }
             if CommandLine.arguments.contains("PalmDeskPopup"){
                 defer{log("done")}
                 if let sample{await sample.end(nil,dismissalPolicy:.immediate)}

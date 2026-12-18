@@ -45,10 +45,20 @@ struct AppItem:Identifiable {
     @Published var dimensions=""
     @Published var quality=Quality.auto
     @Published var trackpad=UserDefaults.standard.object(forKey:"desktopPad") as? Bool ?? true
-    func applyQuality(_ next:Quality){
+    @Published private(set) var notificationHD=false
+    func setSessionQuality(_ fromNotification:Bool){
+        notificationHD=fromNotification
+        guard let client=link else{return}
+        let preferred=Quality.load(client.profile)
+        applyQuality(fromNotification ? preferred.forNotification(client.profile):preferred,save:false)
+    }
+    func applyQuality(_ next:Quality,save:Bool=true){
         guard let client=link else{return}
         quality=next
-        UserDefaults.standard.set(next.rawValue,forKey:"quality."+client.profile)
+        if save{
+            notificationHD=false
+            UserDefaults.standard.set(next.rawValue,forKey:"quality."+client.profile)
+        }
         if client.quality != next{
             client.quality=next
             client.stop();ready=false
@@ -70,10 +80,11 @@ struct AppItem:Identifiable {
     func blankVideo(){
         link?.stop();ready=false;focus="";layer.flushAndRemoveImage()
     }
-    func showDesktop(){
+    func showDesktop(fromNotification:Bool=false){
+        if desktop && fromNotification{setSessionQuality(true);return}
         guard !desktop,let item=AppItem(["id":"@desktop","name":"Mac 桌面","running":true]) else{return}
         previousApp=active ?? previousApp
-        open(item)
+        open(item,fromNotification:fromNotification)
     }
     func returnFromDesktop(){
         if let app=previousApp{open(app)}else{home()}
@@ -116,7 +127,7 @@ struct AppItem:Identifiable {
     var scrollPending=false
     var motionSerial=0
     func report(_ e:Error){error=e.localizedDescription}
-    func connect(_ pair:Pair,route:Route,restore:Row?=nil){
+    func connect(_ pair:Pair,route:Route,restore:Row?=nil,restoreHD:Bool=false){
         guard !busy else{return}
         busy=true;error="";status="正在连接…"
         Task {
@@ -125,9 +136,9 @@ struct AppItem:Identifiable {
                 if connected{
                     if Notifications.pending{returnToWatch()}
                     else if let restore,let id=restore["id"] as? String{
-                        if id=="@desktop"{showDesktop()}
+                        if id=="@desktop"{showDesktop(fromNotification:restoreHD)}
                         else if let item=apps.first(where:{$0.id==id}),let pid=restore["pid"] as? Int,let win=restore["window"] as? Int{
-                            open(item,focusPID:pid,focusWindow:win)
+                            open(item,focusPID:pid,focusWindow:win,fromNotification:restoreHD)
                         }
                     }
                 }
@@ -183,7 +194,7 @@ struct AppItem:Identifiable {
                     try await list(client)
                 }
                 status=link?.profile=="direct" ? "P2P 直连":(route.remote ? "异地中继":route.rawValue)
-                if let link{applyQuality(Quality.load(link.profile))}
+                setSessionQuality(false)
                 connected=true;if !DeviceCheck.enabled{UserDefaults.standard.set(route.rawValue,forKey:"route");restoreWatch()}
             }catch{
                 disconnect(switching:route == .lan);status="连接失败"
@@ -205,13 +216,14 @@ struct AppItem:Identifiable {
         if link===client{apps=(r["apps"] as? [Row] ?? []).compactMap(AppItem.init)}
     }
     func reset(){
+        if notificationHD{setSessionQuality(false)}
         floating.stop()
         zoom=1;openPending=false;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
         active=nil;ready=false;dimensions="";stamp="";focus="";childWindow=false;menu=false
     }
     func useRelay()->Bool{
         guard let relay=fallback else{return false}
-        iconJob?.cancel();iconJob=nil;link?.close();Direct.stop();link=relay;fallback=nil;applyQuality(Quality.load(relay.profile))
+        iconJob?.cancel();iconJob=nil;link?.close();Direct.stop();link=relay;fallback=nil;setSessionQuality(notificationHD)
         stamp="";ready=false;focus="";status="异地中继";ticket+=1
         return true
     }
@@ -241,10 +253,10 @@ struct AppItem:Identifiable {
             do{try await list(client)}catch{report(error)}
         }
     }
-    func open(_ item:AppItem,focusPID:Int?=nil,focusWindow:Int?=nil){
+    func open(_ item:AppItem,focusPID:Int?=nil,focusWindow:Int?=nil,fromNotification:Bool=false){
         guard let client=link,!busy else{return}
         if item.id != "@desktop"{previousApp=nil}
-        reset();active=item;openPending=true
+        reset();setSessionQuality(fromNotification);active=item;openPending=true
         desktopOffer=false
         let previous=navigation,g=ticket
         navigation=Task{
@@ -300,8 +312,9 @@ struct AppItem:Identifiable {
               UIApplication.shared.applicationState == .active,now-lastRepair>30 else{return false}
         lastRepair=now
         let restore:Row?=desktop ? ["id":"@desktop"]:currentTarget
+        let hd=notificationHD
         disconnect()
-        connect(pair,route:.saved,restore:restore)
+        connect(pair,route:.saved,restore:restore,restoreHD:hd)
         return true
     }
     func watch()async{

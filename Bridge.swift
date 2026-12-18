@@ -760,6 +760,13 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  }
  guard ws.frontmostApplication?.processIdentifier==pid,desktop || canvas(windowsFor(pid),q["originalUI"] as? Bool==true)?.stamp==w.stamp else{return fail("请等待目标窗口回到前台")}
  let kind=q["kind"] as? String ?? ""
+ if desktop && q["native"] as? Bool==true && (kind=="showDesktop" || kind=="allWindows"){
+  let task=Process()
+  task.executableURL=URL(fileURLWithPath:"/System/Applications/Mission Control.app/Contents/MacOS/Mission Control")
+  task.arguments=[kind=="showDesktop" ? "1":"0"]
+  do{try task.run()}catch{return fail("无法打开 Mac 调度中心")}
+  return [:]
+ }
  if kind=="copy",let source=copySource{
   copySource=nil
   guard source.pid==pid,source.stamp==w.stamp,source.expiry>Date(),

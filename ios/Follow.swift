@@ -81,7 +81,8 @@ extension Desk {
         }
         if currentTarget?["pid"] as? Int==pid,currentTarget?["window"] as? Int==win{
             if inPiP{floating.stop()}
-        }else{open(item,focusPID:pid,focusWindow:win)}
+            setSessionQuality(true)
+        }else{open(item,focusPID:pid,focusWindow:win,fromNotification:true)}
     }
     func remember(_ target:Row)->String{
         let defaults=UserDefaults.standard

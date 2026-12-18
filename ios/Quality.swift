@@ -13,6 +13,14 @@ enum Quality:String,CaseIterable,Identifiable {
         case .retina:return "超清 · 2880"
         }
     }
+    // USB and LAN auto already provide the highest cap and higher local bitrate.
+    func forNotification(_ profile:String)->Quality{
+        switch self{
+        case .retina,.high:return self
+        case .auto where profile=="lan" || profile=="usb":return .auto
+        default:return .high
+        }
+    }
     static func load(_ profile:String)->Quality{
         Quality(rawValue:UserDefaults.standard.string(forKey:"quality."+profile) ?? "") ?? .auto
     }

@@ -44,11 +44,11 @@ extension Desk{
         dismissPopup(popup)
         if inPiP{floating.stop()}
         if popup.protected{error="请在 Mac 上完成安全验证";return}
-        if popup.system{showDesktop();return}
+        if popup.system{showDesktop(fromNotification:true);return}
         guard let item=apps.first(where:{$0.id==popup.app}) ??
             AppItem(["id":popup.app,"name":popup.title,"running":true]) else{return}
-        if currentTarget?["pid"] as? Int==popup.pid,currentTarget?["window"] as? Int==popup.window{return}
-        open(item,focusPID:popup.pid,focusWindow:popup.window)
+        if currentTarget?["pid"] as? Int==popup.pid,currentTarget?["window"] as? Int==popup.window{setSessionQuality(true);return}
+        open(item,focusPID:popup.pid,focusWindow:popup.window,fromNotification:true)
     }
     func resolvePopup(_ route:String){
         guard let client=link else{return}

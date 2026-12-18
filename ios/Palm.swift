@@ -11,6 +11,9 @@ struct Home:View{
     @Environment(\.scenePhase) private var phase
     @StateObject private var transfers=Transfers()
     @State private var unlocked=UIApplication.shared.isProtectedDataAvailable
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @State private var railLeading=false
+    @State private var cutout:CGFloat=0
     @State private var sharing=false
     @State private var destination:AttachmentTarget?
     @State private var showingWatch=false
@@ -239,6 +242,7 @@ struct Home:View{
     }
     var qualityMenu:some View{
         Menu{
+            if d.notificationHD{Text("通知高清 · 仅本次窗口")}
             if !d.dimensions.isEmpty{Text("当前 "+d.dimensions+" · "+d.status)}
             Picker("视频长边上限（像素）",selection:Binding(get:{d.quality},set:{d.applyQuality($0)})){
                 ForEach(Quality.allCases){option in Text(option.label).tag(option)}
@@ -246,7 +250,9 @@ struct Home:View{
         }label:{Label("分辨率 · "+d.quality.label,systemImage:"rectangle.expand.vertical")}
     }
     var windowMenu:some View{
-        Menu{
+        Menu{windowActions}label:{Label("更多操作",systemImage:"ellipsis.circle").frame(maxWidth:.infinity,minHeight:44)}
+    }
+    @ViewBuilder var windowActions:some View{
             Button{if d.desktop{d.returnFromDesktop()}else{d.home()}}label:{
                 Label(d.desktop ? "返回应用":"返回首页",systemImage:"chevron.backward")
             }
@@ -266,7 +272,6 @@ struct Home:View{
                 Button(d.autoFit ? "恢复原始窗口":"按手机屏幕适配"){d.autoFit.toggle();d.focus="";d.zoom=1;d.fitKey=""}
             }
             Button("重连"){d.link?.stop();d.ready=false}
-        }label:{Label("更多操作",systemImage:"ellipsis.circle").frame(maxWidth:.infinity,minHeight:44)}
     }
     var followMenu:some View{
         Button{
@@ -279,23 +284,111 @@ struct Home:View{
             }.frame(maxWidth:.infinity,minHeight:44)
         }.accessibilityLabel("窗口关注与灵动岛")
     }
-    var control:some View{
-        VStack(spacing:0){
-            GeometryReader{geo in
-                Surface(desk:d,transferring:sharing)
-                    .onAppear{if d.focus.isEmpty{d.viewport=geo.size}}
-                    .onChange(of:geo.size){size in
-                        if d.focus.isEmpty || size.width != d.viewport.width{d.viewport=size}
+    private func updateEdges(){
+        guard let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).first(where:{$0.activationState == .foregroundActive}),
+              let window=scene.windows.first(where:{$0.isKeyWindow}) else{return}
+        let safe=window.safeAreaInsets
+        cutout=max(safe.left,safe.right)
+        railLeading=cutout>0 && scene.interfaceOrientation == .landscapeLeft
+    }
+    private func resize(_ size:CGSize){
+        if d.focus.isEmpty || size.width != d.viewport.width{d.viewport=size}
+    }
+    var remoteSurface:some View{
+        GeometryReader{geo in
+            Surface(desk:d,transferring:sharing)
+                .onAppear{resize(geo.size)}
+                .onChange(of:geo.size){resize($0)}
+                .onChange(of:d.ticket){_ in resize(geo.size)}
+                .overlay{if !d.ready && d.recovery.isEmpty{ProgressView("正在连接窗口…").modifier(DelayedSpinner())}}
+                .overlay{
+                    if !d.notice.isEmpty{
+                        Text(d.notice).font(.callout).padding(10).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)
                     }
-                    .overlay{if !d.ready && d.recovery.isEmpty{ProgressView("正在连接窗口…").modifier(DelayedSpinner())}}
-                    .overlay{
-                        if !d.notice.isEmpty{
-                            Text(d.notice).font(.callout).padding(10).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)
-                        }
-                    }
+                }
+        }
+    }
+    func railLabel(_ name:String,_ icon:String,_ compact:Bool)->some View{
+        VStack(spacing:6){
+            Image(systemName:icon).font(.system(size:20,weight:.medium))
+            if !compact{
+                Text(name).font(.system(size:12,weight:.medium)).lineLimit(1).minimumScaleFactor(0.85)
             }
-            controls
-        }.toolbar(.hidden,for:.navigationBar).statusBarHidden(d.followed==nil)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            .contentShape(Rectangle()).accessibilityLabel(name)
+    }
+    @ViewBuilder var railActions:some View{
+        windowActions
+        Section("剪贴板与文件"){
+            Button{destination=AttachmentTarget(d);sharing=true}label:{Label("传送",systemImage:"arrow.up.arrow.down")}
+            Button{d.touch("copy")}label:{Label("复制",systemImage:"doc.on.doc")}.disabled(!d.ready || d.secureInput)
+            if let copy=d.macCopy{
+                Button("粘贴"+copy.label){d.pasteMac()}.disabled(!d.ready || d.secureInput)
+                Button("改用手机剪贴板"){d.macCopy=nil}
+            }else{
+                Button("粘贴手机文字"){
+                    if let text=UIPasteboard.general.string{d.touch("paste",["text":text])}
+                }.disabled(!d.ready || d.focus.isEmpty || d.secureInput)
+            }
+        }
+        if d.desktop{
+            if d.followed != nil{Button("窗口关注与灵动岛"){showingWatch=true}}
+            Button("显示桌面"){d.touch("showDesktop")}.disabled(!d.ready)
+            Button("所有窗口"){d.touch("allWindows")}.disabled(!d.ready)
+        }
+    }
+    func rail(_ height:CGFloat)->some View{
+        let short=height<208
+        let compact=height<272
+        return VStack(spacing:0){
+            Menu{railActions}label:{railLabel("操作","slider.horizontal.3",compact)}
+                .buttonStyle(.plain)
+            Button{if d.focus.isEmpty{d.touch("keyboard")}else{d.focus=""}}label:{
+                railLabel(d.focus.isEmpty ? "键盘":"收起",d.focus.isEmpty ? "keyboard":"keyboard.chevron.compact.down",compact)
+            }.disabled(!d.ready && d.focus.isEmpty)
+            if !short{
+                if d.desktop{
+                    Button{d.touch("showDesktop")}label:{railLabel("显示桌面","desktopcomputer",compact)}.disabled(!d.ready)
+                    Button{d.touch("allWindows")}label:{railLabel("所有窗口","rectangle.split.2x2",compact)}.disabled(!d.ready)
+                }else{
+                    Button{destination=AttachmentTarget(d);sharing=true}label:{railLabel("传送","arrow.up.arrow.down",compact)}
+                    Button{
+                        if d.followed==nil{d.startWatch()}
+                        showingWatch=true
+                    }label:{railLabel(d.watchingCurrent ? "已关注":"关注",d.watchingCurrent ? "eye.fill":"eye",compact)}
+                }
+            }
+        }.buttonStyle(.plain).foregroundStyle(Color.white.opacity(0.82))
+            .padding(.vertical,min(12,height*0.035))
+            .background(Color(white:0.045))
+    }
+    var control:some View{
+        let wide=verticalSize == .compact
+        return GeometryReader{geo in
+            if wide{
+                let layout=LandscapeLayout(size:geo.size,cutout:cutout,leading:railLeading)
+                ZStack(alignment:.topLeading){
+                    Color.black
+                    remoteSurface
+                        .frame(width:layout.surface.width,height:layout.surface.height)
+                        .position(x:layout.surface.midX,y:layout.surface.midY)
+                    rail(layout.rail.height)
+                        .frame(width:layout.rail.width,height:layout.rail.height)
+                        .position(x:layout.rail.midX,y:layout.rail.midY)
+                }.environment(\.colorScheme,.dark)
+            }else{
+                VStack(spacing:0){remoteSurface;controls}
+            }
+        }
+        .ignoresSafeArea(.container,edges:wide ? .all:[])
+        .toolbar(.hidden,for:.navigationBar)
+        .statusBarHidden(wide || d.followed==nil)
+        .persistentSystemOverlays(wide ? .hidden:.automatic)
+        .onAppear{updateEdges()}
+        .onChange(of:wide){_ in updateEdges()}
+        .onReceive(NotificationCenter.default.publisher(for:UIDevice.orientationDidChangeNotification)){_ in
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.4){updateEdges()}
+        }
     }
 }
 

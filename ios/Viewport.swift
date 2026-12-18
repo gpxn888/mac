@@ -23,3 +23,20 @@ struct Viewport {
         return CGRect(x:left,y:top,width:width,height:height)
     }
 }
+
+// Reserve the natural side gutters for controls and the camera cutout.
+// On less elongated displays leave as much room as possible for the picture.
+struct LandscapeLayout {
+    let surface:CGRect
+    let rail:CGRect
+    init(size:CGSize,cutout:CGFloat,leading:Bool){
+        let w=max(0,size.width),h=max(0,size.height)
+        let strip=min(w/3,w>=740 ? 74:60)
+        let opposite=min(w/3,max(0,cutout))
+        let symmetric=w>=2*strip+16*h/9
+        let margin=symmetric ? max(strip,opposite):opposite
+        let reserved=symmetric ? margin:strip
+        surface=CGRect(x:leading ? reserved:margin,y:0,width:w-margin-reserved,height:h)
+        rail=CGRect(x:leading ? 0:w-strip,y:0,width:strip,height:h)
+    }
+}
