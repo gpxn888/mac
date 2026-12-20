@@ -83,6 +83,40 @@ class PushTests(unittest.TestCase):
             finally:
                 p.close()
 
+    def test_three_windows_and_atomic_replacement(self):
+        from uuid import uuid4
+        from unittest.mock import Mock
+        from ios_push import Delivery
+        with tempfile.TemporaryDirectory() as tmp:
+            pair=IOSPair(Path(tmp),'pin')
+            p=Push(Path(tmp),pair)
+            p.close()  # Drive delivery explicitly. No network or desktop access.
+            p.web=Mock()
+            p.web.read.return_value={'subscription':True}
+            p.web.notify.return_value=200
+            grant=pair.issue()
+            rows=[dict(target=dict(self.target,window=i),route=str(uuid4())) for i in range(1,5)]
+            def register(group):
+                return p.configure(dict(grant=grant,watches=group))
+            self.assertEqual(register(rows[:3])['count'],3)
+            saved=p.entries
+            self.assertIn('error',register(rows))
+            self.assertIn('error',register([rows[0],rows[0]]))
+            self.assertIs(saved,p.entries)
+            slots=[Delivery() for _ in saved]
+            def tick(*kinds):
+                states=[dict(item[2],state=k,preview=k) for item,k in zip(saved,kinds)]
+                for slot,item,signal in zip(slots,saved,states):
+                    slot.step(p,item,dict(states=states),signal)
+            for _ in range(2):
+                tick('approval','busy','question')
+            tick('busy','idle','question')
+            tick('idle','idle','busy')
+            self.assertEqual([c.args[2] for c in p.web.notify.call_args_list],
+                             [rows[i]['route'] for i in [0,2,1,0]])
+            self.assertEqual(register([rows[0],rows[2]])['count'],2)
+            self.assertEqual([e[2]['window'] for e in p.entries],[1,3])
+
     def test_web_enrollment(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp,patch('web_push.invoke') as call:

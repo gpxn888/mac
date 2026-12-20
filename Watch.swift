@@ -67,14 +67,14 @@ import CryptoKit
 import Cocoa
 import ScreenCaptureKit
 import Vision
-func capture(_ pid:pid_t,_ number:Int)->[String]{
- guard CGPreflightScreenCaptureAccess(),let id=CGWindowID(exactly:number) else{return []}
+func capture(_ pid:pid_t,_ number:Int)->CGImage?{
+ guard CGPreflightScreenCaptureAccess(),let id=CGWindowID(exactly:number) else{return nil}
  let target:SCWindow?=waitResult{done in
   SCShareableContent.getExcludingDesktopWindows(true,onScreenWindowsOnly:true){c,_ in
    done(c?.windows.first{$0.windowID==id && $0.owningApplication?.processID==pid && $0.owningApplication?.bundleIdentifier=="io.github.lee-xeo.claude-cage"})
   }
  }
- guard let target,target.frame.width>=300,target.frame.height>=200 else{return []}
+ guard let target,target.frame.width>=300,target.frame.height>=200 else{return nil}
  let filter=SCContentFilter(desktopIndependentWindow:target)
  let cfg=SCStreamConfiguration()
  cfg.showsCursor=false;cfg.ignoreShadowsSingleWindow=true;cfg.scalesToFit=true
@@ -83,20 +83,24 @@ func capture(_ pid:pid_t,_ number:Int)->[String]{
  let image:CGImage?=waitResult{done in
   SCScreenshotManager.captureImage(contentFilter:filter,configuration:cfg){im,_ in done(im)}
  }
- guard let image else{return []}
+ return image
+}
+func recognize(_ image:CGImage,accurate:Bool)->[String]{
  let req=VNRecognizeTextRequest()
- req.recognitionLevel = .fast
- req.recognitionLanguages=["en-US"]
+ req.recognitionLevel = accurate ? .accurate:.fast
+ req.recognitionLanguages=accurate ? ["zh-Hans","en-US"]:["en-US"]
  req.usesLanguageCorrection=false
- req.regionOfInterest=CGRect(x:0.10,y:0.02,width:0.90,height:target.frame.width>target.frame.height ? 0.74:0.49)
+ req.regionOfInterest=CGRect(x:0.10,y:0.02,width:0.90,height:image.width>image.height ? 0.74:0.49)
  do{try VNImageRequestHandler(cgImage:image).perform([req])}catch{return []}
  return (req.results ?? []).compactMap{$0.topCandidates(1).first?.string.lowercased()}
 }
 
 
 let cageID="io.github.lee-xeo.claude-cage"
-// Only recognize a terminal footer. No terminal text, screenshot or user input
-// leaves this process. The digest is derived from elapsed time or a clock.
+// Only send a state label and an opaque marker, never terminal text or screenshots.
+func signalKey(_ text:String)->String{
+ String(SHA256.hash(data:Data(text.utf8)).prefix(8).map{String(format:"%02x",$0)}.joined())
+}
 func terminalState(_ lines:[String])->Row{
  func match(_ s:String,_ pattern:String)->String?{
   guard let r=s.range(of:pattern,options:.regularExpression) else{return nil}
@@ -105,12 +109,22 @@ func terminalState(_ lines:[String])->Row{
  var answer:Row=["terminal":true,"state":"unknown","preview":"等待终端状态"]
  let tail=lines.suffix(40).map{$0.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)}
  let text=tail.joined(separator:" ")
- if match(text,#"\besc\s+to\s+(interrupt|cancel|stop)\b|按\s*esc\s*中断"#) != nil {
-  answer["state"]="busy";answer["preview"]="终端正在执行任务"
+ let footerText=String(text.suffix(1050))
+ let options=match(footerText,#"\byes\b.{0,260}\bno\b|allow once|don.t ask again|允许一次|仅本次|同意.{0,80}拒绝|确认.{0,80}取消"#) != nil
+ let choose=match(footerText,#"enter to (select|confirm|submit)|回车确认|按回车选择"#) != nil
+ let request=match(footerText,#"(?:do you want to|would you like to) (?:proceed|allow|make|run|execute|continue|apply|edit|create|delete|use|accept|grant)[^?]{0,260}\?|需要授权|是否(?:允许|执行|继续|确认)|请求权限|确认执行"#)
+ let interrupt=match(footerText,#"\besc\s+to\s+(interrupt|stop)\b|按\s*esc\s*中断"#) != nil
+ if !interrupt && ((request != nil && (options || choose)) || (options && choose)){
+  answer["state"]="approval";answer["preview"]="终端等待授权或确认"
+  answer["promptID"]=signalKey(request ?? "approval")
   return answer
  }
- if match(text,#"\bdo you want to (proceed|allow)\?"#) != nil && text.contains("yes") && text.contains("no"){
-  answer["state"]="approval";answer["preview"]="终端等待确认"
+ if !interrupt && choose && (footerText.contains("?") || footerText.contains("？") || footerText.contains("请选择")){
+  answer["state"]="question";answer["preview"]="终端需要你选择或回答"
+  return answer
+ }
+ if interrupt || match(footerText,#"\besc\s+to\s+cancel\b"#) != nil {
+  answer["state"]="busy";answer["preview"]="终端正在执行任务"
   return answer
  }
  let footer=String(text.suffix(1300))
@@ -125,15 +139,66 @@ func terminalState(_ lines:[String])->Row{
  answer["completion"]=String(SHA256.hash(data:Data(key.utf8)).prefix(8).map{String(format:"%02x",$0)}.joined())
  return answer
 }
-var lastTerminal:(pid:pid_t,window:Int,time:Double,state:Row)?
-func terminal(_ pid:pid_t,_ win:Int)->Row{
- let now=ProcessInfo.processInfo.systemUptime
- if let c=lastTerminal,c.pid==pid,c.window==win,now-c.time<1.7{return c.state}
- let state=terminalState(capture(pid,win))
- lastTerminal=(pid,win,now,state)
- return state
+// Vision may need seconds to warm up the Chinese model. Keep at most one
+// request per window in flight, and discard results for changed footers.
+final class PromptReader: @unchecked Sendable {
+ private let lock=NSLock()
+ private var running=Set<String>()
+ private var finished=[String:(String,Double,Row)]()
+ private let queue=DispatchQueue(label:"palmdesk.prompts",qos:.utility)
+ func signal(_ image:CGImage,key:String,marker:String)->Row?{
+  lock.lock();defer{lock.unlock()}
+  let now=ProcessInfo.processInfo.systemUptime
+  finished=finished.filter{now-$0.value.1<6}
+  if let (stamp,_,row)=finished[key],stamp==marker{return row}
+  guard running.count<3,running.insert(key).inserted else{return nil}
+  queue.async{
+   autoreleasepool{
+    let row=terminalState(recognize(image,accurate:true))
+    self.lock.lock();defer{self.lock.unlock()}
+    self.finished[key]=(marker,now,row)
+    self.running.remove(key)
+   }
+  }
+  return nil
+ }
 }
-
+let promptReader=PromptReader()
+// ScreenCaptureKit itself can stall when a window is between screens.
+// Return the last recent sample while refreshing in the background.
+final class TerminalSampler: @unchecked Sendable {
+ private let lock=NSLock()
+ private var running=Set<String>()
+ private var samples=[String:(Double,Row)]()
+ private let queue=DispatchQueue(label:"palmdesk.terminal",qos:.utility,attributes:.concurrent)
+ func read(_ pid:pid_t,_ win:Int)->Row{
+  let key="\(pid):\(win)"
+  let now=ProcessInfo.processInfo.systemUptime
+  lock.lock();defer{lock.unlock()}
+  samples=samples.filter{now-$0.value.0<7}
+  let previous=samples[key]?.1 ?? terminalState([])
+  if let (when,_)=samples[key],now-when<1.25{return previous}
+  guard running.count<3,running.insert(key).inserted else{return previous}
+  queue.async{
+   autoreleasepool{
+    var state=terminalState([])
+    if let image=capture(pid,win){
+     let lines=recognize(image,accurate:false)
+     state=terminalState(lines)
+     if state["state"] as? String=="unknown",
+        let more=promptReader.signal(image,key:key,marker:signalKey(lines.suffix(12).joined(separator:" "))){
+      state=more
+     }
+    }
+    self.lock.lock();defer{self.lock.unlock()}
+    self.samples[key]=(now,state)
+    self.running.remove(key)
+   }
+  }
+  return previous
+ }
+}
+let terminalSampler=TerminalSampler()
 
 struct CloseAction{
  let root:AX,element:AX,action:String
@@ -227,13 +292,20 @@ func popup(_ a:NSRunningApplication,_ root:AX,_ win:Int,_ banner:Bool)->Row?{
  }
  return ["event":identity,"closable":closers[identity] != nil,"source":a.localizedName ?? "Mac","id":id,"pid":pid,"window":win,"title":title,"lines":lines,"buttons":buttons,"system":a.activationPolicy != .regular || systemIDs.contains(id),"banner":banner,"protected":protectedIDs.contains(id),"modal":readAX(root,"AXModal") as? Bool==true || text(root,"AXSubrole").contains("Dialog")]
 }
-func task(_ window:AX)->Row{
+func permissionButton(_ label:String,_ identifier:String)->Bool{
+ ["批准","批准一次","同意","授权","允许","允许一次","始终允许","允许本次","仅允许一次","本次允许","允许此次","确认执行","确认","继续执行","同意并继续","批准并运行","确认并运行","approve","allow","allow once","always allow","accept changes","approve once","allow this time","accept and run","confirm","authorize","run command","yes, proceed"].contains(label)
+ || ["approve-button","allow-once","confirm-button","permission-allow"].contains(identifier)
+}
+func task(_ window:AX,_ id:String)->Row{
+ let chat=["com.openai.codex","com.openai.chat","com.deepseek.dsh"].contains(id)
+ var composer=false,progress=false,approveKey=""
+
  var busy=false,approval=false,question=false,done=false,found=false
  var sample=[String](),original=[String](),prompt=""
  let until=ProcessInfo.processInfo.systemUptime+0.24
  walk(window,700,until){x,r in
   if text(x,"AXSubrole").contains("Dialog") || r=="AXSheet"{return false}
-  if r=="AXProgressIndicator"{busy=true;found=true}
+  if r=="AXProgressIndicator"{progress=true;found=true}
   if r=="AXButton",["stop-button","stop-generating","stop-streaming","composer-stop-button"].contains(text(x,"AXIdentifier").lowercased()){busy=true;found=true}
   guard r=="AXButton" || r=="AXStaticText" || r=="AXHeading" else{return true}
   let value=r=="AXButton" ? buttonName(x):text(x,"AXValue")
@@ -243,7 +315,12 @@ func task(_ window:AX)->Row{
   found=true
   if r=="AXButton"{
    if ["stop","stop generating","stop streaming","stop response","stop processing","interrupt","停止","停止生成","停止回答","停止响应","停止输出","中断"].contains(t){busy=true}
-   if ["批准","允许一次","始终允许","允许本次","approve","allow once","accept changes","approve once","allow this time"].contains(t){approval=true}
+   if ["发送","发送消息","听写","send","send message","dictate","提交"].contains(t) ||
+      (id=="com.deepseek.dsh" && (t.contains("语音对话") || t.contains("voice chat"))){composer=true}
+   if readAX(x,"AXEnabled") as? Bool != false && permissionButton(t,text(x,"AXIdentifier").lowercased()){
+    approval=true
+    if approveKey.isEmpty{approveKey=String(CFHash(x))}
+   }
    if ["重新生成","重新回答","regenerate","retry response"].contains(t){done=true}
   }else if sample.count<14{
    sample.append(String(t.suffix(240)))
@@ -252,16 +329,25 @@ func task(_ window:AX)->Row{
    }
    if ["正在生成","正在思考","思考中","thinking","working","generating"].contains(t.trimmingCharacters(in:CharacterSet(charactersIn:"…."))){busy=true}
    if ["本轮回复完成","任务已完成","response complete","task completed"].contains(t){done=true}
-   if ["需要审批","等待批准","是否允许","需要你的确认","approval required","waiting for approval"].contains(where:t.hasPrefix){approval=true;if prompt.isEmpty{prompt=String(raw.prefix(2400))}}
-   if ["需要补充信息","等待你的回答","请补充","请选择","请告诉我","请提供","waiting for input","please provide","which option"].contains(where:t.hasPrefix) || (sample.count<=2 && (t.hasSuffix("？") || t.hasSuffix("?"))){question=true;if prompt.isEmpty{prompt=String(raw.prefix(2400))}}
+   if ["需要审批","等待批准","是否允许","需要你的确认","需要授权","等待授权","请求授权","是否执行以下命令","请确认执行","等待确认","approval required","waiting for approval","permission required","do you want to allow","do you want to run","would you like to run"].contains(where:t.hasPrefix){approval=true;if prompt.isEmpty{prompt=String(raw.prefix(2400))}}
+   if ["需要补充信息","等待你的回答","请补充","请选择","请告诉我","请提供","waiting for input","please provide","which option"].contains(where:t.hasPrefix) || (!chat && sample.count<=2 && (t.hasSuffix("？") || t.hasSuffix("?"))){question=true;if prompt.isEmpty{prompt=String(raw.prefix(2400))}}
   }
   return true
  }
- let state=approval ? "approval":busy ? "busy":question ? "question":done ? "done":found ? "idle":"unknown"
+ if !chat && progress{busy=true}
+ // Old messages can retain retry buttons while the next turn is running.
+ // A partial accessibility scan with no composer must not imply completion.
+ let idle=chat ? (composer ? "idle":"unknown"):(done ? "done":found ? "idle":"unknown")
+ let state=approval ? "approval":question ? "question":busy ? "busy":idle
  // Retain original casing and line breaks. Never collect text from an editor.
  let body=original.first(where:{$0.count>=12}) ?? original.first ?? ""
  let preview=state=="question" || state=="approval" ? (prompt.isEmpty ? body:prompt):body
- return ["state":state,"revision":String(sample.hashValue),"preview":preview]
+ var signal:Row=["state":state,"revision":String(sample.hashValue),"preview":preview]
+ if approval || question{
+  signal["promptID"]=signalKey(prompt.isEmpty ? approveKey:prompt)
+  if prompt.isEmpty{signal["preview"]=approval ? "需要授权或确认":"需要回答"}
+ }
+ return signal
 }
 func scan(_ q:Row)->Row{
  actions.removeAll();closers.removeAll()
@@ -276,6 +362,7 @@ func scan(_ q:Row)->Row{
  var dialogs=[Row](),states=[Row]()
  let start=ProcessInfo.processInfo.systemUptime
  func rank(_ a:NSRunningApplication)->Int{
+  if wanted.contains(where:{$0["pid"] as? Int32==a.processIdentifier}){return -1}
   if a.processIdentifier==front{return 0}
   if systemIDs.contains(a.bundleIdentifier ?? ""){return 1}
   if wanted.contains(where:{$0["pid"] as? Int32==a.processIdentifier}) || a.bundleIdentifier==active{return 2}
@@ -284,7 +371,7 @@ func scan(_ q:Row)->Row{
  let sorted=all.sorted{rank($0)<rank($1)}
  for a in sorted{
   guard let id=a.bundleIdentifier,let visible=byPid[a.processIdentifier],a.activationPolicy == .regular || systemIDs.contains(id) || a.processIdentifier==front else{continue}
-  if ProcessInfo.processInfo.systemUptime-start>1.15{break}
+  if rank(a)>=0 && ProcessInfo.processInfo.systemUptime-start>1.15{break}
   let wlist=wanted.filter{$0["id"] as? String==id && $0["pid"] as? Int32==a.processIdentifier}
   let app=AXUIElementCreateApplication(a.processIdentifier)
   AXUIElementSetMessagingTimeout(app,0.09)
@@ -324,10 +411,18 @@ func scan(_ q:Row)->Row{
     }
    }
    if followed{
-    var state=id==cageID && q["terminalSignals"] as? Bool==true ? terminal(a.processIdentifier,win):task(w)
+    var state:Row=id==cageID ? ["terminal":true,"state":"unknown"]:task(w,id)
     state["id"]=id;state["pid"]=a.processIdentifier;state["window"]=win
-    if dialogs.count>previousCount{state["state"]="approval"}
+    if dialogs.count>previousCount{state["state"]="approval";state["promptID"]=dialogs[previousCount]["event"];state["preview"]="请查看窗口中的提示"}
     states.append(state)
+   }
+  }
+ }
+ // Capture after AX scans so cold-start OCR cannot starve other windows.
+ if q["terminalSignals"] as? Bool==true{
+  for i in states.indices where states[i]["id"] as? String==cageID && states[i]["state"] as? String=="unknown"{
+   if let pid=states[i]["pid"] as? Int32,let win=states[i]["window"] as? Int{
+    states[i].merge(terminalSampler.read(pid,win)){_,new in new}
    }
   }
  }

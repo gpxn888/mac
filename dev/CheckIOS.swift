@@ -230,7 +230,7 @@ import AVFoundation
             throw Problem("Unexpected mutation retry")
         }catch let e as Problem where e.localizedDescription.contains("连接已恢复"){}
         try await Task.sleep(nanoseconds:100_000_000)
-        _=try await client.post(["cmd":"touch","id":id,"kind":"type","stamp":stamp,"focus":key,"text":"Hello"])
+        _=try await client.post(["cmd":"touch","id":id,"kind":"type","stamp":stamp,"focus":key,"text":"Hello连续中文输入检查一下🚀第2段没有丢失"])
         try await Task.sleep(nanoseconds:150_000_000)
         let geometry=try await client.post(["cmd":"live","id":id,"editor":key])
         guard let x=geometry["anchorX"] as? Double,let y=geometry["anchorY"] as? Double,
@@ -241,7 +241,7 @@ import AVFoundation
         _=try await client.post(["cmd":"touch","id":id,"kind":"selectAll","stamp":stamp,"focus":key])
         try await Task.sleep(nanoseconds:150_000_000)
         let copy=try await client.post(["cmd":"touch","id":id,"kind":"copy","stamp":stamp,"focus":key])
-        guard copy["clipboard"] as? String=="Hello" else{throw Problem("round trip")}
+        guard copy["clipboard"] as? String=="Hello连续中文输入检查一下🚀第2段没有丢失" else{throw Problem("round trip")}
         print("Remote tap, typing and copy OK")
         let pw=try await client.post(["cmd":"touch","id":id,"kind":"tap","x":0.25,"y":0.91,"detectEditor":true,"secureKeyboard":true,"stamp":stamp])
         guard let secure=pw["focus"] as? String,secure.hasPrefix("secure:") else{throw Problem("secure focus")}

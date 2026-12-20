@@ -28,6 +28,15 @@ for text in ["todo: done", "done", "churned for 1m", "recap: summary","turn off 
  precondition(terminalState([text])["state"] as? String=="unknown")
 }
 precondition(terminalState(["churned for 2m · done 8:00","recap: ...","esc to interrupt"])["state"] as? String=="busy")
+for rows in [["Do you want to proceed?", "1. Yes", "2. No", "Esc to cancel"],
+             ["是否允许执行？", "允许一次", "拒绝"],["Allow once","Enter to confirm","Esc to cancel"]]{
+ let signal=terminalState(rows)
+ precondition(signal["state"] as? String=="approval" && signal["promptID"] != nil)
+}
+precondition(terminalState(["Which option?", "Enter to select", "Esc to cancel"])["state"] as? String=="question")
+precondition(terminalState(["Do you want to proceed?", "Yes No", "Esc to interrupt"])["state"] as? String=="busy")
+precondition(permissionButton("确认执行","") && permissionButton("allow once","") && permissionButton("","approve-button"))
+precondition(!permissionButton("完全权限","") && !permissionButton("停止环境",""))
 precondition(isClose("关闭") && !isClose("允许") && !isClose("拒绝") && !isClose("关闭全部"))
 print("signals OK");fflush(stdout)
 while let line=readLine()'''+source.split('while let line=readLine()')[1])

@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory() as tmp:
         sp.run(['swiftc',base/'Stream.swift','-o',base/'stream'],check=True)
     # Only the transfer API uses this private board. Normal remote Cmd-C
     # still needs to share a pasteboard with the disposable text app.
-    bridge=Path('Bridge.swift').read_text()
+    bridge=Path('Bridge.swift').read_text().replace('a.bundleIdentifier=="io.github.lee-xeo.claude-cage"', 'a.bundleIdentifier=="test.palm.text"')
     key='func transferBoard()->NSPasteboard{NSPasteboard.general}'
     assert key in bridge
     name='PalmTest-'+base.name

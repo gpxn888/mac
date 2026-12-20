@@ -851,8 +851,24 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
        let bounds=axBox(win as! AX),matchesCanvas(bounds,w,pid,desktop,q["originalUI"] as? Bool==true),
        let focus=get(ax,"AXFocusedUIElement"),CFEqual(focus as CFTypeRef,field),
        ws.frontmostApplication?.processIdentifier==pid else{return fail("焦点已改变，请重新点选输入框")}
- // A terminal consumes DOM input events. AXSelectedText can report success
- // without triggering one. Send a single Unicode key event pair instead.
+ // Terminal web views may consume only the first character in each key event.
+ // Preserve IME commits and composed characters, without touching the clipboard.
+ if !secureCommit && kind=="type" && a.bundleIdentifier=="io.github.lee-xeo.claude-cage"{
+  for character in text{
+   guard ws.frontmostApplication?.processIdentifier==pid,let current=get(ax,"AXFocusedUIElement"),
+         CFEqual(current as CFTypeRef,field) else{return fail("焦点已改变，输入已停止，请检查已输入的内容")}
+   let units=Array(String(character).utf16)
+   guard let down=CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:true),
+         let up=CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:false) else{return fail("无法继续输入")}
+   for ev in [down,up]{
+    ev.flags=[]
+    ev.keyboardSetUnicodeString(stringLength:units.count,unicodeString:units)
+    ev.postToPid(pid)
+   }
+   usleep(3000)
+  }
+  return [:]
+ }
  if !secureCommit && kind=="type" && q["keyEvents"] as? Bool != true && caretLine(field)==nil{
     var writable=DarwinBoolean(false)
     if AXUIElementIsAttributeSettable(field,kAXSelectedTextAttribute as CFString,&writable) == .success,writable.boolValue{
@@ -1160,6 +1176,15 @@ func run(_ q:Row)->Row{
  if let cmd=q["cmd"] as? String,cmd.hasPrefix("macClipboard"){return transferClipboard(cmd,q)}
  if q["cmd"] as? String=="open"{copySource=nil;inputFocus=nil;windowRecovery=WindowRecovery()}
  if let cmd=q["cmd"] as? String,["frame","touch","cycle","live"].contains(cmd){return mirror(q)}
+ if q["cmd"] as? String=="watchWindows",q["native"] as? Bool==true,let id=q["id"] as? String,catalog[id] != nil{
+  var rows=[Row]()
+  for app in NSRunningApplication.runningApplications(withBundleIdentifier:id) where app.activationPolicy == .regular && !app.isTerminated{
+   for window in windowsFor(app.processIdentifier) where window.rect.width>=220 && window.rect.height>=140{
+    rows.append(["id":id,"pid":app.processIdentifier,"window":window.number,"name":app.localizedName ?? id])
+   }
+  }
+  return ["windows":rows]
+ }
  if q["cmd"] as? String=="appState",q["native"] as? Bool==true,let id=q["id"] as? String,catalog[id] != nil{
   let a=NSRunningApplication.runningApplications(withBundleIdentifier:id).first{$0.activationPolicy == .regular && !$0.isTerminated}
   return ["running":a != nil,"pid":a?.processIdentifier ?? 0]

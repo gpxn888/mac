@@ -168,6 +168,10 @@ class Handler(BaseHTTPRequestHandler):
     result=push.web.configure(q)
     if 'error' not in result and q.get('action') in ('bind','remove','popups','test'):push.popups.reset()
     return self.reply(result)
+   if native and secure and cmd=='watchWindows':
+    with lock:
+     if identify(auth)!='ios':return self.reply({},401)
+     return self.reply(rpc(dict(cmd='watchWindows',native=True,id=q.get('id'))))
    if native and secure and push and cmd=='dismissPopup':
     with lock:
      if identify(auth)!='ios':return self.reply({},401)
