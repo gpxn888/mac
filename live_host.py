@@ -209,6 +209,8 @@ class LiveHost:
         args=['./stream',str(d['pid']),str(d['window']),*map(str,limits)]
         if d['pid'] and q.get('originalUI') is True:
             args.append('--app-ui')
+        if not d['pid'] and q.get('originalUI') is True and q.get('audio') is True:
+            args.append('--audio')
         if q.get('heartbeat') is True:
             args.append('--heartbeat')
         if q.get('quality') in ('low','standard') or (q.get('quality')=='auto' and q.get('profile')=='remote'):

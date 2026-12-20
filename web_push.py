@@ -84,6 +84,8 @@ class WebAlerts:
         title=name if row.get('preview') else '掌桌提醒'
         if popup_owner and row.get('preview'):title='掌桌提醒 · '+name[:48]
         body=content['preview'] if row.get('preview') else ('轻点查看 Mac 上的提示' if popup_owner else '请打开掌桌查看关注窗口')
+        if not row.get('preview'):
+            body={'需要授权':'轻点进入高清桌面，查看授权请求','需要回答':'轻点返回原窗口回答问题','需要确认':'轻点返回原窗口确认操作','已完成':'本轮已结束，轻点查看结果','需要处理':'Mac 有待处理的弹窗，轻点查看'}.get(content['state'],body)
         try:
             code=invoke([],dict(row,route=route,title=title+' · '+content['state'],body=body))
             return 200 if code in (201,202) else code

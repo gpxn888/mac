@@ -340,7 +340,7 @@ struct AppItem:Identifiable {
         favorites=UserDefaults.standard.stringArray(forKey:"pins."+host) ?? []
         recentKeys=UserDefaults.standard.stringArray(forKey:"recent."+host) ?? []
         async let disk=iconCache.read(host)
-        let r=try await client.post(["cmd":"apps","keepWindow":true,"compactIcons":true,"instances":true,"deferIcons":true,
+        let r=try await client.post(["cmd":"apps","compactIcons":true,"instances":true,"deferIcons":true,
                                      "keepWindow":active != nil,"cachedIcons":Array(icons.keys)])
         let cache=await disk
         guard link===client else{return}

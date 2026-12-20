@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as tmp:
     watch=base/'main.swift'
     source=Path('Watch.swift').read_text()
     fixture_id='test.palm.dismiss'
-    source=source.replace('let systemIDs:Set<String>=[','let systemIDs:Set<String>=["test.palm.dismiss",',1)
+    source=source.replace('let systemIDs:Set<String>=agentIDs.union([','let systemIDs:Set<String>=agentIDs.union(["test.palm.dismiss",',1)
     # No real notification is eligible for the integration check.
     source=source.replace('for a in sorted{','for a in sorted where a.bundleIdentifier=="test.palm.dismiss"{',1)
     watch.write_text(source.split('while let line=readLine()')[0]+'''
@@ -82,12 +82,21 @@ while let line=readLine()'''+source.split('while let line=readLine()')[1])
                                   'print(r == .alertFirstButtonReturn ? "wrong":"closed");fflush(stdout)')
                          .replace('w.makeKeyAndOrderFront(nil)','w.orderBack(nil)')
                          .replace(';app.run()', ';t.ask();app.run()'))
+        if '--permission' in sys.argv:
+            watch.write_text(watch.read_text().replace('withTitle:"允许"', 'withTitle:"打开系统设置"')
+                             .replace('withTitle:"关闭"', 'withTitle:"拒绝"'))
         sp.run(['swiftc',watch,'-o',exe],check=True)
         child=sp.Popen([exe],stdout=sp.PIPE,text=True)
         for _ in range(25):
             time.sleep(.12)
             item=current()
             if item:break
+        if '--permission' in sys.argv:
+            assert item and item['protected'] and item['system'],item
+            assert not item['closable'] and not item['buttons']
+            assert '高清桌面' in item['lines'][0]
+            print('Permission sheet routed to desktop without any remote AX actions')
+            sys.exit(0)
         assert item and item['system'] and item['closable'],item
         key=item['event']
         assert 'error' in call(_closeNotification='stale')

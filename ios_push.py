@@ -131,7 +131,7 @@ class Push:
 
     def scan_popups(self):
         # Neither a slow push endpoint nor an ActivityKit update can block detection.
-        while not self.stop.wait(1.1):
+        while not self.stop.wait(0.65):
             if not self.popups.enabled() or time.monotonic()-self.popups.foreground<1.2:continue
             try:
                 digest=self.pair.active_digest()
@@ -156,7 +156,7 @@ class Push:
 
     def run(self):
         slots={}
-        while not self.stop.wait(2):
+        while not self.stop.wait(0.75 if self.entries else 2):
             batch=self.entries
             if not batch:
                 slots={};self.terminal={}
@@ -171,7 +171,7 @@ class Push:
             if not active:continue
             targets=[entry[2] for entry in active]
             try:
-                scan=self.call('scanner','./watcher',dict(watch=targets,active=targets[0]['id'],terminalSignals=True))
+                scan=self.call('scanner','./watcher',dict(watch=targets,active=targets[0]['id'],terminalSignals=True,watchOnly=True))
             except (ValueError,OSError):
                 self.failure=-1
                 continue
@@ -191,6 +191,7 @@ class Push:
                 elif route in self.terminal and self.terminal[route][0]==target:cache[route]=self.terminal[route]
                 if not signal and not any(d.get('pid')==target['pid'] and d.get('window')==target['window'] for d in scan.get('dialogs',[])):
                     continue
+                if route in cache:self.terminal[route]=cache[route]
                 try:slot.step(self,item,scan,signal)
                 except (OSError,ValueError):slot.error=-1
             slots=fresh

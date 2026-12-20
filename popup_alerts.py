@@ -15,6 +15,12 @@ def presentation(d):
     # Emoji grids, input-source palettes and open/save sidebars are not alerts.
     if d.get('banner') and any('掌桌提醒' in s for s in [d.get('title','')]+lines):
         return None  # Never push a mirrored copy of our own notification.
+    labels={b.strip().casefold() for b in buttons}
+    if not protected and not d.get('banner') and labels & {'取消','cancel'} and labels & {'打开','open','存储','保存','save','选择','choose','选取','select','上传','upload'}:
+        if not labels & {'覆盖','替换','replace','删除','delete','允许','拒绝','deny','allow','不允许'} and (
+                not lines or 'openandsavepanel' in d['id'].lower() or
+                set(lines) & {'位置','Locations','标签','Tags','iCloud Drive','iCloud云盘','新建文件夹','New Folder'}):
+            return None
     if not (protected or d.get('banner')):
         if not buttons and (not important or not lines or len(lines)>5):
             return None
@@ -25,9 +31,11 @@ def presentation(d):
     pieces = ([title] if title and title!=source else [])+lines
     summary = ' · '.join(dict.fromkeys(pieces))[:160] or '请查看原窗口'
     if protected:
-        summary = '请在 Mac 上完成安全验证'
+        source='Mac 系统授权'
+        topic='屏幕录制' if title.lower() in ('录屏','屏幕录制','screen recording') else '系统授权'
+        summary=topic+'请求，轻点进入高清桌面确认或拒绝'
     return dict(id=d['id'],pid=d['pid'],window=d.get('targetWindow',d.get('window',0)),source=source,
-                summary=summary,important=important,system=bool(d.get('system')),protected=protected)
+                summary=summary,important=important,system=protected or bool(d.get('system')),protected=protected)
 
 
 class PopupAlerts:
@@ -127,7 +135,7 @@ class PopupAlerts:
             event=row['pending']
             self.next_send=now+(0.6 if event['important'] else 2)
         if not self.enabled() or digest!=self.web.pair.active_digest():return
-        status=self.web.notify(event['source'],dict(state='需要处理' if event['important'] else '有新弹窗',preview=event['summary']),
+        status=self.web.notify(event['source'],dict(state='需要授权' if event['protected'] else '需要处理' if event['important'] else '有新弹窗',preview=event['summary']),
                                event['route'],popup_owner=digest)
         with self.lock:
             if digest!=self.digest:return

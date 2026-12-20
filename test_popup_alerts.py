@@ -113,3 +113,18 @@ class PopupTests(unittest.TestCase):
         self.web.read.return_value={'subscription':True,'popups':False}
         self.send(101)
         self.web.notify.assert_not_called()
+
+class SystemPromptTests(unittest.TestCase):
+    def test_recording_permission_opens_desktop_without_exposing_text(self):
+        row=presentation(dict(id='com.apple.UserNotificationCenter',pid=8,window=0,protected=True,
+            title='录屏',lines=['private app name'],buttons=[dict(title='打开系统设置'),dict(title='拒绝')]))
+        self.assertTrue(row['important'] and row['system'] and row['protected'])
+        self.assertIn('高清桌面',row['summary'])
+        self.assertNotIn('private',str(row))
+
+    def test_ignore_file_picker_but_keep_confirmation(self):
+        panel=dict(id='com.apple.appkit.xpc.openAndSavePanelService',pid=7,window=44,alert=True,
+                   buttons=[dict(title='打开'),dict(title='取消')],lines=['位置','下载'])
+        self.assertIsNone(presentation(panel))
+        panel['buttons'][0]['title']='替换'
+        self.assertTrue(presentation(panel)['important'])

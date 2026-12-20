@@ -21,6 +21,7 @@ class PushTests(unittest.TestCase):
         target=dict(self.target,id='io.github.lee-xeo.claude-cage')
         p=object.__new__(Push)
         p.current=(1000,'pair',target,['web',''],'Cage','route')
+        p.terminal={}
         p.pair=Mock()
         p.pair.active_digest.return_value='pair'
         p.popups=Mock()
@@ -34,7 +35,7 @@ class PushTests(unittest.TestCase):
         p.call=Mock(side_effect=map(event,seq))
         clock=[0]
         def tick(seconds):
-            clock[0]+=seconds
+            clock[0]+=2  # Simulated observation times, independent of scanner cadence.
             return clock[0]>len(seq)*2
         p.stop.wait.side_effect=tick
         with patch("ios_push.time.monotonic",side_effect=lambda:clock[0]):

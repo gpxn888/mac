@@ -8,6 +8,7 @@ func word(_ n:Int)->Data{
  return Data(bytes:&v,count:4)
 }
 let startCode=word(1)
+let wantsAudio=CommandLine.arguments.contains("--audio")
 let adaptive=CommandLine.arguments.contains("--adaptive")
 let wantsHEVC=CommandLine.arguments.contains("--hevc")
 // A still ScreenCaptureKit window can go indefinitely without a frame.
@@ -98,6 +99,7 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
    if #available(macOS 14.2,*){cfg.includeChildWindows=true}
   }
   let scale=min(CGFloat(filter.pointPixelScale),CGFloat(maxSide)/max(frame.width,frame.height))
+  if wantsAudio{cfg.capturesAudio=true;cfg.sampleRate=24000;cfg.channelCount=1}
   cfg.width=max(16,Int(frame.width*scale)/2*2)
   cfg.height=max(16,Int(frame.height*scale)/2*2)
   cfg.pixelFormat=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
@@ -131,11 +133,26 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
   }
   let capture=SCStream(filter:filter,configuration:cfg,delegate:self)
   stream=capture
-  do{try capture.addStreamOutput(self,type:.screen,sampleHandlerQueue:queue)}catch{exit(6)}
+  do{
+   if wantsAudio{try capture.addStreamOutput(self,type:.audio,sampleHandlerQueue:queue)}
+   try capture.addStreamOutput(self,type:.screen,sampleHandlerQueue:queue)}catch{exit(6)}
   capture.startCapture{err in if err != nil{exit(7)}}
  }
  func stream(_ stream:SCStream,didStopWithError error:Error){exit(8)}
  func stream(_ stream:SCStream,didOutputSampleBuffer s:CMSampleBuffer,of type:SCStreamOutputType){
+  if type == .audio{
+   guard wantsAudio,let fmt=s.formatDescription,let info=CMAudioFormatDescriptionGetStreamBasicDescription(fmt)?.pointee,
+         info.mFormatID==kAudioFormatLinearPCM,info.mSampleRate==24000,info.mChannelsPerFrame==1,
+         info.mBitsPerChannel==32,info.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+         let block=s.dataBuffer,s.numSamples>0,s.numSamples<=32768 else{return}
+   var samples=[Float](repeating:0,count:s.numSamples)
+   let result=samples.withUnsafeMutableBytes{CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:$0.count,destination:$0.baseAddress!)}
+   guard result==noErr else{return}
+   let pcm=samples.map{Int16(max(-1,min(1,$0))*32767).littleEndian}
+   let bytes=pcm.withUnsafeBytes{Data($0)}
+   sendRecord(word(0x80000000+bytes.count)+bytes)
+   return
+  }
   guard let image=s.imageBuffer,let enc=encoder else{return}
   if let a=CMSampleBufferGetSampleAttachmentsArray(s,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]],let n=a.first?[.status] as? Int,n != SCFrameStatus.complete.rawValue{return}
   if adaptive{
@@ -156,7 +173,7 @@ guard args.count==5,CGPreflightScreenCaptureAccess() else{exit(2)}
 let encoder=Encoder()
 SCShareableContent.getExcludingDesktopWindows(true,onScreenWindowsOnly:true){list,_ in
  if args[0]==0{
-  guard let screen=list?.displays.first(where:{$0.displayID==UInt32(args[1]) && $0.displayID==CGMainDisplayID()}) else{exit(3)}
+  guard let screen=list?.displays.first(where:{$0.displayID==UInt32(args[1]) && ($0.displayID==CGMainDisplayID() || CGDisplayVendorNumber($0.displayID) != 19527)}) else{exit(3)}
   encoder.start(SCContentFilter(display:screen,excludingWindows:[]),screen.frame,args[2],args[3],args[4])
   return
  }

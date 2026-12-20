@@ -1,6 +1,8 @@
 # mac · 掌桌 PalmDesk
 
-[iPhone / iPad 个人签名与配对](ios/README.md) · [下载 iOS 预览包](https://github.com/gpxn888/mac/releases/download/v0.38-ios-preview/PalmDesk.ipa)
+[iPhone / iPad 个人签名与配对](ios/README.md) · [下载 iOS 预览包](https://github.com/gpxn888/mac/releases/download/v0.40-ios-preview/PalmDesk.ipa)
+
+0.40 新增 Mac 菜单栏应用「掌桌」，可查看服务状态、授权、USB、关注数量，配置登录启动。使用原有构建流程生成 bridge、watcher、display、stream 和三个 palm-* 助手后，运行 `bash mac/build.sh "$PWD/掌桌.app"` 构建本机应用。把它移到应用程序目录再打开。依赖 Xcode 命令行工具。默认本地临时签名，重建后可能要重新授权。可用 PALM_SIGN_IDENTITY 指定已有签名身份。请避免同时启动旧版服务。
 
 iOS 0.38 支持在首页短暂保留实时画面、切换窗口时显示临时预览，并在初次适配后提前启动编码。分开展示同一应用的多个运行窗口，支持本地图标缓存、快速返回上一个窗口、全屏放大后拖动画面和答题卡识别。支持从首页管理多个关注窗口，分别提醒授权、确认、提问和完成。优化了 Cage 中文输入，支持自动系统小窗、双指平移、同步关闭 Mac 系统通知和通知高清查看，保留跨应用弹窗横幅、独立后台提醒和前台连接恢复，支持分线路画质、静止画面保活和全屏桌面触控板。点选输入框后，可以直接选择照片、视频和文件，或拍摄照片和视频。掌桌在上传后尝试粘贴到原输入框。Mac 端支持[登录自启](ios/README.md#mac-登录自启)。可在首页「···」菜单和控制页点「传送」，双向复制文字或图片，也能把照片、视频和文件发送到 Mac 的「下载 / 掌桌接收」。[使用说明](ios/README.md#剪贴板与文件传送)
 

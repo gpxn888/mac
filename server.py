@@ -21,6 +21,7 @@ network=None
 grant=None
 grant_end=0
 desktop=False
+desktopDisplay=0
 usb='--usb' in sys.argv or native
 local='--test' in sys.argv or usb
 def out(*cmd): return sp.check_output(cmd,text=True).strip()
@@ -139,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
    return self.reply(html.encode())
   self.reply({},404)
  def do_POST(self):
-  global code,owner,grant,grant_end,desktop
+  global code,owner,grant,grant_end,desktop,desktopDisplay
   secure=isinstance(self.server,SecureServer)
   if self.path!='/api' or self.headers.get('Origin')!=origin or self.headers.get('Content-Type')!='application/json':return self.reply({},403)
   try:
@@ -227,7 +228,7 @@ class Handler(BaseHTTPRequestHandler):
      if owner and identify(auth)==owner:
       if (q.get('id')=='@desktop')!=desktop:return None
       q['originalUI']=owner=='ios'
-      return rpc(dict(cmd='live',id=q.get('id'),native=True,originalUI=owner=='ios'))
+      return rpc(dict(cmd='live',id=q.get('id'),native=True,display=desktopDisplay,originalUI=owner=='ios'))
     return live.serve(self,q,authorize)
    with lock:
     now=time.monotonic()
@@ -285,11 +286,13 @@ class Handler(BaseHTTPRequestHandler):
       else:live.stop(keep_idle=fast and owner in (None,role))
       owner=role;desktop=cmd=='desktop'
       if desktop:
+       desktopDisplay=q.get('display',0) if role=='ios' else 0
+       if type(desktopDisplay)!=int or not 0<=desktopDisplay<=0xffffffff:desktopDisplay=0
        if fast:
-        first=rpc(dict(cmd='live',id='@desktop',native=True,originalUI=True))
+        first=rpc(dict(cmd='live',id='@desktop',display=desktopDisplay,native=True,originalUI=True))
         if 'stamp' in first:return self.reply({'initial':live.prepare(first,q)})
        return self.reply({})
-     elif cmd in ('apps','leave','quit'):
+     elif cmd in ('apps','leave','quit') and not (cmd=='apps' and role=='ios' and q.get('keepWindow') is True):
       if role==owner=='ios' and cmd=='leave' and q.get('warm') is True:
        live.park();owner=None;desktop=False
       else:release(role)
@@ -302,6 +305,7 @@ class Handler(BaseHTTPRequestHandler):
      if q.get('cmd') in ('live','touch') and (q.get('id')=='@desktop')!=desktop:return self.reply({},403)
      if q.get('cmd') not in ('nativeSync','apps','icons','appState','open','action','alerts','quit','menu','visual','live','touch','cycle'):return self.reply({},400)
      q['native']=True
+     if q.get('id')=='@desktop':q['display']=desktopDisplay
      if cmd=='touch':
       if q.get('kind')=='pasteMac' and role!='ios':return self.reply({},403)
       q['originalUI']=role=='ios'
@@ -313,7 +317,7 @@ class Handler(BaseHTTPRequestHandler):
      if q.get('cmd')=='live' and q.get('regions') is True:
       return self.reply(rpc(dict(cmd='live',id=q.get('id'),regions=True)))
      if q.get('cmd')=='live':
-      d=rpc(dict(cmd='live',id=q.get('id'),native=True,originalUI=owner=='ios',editor=q.get('editor') if owner=='ios' else None))
+      d=rpc(dict(cmd='live',id=q.get('id'),native=True,display=desktopDisplay,originalUI=owner=='ios',editor=q.get('editor') if owner=='ios' else None))
       if d.get('waitingWindow'):return self.reply(d)
       if 'error' in d or d.get('closed') or d.get('missingWindow'):
        live.stop()
@@ -324,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
         q['fast']=role=='ios'
         if not live.move(d,q):return self.reply({'error':'窗口或显示器不支持此次调整，请检查 Mac 窗口状态'})
        else:live.stop()
-       d=rpc(dict(cmd='live',id=q.get('id'),native=True,originalUI=owner=='ios'))
+       d=rpc(dict(cmd='live',id=q.get('id'),native=True,display=desktopDisplay,originalUI=owner=='ios'))
       if 'stamp' not in d:return self.reply(d)
       if q.get('alerts') and not desktop:
        popup=rpc(dict(cmd='alerts',native=True,quick=True))
@@ -343,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
       first=rpc(probe)
       first['preparedFit']=size
      if 'stamp' in first:res['initial']=live.prepare(first,q)
-    if secure and native and role=='ios' and cmd=='apps' and owner is None and 'apps' in res and q.get('instances') is True and isinstance(q.get('cachedIcons'),list):
+    if secure and native and role=='ios' and cmd=='apps' and (owner is None or owner==role and q.get('keepWindow') is True) and 'apps' in res and q.get('instances') is True and isinstance(q.get('cachedIcons'),list):
      live.standby()
     if self.server is public and role=='ios' and cmd=='apps' and q.get('compactIcons') is True:
      remote_catalog(res)
@@ -398,6 +402,7 @@ if native:
    command=self.request.recv(4)
    if command==b'diag':
     log=health.snapshot()
+    if push:log.append(dict(stage="monitoring",count=len(push.entries),web=push.popups.enabled()))
     if push and push.popups.last_status:
      log.append(dict(stage='popup-web-'+str(push.popups.last_status),ago=None,ms=None))
     self.request.sendall(json.dumps(log).encode());return

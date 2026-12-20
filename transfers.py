@@ -4,11 +4,12 @@ import hashlib
 import os
 from pathlib import Path
 import secrets
+import stat
 import tempfile
 import time
 import unicodedata
 
-COMMANDS={'transferBegin','transferChunk','transferCancel','transferFinish','clipboardRead','clipboardFile','clipboardFiles'}
+COMMANDS={'inboxList','inboxRead','transferBegin','transferChunk','transferCancel','transferFinish','clipboardRead','clipboardFile','clipboardFiles'}
 CHUNK=120*1024
 FILE_LIMIT=512*1024*1024
 CLIP_LIMIT=20*1024*1024
@@ -53,8 +54,44 @@ class Inbox:
             self.cancel()
             return {'error':'Mac 无法保存，请检查下载目录权限和可用空间'}
 
+    def download(self,q):
+        # Restrict both listing and reading to single-link files under the inbox.
+        def entry(name,st):
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size>FILE_LIMIT:raise ValueError()
+            key=hashlib.sha256(repr((name,st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)).encode()).hexdigest()
+            return dict(name=name,id=key,size=st.st_size)
+        directory=os.open(self.root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            if q['cmd']=='inboxList':
+                files=[]
+                for name in os.listdir(directory):
+                    try:
+                        if filename(name)!=name:continue
+                        st=os.stat(name,dir_fd=directory,follow_symlinks=False)
+                        files.append((st.st_mtime_ns,name,entry(name,st)))
+                    except (OSError,ValueError):continue
+                return dict(files=[x[2] for x in sorted(files,reverse=True)[:100]])
+            name=filename(q['name'])
+            offset=q['offset']
+            if name in ('.','..') or '/' in name or name.startswith('.'):raise ValueError()
+            fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
+            try:
+                row=entry(name,os.fstat(fd))
+                if type(offset)!=int or not 0<=offset<=row['size'] or row['id']!=q['id']:raise ValueError()
+                data=os.pread(fd,CHUNK,offset)
+                if row!=entry(name,os.fstat(fd)):raise ValueError()
+                return dict(data=base64.b64encode(data).decode())
+            finally:os.close(fd)
+        finally:os.close(directory)
+
     def handle(self,q,rpc):
         cmd=q['cmd']
+        if cmd in ('inboxList','inboxRead'):
+            try:return self.download(q)
+            except FileNotFoundError:
+                if cmd=='inboxList':return dict(files=[])
+                return dict(error='文件已移动')
+            except OSError:return dict(error='无法读取接收文件夹，请检查权限')
         if cmd=='clipboardRead':return rpc({'cmd':'macClipboardRead'})
         if cmd=='transferBegin':
             kind=q['kind']

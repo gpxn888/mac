@@ -1053,12 +1053,18 @@ func regions(_ app:NSRunningApplication,_ window:AppWindow)->[Row]{
 
 func mirror(_ q:Row)->Row{
  if q["native"] as? Bool==true,q["id"] as? String=="@desktop"{
-  let did=CGMainDisplayID(),r=CGDisplayBounds(did)
+  let main=CGMainDisplayID()
+  let others=NSScreen.screens.compactMap{$0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32}
+  let displays=([main]+others.filter{$0 != main}).filter{CGDisplayIsActive($0) != 0 && ($0==main || CGDisplayVendorNumber($0) != 19527)}
+  let requested=q["display"] as? UInt32 ?? 0
+  let did=requested==0 ? main:requested
+  guard displays.contains(did) else{return fail("显示器已断开，请重新选择")}
+  let r=CGDisplayBounds(did)
   let w=AppWindow(number:did,rect:r)
-  guard CGPreflightScreenCaptureAccess(),let front=ws.frontmostApplication,front.activationPolicy == .regular else{return fail("请解锁 Mac 并切换到普通应用")}
+  guard CGPreflightScreenCaptureAccess(),let front=ws.frontmostApplication,(front.activationPolicy == .regular || ["com.apple.UserNotificationCenter","com.apple.CoreServicesUIAgent","com.apple.SecurityAgent","com.apple.LocalAuthentication.UIAgent","com.apple.accessibility.universalAccessAuthWarn"].contains(front.bundleIdentifier ?? "")) else{return fail("请解锁 Mac 并切换到普通应用")}
   if q["cmd"] as? String=="live"{
    lastFrame=w.stamp;lastTime=Date()
-   let frame:Row=["stamp":w.stamp,"pid":0,"window":did,"width":Int(r.width),"height":Int(r.height)]
+   let frame:Row=["displays":displays,"stamp":w.stamp,"pid":0,"window":did,"width":Int(r.width),"height":Int(r.height)]
    return frame.merging(editorGeometry(q,w,front.processIdentifier)){first,_ in first}
   }
   if q["cmd"] as? String=="touch"{return interact(front,w,q,desktop:true)}
