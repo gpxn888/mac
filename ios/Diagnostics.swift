@@ -24,6 +24,22 @@ enum DeviceCheck {
             }catch{log("activityError=\(String(describing:error).prefix(110))")}
         }
         if let pair=d.saved{
+            if CommandLine.arguments.contains("PalmDeskRoutes"){
+                defer{log("done")}
+                for route in [Route.usb,.lan,.usb,.relay,.peer,.automatic,.usb]{
+                    d.changeRoute(route)
+                    for _ in 0..<450 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}
+                    guard !d.busy else{log("route timeout");return}
+                    guard let link=d.link,d.connected else{log("failed "+route.rawValue);continue}
+                    var count=0
+                    for _ in 0..<4{
+                        if let r=try? await link.post(["cmd":"probe"]),r["ok"] as? Bool==true{count+=1}
+                        try? await Task.sleep(nanoseconds:300_000_000)
+                    }
+                    log(route.rawValue+" via "+link.profile+" probes="+String(count))
+                }
+                return
+            }
             if CommandLine.arguments.contains("PalmDeskMulti"){
                 defer{log("done")}
                 d.connect(pair,route:.lan)

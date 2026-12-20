@@ -60,6 +60,24 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     var stream:URLSessionDataTask?
     private var lastPacket:TimeInterval=0
     var receiving:Bool{stream != nil && ProcessInfo.processInfo.systemUptime-lastPacket<7}
+    private var started:TimeInterval=0
+    func stalled(ready:Bool)->Bool{
+        guard stream != nil else{return false}
+        let now=ProcessInfo.processInfo.systemUptime
+        let local=profile=="usb" || profile=="lan"
+        // A still desktop sends empty records. A stream with only heartbeats
+        // before its first decodable image must also be restarted.
+        return ready ? now-max(started,lastPacket) > (local ? 10:17)
+                     : now-started > (local ? 14:25)
+    }
+    var routeName:String{
+        switch profile{
+        case "usb":return "USB 有线"
+        case "lan":return "局域网"
+        case "direct":return "P2P 直连"
+        default:return "异地中继"
+        }
+    }
     var decoder:DecoderH264?
     var failed:(()->Void)?
     init(_ pair:Pair,wan:Bool,loopback:Int?=nil,cable:Bool=false)throws {
@@ -160,6 +178,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         self.decoder=decoder;failed=onEnd
         stream=session.dataTask(with:try request(["cmd":"video","originalUI":true,"id":id,"stamp":stamp,"profile":profile,
             "quality":quality.rawValue,"adaptive":true,"heartbeat":true]))
+        started=ProcessInfo.processInfo.systemUptime
         stream?.resume()
     }
     func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive data:Data){

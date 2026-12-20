@@ -135,6 +135,7 @@ struct AppItem:Identifiable {
     var lastFocusHint:TimeInterval = -10
     var inputEpoch=0
     var needsProbe=false
+    private var lastWatchRetry:TimeInterval = -100
     var lastRepair:TimeInterval = -100
     func clearInput(){
         inputEpoch &+= 1
@@ -413,6 +414,12 @@ struct AppItem:Identifiable {
                                      "popupVersion":1,"visible":visible])
         guard generation==ticket,link===client,!Task.isCancelled else{return}
         if visible{receivePopups(r)}
+        let now=ProcessInfo.processInfo.systemUptime
+        if !watches.isEmpty,registration==nil,now-lastWatchRetry>20,
+           let routes=r["watchRoutes"] as? [String],Set(routes) != Set(watches.map({$0.id})){
+            lastWatchRetry=now
+            Task{await registerWatch()}
+        }
         if !watches.isEmpty,let failure=r["iosPushError"] as? Int,failure != 0{
             watchInfo="推送未送达，请检查 Mac 配置（"+String(failure)+"）"
         }
@@ -485,7 +492,10 @@ struct AppItem:Identifiable {
                         }
                     }
                     if preview != nil && (previewKey != displayedKey || r["childWindow"] as? Bool==true || previewKey.flatMap({frames.get($0)})==nil){preview=nil}
-                    if needsProbe,!client.receiving,ready{blankVideo()}
+                    if !pipPaused,client.stalled(ready:ready) || layer.status == .failed{
+                        client.stop()
+                        ready=false
+                    }
                     if !pipPaused && (stamp != key || client.stream==nil){
                         let sameWindow=stamp==key
                         if !sameWindow{
@@ -532,21 +542,24 @@ struct AppItem:Identifiable {
                 if let issue=error as? Problem,issue.localizedDescription.contains("重新扫码"){
                     disconnect();report(issue);return
                 }
-                if active==nil,error is URLError{
+                if error is URLError{
                     // A slow AX monitor need not mean that transport is down.
                     let ok=try? await client.post(["cmd":"probe"])
                     guard !Task.isCancelled,generation==ticket,client===link else{return}
                     if ok?["ok"] as? Bool==true{
                         failures=0;recovery=""
+                        if active != nil,!pipPaused,client.stalled(ready:ready){
+                            client.stop();ready=false
+                        }
                         try? await Task.sleep(nanoseconds:950_000_000)
                         continue
                     }
                 }
                 failures+=1
-                let healthy=ready && client.receiving
-                if failures>=2 && error is URLError && (!healthy || failures>=4) && useRelay(){return}
+                let healthy=client.receiving
+                if failures>=2 && error is URLError && !healthy && useRelay(){return}
                 if failures>=4,!healthy,error is URLError,repairTransport(client){return}
-                recovery=(error is URLError) ? (failures<2 ? "":(healthy ? "控制响应较慢":"网络波动，正在重试…")):error.localizedDescription
+                recovery=(error is URLError) ? (failures<2 ? "":(healthy ? "控制响应较慢":client.routeName+" 未响应，正在重试…")):error.localizedDescription
                 if failures>=2 && !healthy && error is URLError{client.stop();ready=false;focus=""}
                 try? await Task.sleep(nanoseconds:UInt64(min(failures,4))*400_000_000)
             }
