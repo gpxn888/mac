@@ -39,6 +39,12 @@ final class Keyboard:UITextField,UITextFieldDelegate{
         addTarget(self,action:#selector(commit),for:.editingChanged)
     }
     required init?(coder:NSCoder){fatalError()}
+    // Some IMEs only unmark a candidate. Drain the same field once, including
+    // an unmark with no subsequent editingChanged notification.
+    override func unmarkText(){
+        super.unmarkText()
+        commit()
+    }
     @objc func commit(){
         guard markedTextRange==nil,let value=text,!value.isEmpty else{return}
         text=""
@@ -52,7 +58,10 @@ final class Keyboard:UITextField,UITextFieldDelegate{
     override func deleteBackward(){
         if hasText || markedTextRange != nil {super.deleteBackward()}else{desk?.touch("delete")}
     }
-    func textFieldShouldReturn(_ field:UITextField)->Bool{text="";desk?.touch("enter");return false}
+    func textFieldShouldReturn(_ field:UITextField)->Bool{
+        if markedTextRange != nil{unmarkText();return false}
+        commit();desk?.touch("enter");return false
+    }
 }
 final class Pad:UIView,UIGestureRecognizerDelegate {
     private var movingCanvas=false

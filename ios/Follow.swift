@@ -43,7 +43,7 @@ extension Desk {
         var state=a.content.state
         guard state.pending else{return}
         if let session=a.attributes.session{
-            UserDefaults.standard.set(session+state.fingerprint,forKey:"watchRead")
+            UserDefaults.standard.set(state.fingerprint,forKey:"watchRead."+session)
         }
         state.pending=false;state.state="已阅"
         await a.update(ActivityContent(state:state,staleDate:Date().addingTimeInterval(300)))
@@ -73,7 +73,7 @@ extension Desk {
             let map=defaults.dictionary(forKey:"watchRoutes") ?? [:]
             target=map[route] as? Row
             if target==nil{resolvePopup(route);return}
-        }else{target=defaults.dictionary(forKey:"watch")}
+        }else{target=watches.first.map{$0.target.merging(["expiry":$0.expiry]){_,v in v}}}
         guard let t=target,(t["expiry"] as? Date ?? defaults.object(forKey:"watchExpires") as? Date ?? .distantPast)>Date(),
               let id=t["id"] as? String,let item=apps.first(where:{$0.id==id}),
               let pid=t["pid"] as? Int,let win=t["window"] as? Int else{
@@ -84,134 +84,155 @@ extension Desk {
             setSessionQuality(true)
         }else{open(item,focusPID:pid,focusWindow:win,fromNotification:true)}
     }
-    func remember(_ target:Row)->String{
+    var watchingCurrent:Bool{watches.contains{$0.matches(currentTarget ?? [:])}}
+    func saveWatches(){
         let defaults=UserDefaults.standard
-        let key=defaults.string(forKey:"watchRoute") ?? UUID().uuidString
-        defaults.set(key,forKey:"watchRoute")
-        var map=(defaults.dictionary(forKey:"watchRoutes") as? [String:Row] ?? [:]).filter{
+        defaults.set(try? JSONEncoder().encode(watches),forKey:"watchList")
+        var routes=(defaults.dictionary(forKey:"watchRoutes") as? [String:Row] ?? [:]).filter{
             ($0.value["expiry"] as? Date ?? .distantPast)>Date()
         }
-        var dest=target;dest["expiry"]=defaults.object(forKey:"watchExpires") as? Date ?? Date().addingTimeInterval(28800)
-        map[key]=dest
-        while map.count>16,let oldest=map.min(by:{($0.value["expiry"] as? Date ?? .distantPast)<($1.value["expiry"] as? Date ?? .distantPast)}){map.removeValue(forKey:oldest.key)}
-        defaults.set(map,forKey:"watchRoutes")
-        return key
+        for w in watches{
+            var row=w.target;row["expiry"]=w.expiry;routes[w.id]=row
+        }
+        let selected=Set(watches.map{$0.id})
+        while routes.count>16,let oldest=routes.filter({!selected.contains($0.key)}).min(by:{
+            ($0.value["expiry"] as? Date ?? .distantPast)<($1.value["expiry"] as? Date ?? .distantPast)
+        }){routes.removeValue(forKey:oldest.key)}
+        defaults.set(routes,forKey:"watchRoutes")
+        for key in ["watch","watchName","watchRoute","watchExpires","watchRead"]{defaults.removeObject(forKey:key)}
     }
-    func requestLive(_ target:Row,_ name:String){
-        guard let id=target["id"] as? String,let win=target["window"] as? Int else{return}
-        let key=remember(target)
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else{liveInfo="请在系统设置中允许掌桌实时活动";return}
-        guard UIApplication.shared.applicationState == .active else{liveInfo="回到掌桌后可开启实时活动";return}
-        let attrs=WindowAttributes(name:name,appID:id,window:win,session:key)
-        let content=ActivityContent(state:WindowAttributes.ContentState(state:"关注中",preview:"等待窗口变化",pending:false),staleDate:Date().addingTimeInterval(300))
+    func activity(_ w:WatchedWindow)->WindowLive?{
+        WindowLive.activities.first{$0.attributes.session==w.id && ($0.activityState == .active || $0.activityState == .stale)}
+    }
+    func requestLive(_ w:WatchedWindow){
+        guard let slot=watches.first(where:{$0.id==w.id}) else{return}
+        if let current=activity(slot){observeToken(current,w.id);return}
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else{islands[w.id]="系统未允许实时活动";return}
+        guard UIApplication.shared.applicationState == .active else{islands[w.id]="返回前台可开启";return}
+        let attrs=WindowAttributes(name:w.name,appID:w.app,window:w.window,session:w.id)
+        let content=ActivityContent(state:WindowAttributes.ContentState(state:"关注中",preview:"等待窗口变化",pending:false),staleDate:nil)
         do{
             let a:WindowLive
             if !Notifications.apns.isEmpty,let remote=try? WindowLive.request(attributes:attrs,content:content,pushType:.token){a=remote}
             else{a=try WindowLive.request(attributes:attrs,content:content,pushType:nil)}
-            liveInfo="实时活动已启动";observeToken(a)
-        }catch{liveInfo="实时活动启动失败 · "+error.localizedDescription}
+            observeToken(a,w.id)
+        }catch{islands[w.id]="实时活动暂不可用"}
     }
-    func startWatch(){
-        guard !changingWatch,let item=active,let target=currentTarget,target["window"] is Int,ready else{return}
-        changingWatch=true
-        let generation=ticket
+    func observeToken(_ a:WindowLive,_ key:String){
+        islands[key]="实时活动已开启"
+        tokenJobs[key]?.cancel()
+        tokenJobs[key]=Task{[weak self] in
+            for await value in a.pushTokenUpdates{
+                guard !Task.isCancelled,let self,self.watches.contains(where:{$0.id==key}) else{return}
+                self.tokens[key]=value.map{String(format:"%02x",$0)}.joined()
+                await self.registerWatch()
+            }
+        }
+    }
+    func startWatch(_ chosen:Row?=nil){
+        guard let item=active,!desktop,let t=chosen ?? currentTarget,ready,
+              let w=WatchedWindow(t,name:item.name),w.app==item.id,!watches.contains(where:{$0.matches(t)}) else{return}
+        guard watches.count<3 else{toast("已关注三个窗口，请先取消其中一个");return}
+        watches.append(w);saveWatches();requestLive(w)
         Task{
-            defer{changingWatch=false}
-            await endWatch()
-            guard generation==ticket,connected,active?.id==item.id else{return}
-            followed=target;watchInfo="正在登记提醒…"
-            UserDefaults.standard.set(target,forKey:"watch")
-            UserDefaults.standard.set(item.name,forKey:"watchName")
-            UserDefaults.standard.set(Date().addingTimeInterval(8*3600),forKey:"watchExpires")
-            requestLive(target,item.name)
-            toast(liveInfo)
             await registerWatch()
             if !webEnabled,(try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound,.badge]))==true{
                 UIApplication.shared.registerForRemoteNotifications()
             }
         }
     }
-    func observeToken(_ a:WindowLive){
-        tokenTask?.cancel()
-        tokenTask=Task{
-            for await value in a.pushTokenUpdates{
-                if Task.isCancelled{return}
-                activityToken=value.map{String(format:"%02x",$0)}.joined()
-                await registerWatch()
-            }
-        }
-    }
     func restoreWatch(){
-        guard let target=UserDefaults.standard.dictionary(forKey:"watch"),
-              let expiry=UserDefaults.standard.object(forKey:"watchExpires") as? Date,expiry>Date() else{return}
-        followed=target
-        if let a=watchedActivity{liveInfo="实时活动已启动";observeToken(a)}
-        else{requestLive(target,UserDefaults.standard.string(forKey:"watchName") ?? "Mac")}
+        let d=UserDefaults.standard
+        if let data=d.data(forKey:"watchList"),let stored=try? JSONDecoder().decode([WatchedWindow].self,from:data){
+            watches=Array(stored.filter{$0.expiry>Date()}.prefix(3))
+        }else if let old=d.dictionary(forKey:"watch"),let expiry=d.object(forKey:"watchExpires") as? Date,expiry>Date(),
+                 let w=WatchedWindow(old,name:d.string(forKey:"watchName") ?? "Mac",id:d.string(forKey:"watchRoute") ?? UUID().uuidString,expiry:expiry){
+            watches=[w]
+        }
+        saveWatches()
+        for a in WindowLive.activities where !watches.contains(where:{$0.id==a.attributes.session}){
+            Task{await a.end(nil,dismissalPolicy:.immediate)}
+        }
+        guard !watches.isEmpty else{return}
+        for w in watches{requestLive(w)}
         Task{await registerWatch();if !webEnabled{UIApplication.shared.registerForRemoteNotifications()}}
     }
     func registerWatch()async{
-        guard let client=link,let grant=saved?.grant,let target=followed else{return}
-        let name=UserDefaults.standard.string(forKey:"watchName") ?? "Mac"
-        do{
-            let route=remember(target)
-            let r=try await client.post(["cmd":"iosWatch","grant":grant,"target":target,
-                "route":route,"bundle":Bundle.main.bundleIdentifier ?? "","name":name,
-                "device":Notifications.apns,"activity":activityToken])
-            guard link===client,followed != nil,UserDefaults.standard.string(forKey:"watchRoute")==route else{return}
-            remoteLive=r["live"] as? Bool==true
-            webEnabled=r["web"] as? Bool==true
-            if r["ok"] as? Bool==true{watchInfo=webEnabled ? "已关注 · 网页推送":"已登记 Apple 推送"}
-        }catch{webEnabled=false;watchInfo=error.localizedDescription}
-    }
-    func endWatch()async{
-        liveInfo="";remoteLive=false;webEnabled=false;tokenTask?.cancel();activityToken="";watchInfo=""
-        let old=followed;followed=nil
-        for key in ["watch","watchName","watchExpires","watchRead","watchRoute"]{UserDefaults.standard.removeObject(forKey:key)}
-        previousKind="";completionNotice=false;completedRevision="";watchStatus=""
-        for a in WindowLive.activities{await a.end(nil,dismissalPolicy:.immediate)}
-        if old != nil,let client=link,let grant=saved?.grant{
-            do{_=try await client.post(["cmd":"iosWatch","grant":grant,"off":true])}
-            catch{self.error="未确认 Mac 停止推送，请检查连接"}
-        }
-    }
-    func refreshWatch(_ r:Row) async{
-        guard let target=followed else{return}
-        let row=(r["states"] as? [Row])?.first{row in
-            row["window"] as? Int==target["window"] as? Int && row["pid"] as? Int==target["pid"] as? Int && row["id"] as? String==target["id"] as? String
-        } ?? [:]
-        let prompt=(r["dialogs"] as? [Row])?.first{($0["pid"] as? Int)==(target["pid"] as? Int) || $0["system"] as? Bool==true}
-        var kind=prompt==nil ? row["state"] as? String ?? "unknown":"approval"
-        if kind=="idle" && ["busy","done"].contains(previousKind) && row["terminal"] as? Bool != true{kind="done"}
-        if kind != "unknown"{previousKind=kind}
-        var lines=prompt?["lines"] as? [String] ?? []
-        if let title=prompt?["title"] as? String,!title.isEmpty,!lines.contains(title){lines.insert(title,at:0)}
-        let text=lines.isEmpty ? (row["preview"] as? String ?? ""):lines.joined(separator:"\n")
-        let name=["approval":"等待确认","busy":"进行中","idle":"等待中","question":"需要回答","done":"已完成"][kind] ?? "关注中"
-        if watchStatus != name{watchStatus=name}
-        if kind=="busy"{completedRevision="";completionNotice=false}
-        if kind=="done"{
-            let revision=row["completion"] as? String ?? "done"
-            if revision != completedRevision{
-                completedRevision=revision
-                completionNotice=true
-                if UIApplication.shared.applicationState == .active{UINotificationFeedbackGenerator().notificationOccurred(.success)}
+        guard let client=link,let grant=saved?.grant else{return}
+        watchEpoch+=1
+        let epoch=watchEpoch,last=registration
+        let job=Task{
+            await last?.value
+            guard epoch==watchEpoch,link===client else{return}
+            let rows:[Row]=watches.map{w in
+                ["target":w.target,"name":w.name,"route":w.id,"activity":tokens[w.id] ?? "",
+                 "ttl":max(1,Int(w.expiry.timeIntervalSinceNow))]
+            }
+            var q:Row=["cmd":"iosWatch","grant":grant,"bundle":Bundle.main.bundleIdentifier ?? "",
+                       "device":Notifications.apns,"watches":rows,"off":rows.isEmpty]
+            if let first=rows.first{q.merge(first){_,v in v}}
+            do{
+                let r=try await client.post(q)
+                guard epoch==watchEpoch,link===client else{return}
+                webEnabled=r["web"] as? Bool==true
+                if rows.isEmpty{watchInfo=""}
+                else if rows.count>1 && r["count"] as? Int != rows.count{watchInfo="请更新 Mac 服务以接收多个窗口的后台提醒"}
+                else{watchInfo=webEnabled ? "网页推送已登记":"Apple 推送已登记"}
+            }catch{
+                if epoch==watchEpoch,link===client{
+                    watchInfo=error.localizedDescription
+                    if rows.isEmpty{self.error="未确认 Mac 停止提醒，请检查连接"}
+                }
             }
         }
-        guard let a=watchedActivity else{
-            if liveInfo=="实时活动已启动"{
-                liveInfo="实时活动已结束";remoteLive=false
-                tokenTask?.cancel();activityToken=""
+        registration=job
+        await job.value
+        if watchEpoch==epoch{registration=nil}
+    }
+    func endWatch(_ id:String?=nil)async{
+        let removed=watches.filter{id==nil || $0.id==id}
+        guard !removed.isEmpty else{return}
+        watches.removeAll{id==nil || $0.id==id}
+        saveWatches()
+        for w in removed{
+            tokenJobs.removeValue(forKey:w.id)?.cancel()
+            tokens[w.id]=nil;signals[w.id]=nil;islands[w.id]=nil
+            UserDefaults.standard.removeObject(forKey:"watchRead."+w.id)
+            alerts.removeAll{$0==w.id}
+            if let a=activity(w){await a.end(nil,dismissalPolicy:.immediate)}
+        }
+        await registerWatch()
+    }
+    func inspectWindows()async{
+        guard let client=link,let item=active,!desktop else{return}
+        let g=ticket
+        guard let r=try? await client.post(["cmd":"watchWindows","id":item.id]),ticket==g else{return}
+        windowOptions=r["windows"] as? [Row] ?? []
+    }
+    func refreshWatch(_ r:Row)async{
+        for w in watches{
+            if w.expiry<=Date(){await endWatch(w.id);continue}
+            guard let row=(r["states"] as? [Row])?.first(where:{w.matches($0)}) else{continue}
+            var signal=signals[w.id] ?? WatchSignal()
+            let before=signal.kind
+            let announce=signal.receive(row)
+            if announce || before != signal.kind || signals[w.id]==nil{signals[w.id]=signal}
+            if !signal.pending{if alerts.contains(w.id){alerts.removeAll{$0==w.id}}}
+            if announce{
+                alerts.removeAll{$0==w.id};alerts.append(w.id)
+                UserDefaults.standard.removeObject(forKey:"watchRead."+w.id)
+                if UIApplication.shared.applicationState == .active{
+                    UINotificationFeedbackGenerator().notificationOccurred(signal.kind=="done" ? .success:.warning)
+                }
             }
-            return
+            guard let a=activity(w),row["state"] as? String != "unknown" else{continue}
+            let summary=String((row["preview"] as? String ?? "").prefix(280))
+            var state=WindowAttributes.ContentState(state:signal.status,preview:summary.isEmpty ? w.name:summary,pending:signal.pending)
+            if UserDefaults.standard.string(forKey:"watchRead."+w.id)==state.fingerprint{
+                state.state="已阅";state.pending=false
+            }
+            if state==a.content.state,(a.content.staleDate?.timeIntervalSinceNow ?? 0)>90{continue}
+            await a.update(ActivityContent(state:state,staleDate:Date().addingTimeInterval(300)))
         }
-        if liveInfo != "实时活动已启动"{liveInfo="实时活动已启动"}
-        let summary=String(text.prefix(280))
-        var content=WindowAttributes.ContentState(state:name,preview:summary.isEmpty ? a.attributes.name:summary,pending:["approval","question","done"].contains(kind))
-        if let session=a.attributes.session,let read=UserDefaults.standard.string(forKey:"watchRead"){
-            if read==session+content.fingerprint{content.state="已阅";content.pending=false}
-            else{UserDefaults.standard.removeObject(forKey:"watchRead")}
-        }
-        if content==a.content.state,(a.content.staleDate?.timeIntervalSinceNow ?? 0)>90{return}
-        await a.update(ActivityContent(state:content,staleDate:Date().addingTimeInterval(300)))
     }
 }

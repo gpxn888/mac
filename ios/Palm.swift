@@ -44,7 +44,7 @@ struct Home:View{
             if unlocked,phase == .active,d.connected,!d.busy{
                 if let popup=d.popups.first{
                     PopupBanner(desk:d,popup:popup).id(popup.id)
-                }else if d.completionNotice{CompletionBanner(desk:d)}
+                }else if let key=d.alerts.first,let window=d.watches.first(where:{$0.id==key}){CompletionBanner(desk:d,window:window)}
             }
         }
         .tint(.blue)
@@ -142,8 +142,8 @@ struct Home:View{
                         transferCard
                         Button{showingWatch=true}label:{
                             HStack(spacing:10){
-                                Image(systemName:d.followed==nil ? "eye":"eye.fill")
-                                Text(d.followed==nil ? "窗口关注与灵动岛":"灵动岛 · "+d.watchedName+" · "+d.liveInfo)
+                                Image(systemName:d.watches.isEmpty ? "eye":"eye.fill")
+                                Text(d.watches.isEmpty ? "窗口关注与灵动岛":"窗口关注与灵动岛 · \(d.watches.count)/3")
                                     .font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
                                 Spacer()
                                 Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
@@ -175,7 +175,7 @@ struct Home:View{
                 Button("连接方式"){routes=true}
                 Button("后台提醒"){webAlerts=true}
                 Button("刷新应用"){d.refreshApps()}
-                if d.followed != nil{Button("取消关注"){Task{await d.endWatch()}}}
+                if !d.watches.isEmpty{Button("管理关注"){showingWatch=true}}
                 Button("断开连接",role:.destructive){Task{await d.endWatch();d.disconnect()}}
             }label:{Image(systemName:"ellipsis.circle")}}
         }
@@ -250,7 +250,7 @@ struct Home:View{
             Button{if d.focus.isEmpty{d.touch("keyboard")}else{d.focus=""}}label:{
                 Label(d.focus.isEmpty ? "键盘":"收起",systemImage:d.focus.isEmpty ? "keyboard":"keyboard.chevron.compact.down").frame(maxWidth:.infinity,minHeight:44)
             }.disabled(!d.ready)
-            if !d.desktop || d.followed != nil{followMenu}
+            if !d.desktop || !d.watches.isEmpty{followMenu}
             windowMenu
         }.labelStyle(.iconOnly).font(.title3).padding(.horizontal,6)
             .frame(maxWidth:560).background(.regularMaterial,in:Capsule()).padding(.horizontal,6)
@@ -296,7 +296,7 @@ struct Home:View{
     }
     var followMenu:some View{
         Button{
-            if d.followed==nil{d.startWatch()}
+            if !d.watchingCurrent && d.watches.count<3{d.startWatch()}
             showingWatch=true
         }label:{
             VStack(spacing:1){
@@ -394,7 +394,7 @@ struct Home:View{
         }
         .ignoresSafeArea(.container,edges:wide ? .all:[])
         .toolbar(d.parked ? .visible:.hidden,for:.navigationBar)
-        .statusBarHidden(!d.parked && (wide || d.followed==nil))
+        .statusBarHidden(!d.parked && (wide || d.watches.isEmpty))
         .persistentSystemOverlays(wide && !d.parked ? .hidden:.automatic)
         .onAppear{updateEdges()}
         .onChange(of:wide){_ in updateEdges()}

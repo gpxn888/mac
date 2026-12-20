@@ -2,84 +2,73 @@ import UIKit
 import ActivityKit
 import SwiftUI
 
-extension Desk {
-    var watchedName:String{UserDefaults.standard.string(forKey:"watchName") ?? "Mac"}
-    var watchingCurrent:Bool{
-        guard let target=followed,let current=currentTarget else{return false}
-        return target["id"] as? String==current["id"] as? String &&
-            target["window"] as? Int==current["window"] as? Int &&
-            target["pid"] as? Int==current["pid"] as? Int
-    }
-    var watchedActivity:WindowLive?{
-        guard let target=followed else{return nil}
-        let key=UserDefaults.standard.string(forKey:"watchRoute")
-        return WindowLive.activities.first{
-            $0.attributes.session==key && $0.attributes.window==target["window"] as? Int &&
-            $0.attributes.appID==target["id"] as? String &&
-            ($0.activityState == .active || $0.activityState == .stale)
-        }
-    }
-    func resumeIsland(){
-        guard let target=followed,watchedActivity==nil else{return}
-        guard let expiry=UserDefaults.standard.object(forKey:"watchExpires") as? Date,expiry>Date() else{
-            liveInfo="关注已到期，请重新关注窗口";return
-        }
-        activityToken="";tokenTask?.cancel()
-        requestLive(target,watchedName)
-        Task{await registerWatch()}
-    }
-}
-
 struct WatchPanel:View {
     @ObservedObject var desk:Desk
     @Environment(\.dismiss) var dismiss
     @Environment(\.openURL) var openURL
+    private func slot(_ w:WatchedWindow)->some View{
+        VStack(alignment:.leading,spacing:9){
+            Button{
+                dismiss()
+                desk.handleWatchLink(URL(string:"palmdesk://watch/"+w.id)!)
+            }label:{
+                HStack{
+                    Label(w.name,systemImage:"macwindow").font(.headline)
+                    Text("#\(w.window)").foregroundStyle(.secondary).font(.caption)
+                    Spacer()
+                    Image(systemName:"arrow.up.forward")
+                }
+            }
+            Label(desk.signals[w.id]?.status ?? "等待窗口状态",systemImage:"waveform.path.ecg")
+                .foregroundStyle(desk.signals[w.id]?.pending==true ? Color.orange:Color.secondary)
+            HStack{
+                if desk.activity(w) != nil{
+                    Label("实时活动已开启",systemImage:"iphone.gen3")
+                }else{
+                    Button("开启灵动岛"){desk.requestLive(w)}
+                }
+                Spacer()
+                Button("取消关注",role:.destructive){Task{await desk.endWatch(w.id)}}
+            }.font(.subheadline)
+        }.buttonStyle(.borderless).padding(.vertical,4)
+    }
+    private var choices:[Row]{
+        var list=desk.windowOptions
+        if let current=desk.currentTarget,
+           !list.contains(where:{$0["pid"] as? Int==current["pid"] as? Int && $0["window"] as? Int==current["window"] as? Int}){
+            list.insert(current,at:0)
+        }
+        return list.filter{row in !desk.watches.contains(where:{$0.matches(row)})}
+    }
     var body:some View{
         NavigationStack{
             List{
-                if desk.followed != nil{
-                    Section("正在关注"){
-                        Button{
-                            dismiss()
-                            desk.handleWatchLink(URL(string:"palmdesk://watch")!)
-                        }label:{
-                            HStack{
-                                Label(desk.watchedName,systemImage:"macwindow")
-                                Spacer()
-                                Image(systemName:"arrow.up.forward")
-                            }
-                        }
-                        if !desk.watchStatus.isEmpty{Label(desk.watchStatus,systemImage:"waveform.path.ecg")}
-                        Label(desk.liveInfo.isEmpty ? "正在检查实时活动":desk.liveInfo,systemImage:"iphone.gen3")
-                        if !ActivityAuthorizationInfo().areActivitiesEnabled{
-                            Button("打开掌桌系统设置"){if let url=URL(string:UIApplication.openSettingsURLString){openURL(url)}}
-                        }else if desk.watchedActivity==nil{
-                            Button("重新开启灵动岛"){desk.resumeIsland()}
-                        }
-                    }
-                    Section{
-                        Label(desk.watchInfo.isEmpty ? "正在检查提醒":desk.watchInfo,systemImage:"bell")
-                        Text(desk.remoteLive ? "可通过 Apple 推送更新实时活动":"灵动岛内容仅在掌桌前台更新，网页通知不会刷新灵动岛。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }header:{Text("后台提醒")}
+                Section("正在关注 · \(desk.watches.count) / 3"){
+                    ForEach(desk.watches){w in slot(w)}
+                    if desk.watches.isEmpty{Text("在应用窗口点「关注」，即可接收任务进度和确认提醒。")}
                 }
-                Section{
-                    if let app=desk.active,!desk.desktop{
-                        Button{
-                            desk.startWatch()
-                        }label:{Label((desk.watchingCurrent ? "重新关注 ":"关注 ")+app.name+" 当前窗口",systemImage:"eye")}
-                        .disabled(!desk.ready || desk.currentTarget==nil || desk.changingWatch)
-                    }else if desk.followed==nil{
-                        Text("打开要关注的 Mac 应用，点底栏「关注」，即可开启实时活动。")
+                if let app=desk.active,!desk.desktop,!desk.parked,!choices.isEmpty{
+                    Section("添加 "+app.name+" 窗口"){
+                        ForEach(Array(choices.enumerated()),id:\.offset){pair in
+                            let option=pair.element
+                            Button{desk.startWatch(option)}label:{
+                                Label((option["name"] as? String ?? app.name)+" #"+String(option["window"] as? Int ?? 0),systemImage:"plus.circle")
+                            }.disabled(!desk.ready || desk.watches.count>=3)
+                        }
                     }
-                    if desk.followed != nil{
-                        Button("取消关注",role:.destructive){Task{await desk.endWatch();dismiss()}}
-                            .disabled(desk.changingWatch)
+                }
+                if !desk.watches.isEmpty{
+                    Section("后台提醒"){
+                        Label(desk.watchInfo.isEmpty ? "正在登记提醒":desk.watchInfo,systemImage:"bell")
+                        if !ActivityAuthorizationInfo().areActivitiesEnabled{
+                            Button("打开系统设置"){if let url=URL(string:UIApplication.openSettingsURLString){openURL(url)}}
+                        }
+                        Text("确认、授权和任务完成分别提醒。点提醒回到原窗口，由你决定是否批准。网页推送不会更新后台灵动岛。")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
-                }footer:{
-                    Text("切到其他应用或锁屏后查看实时活动。长按灵动岛可展开提示，点「打开窗口」可回到 Mac 原窗口。")
                 }
             }
+            .task{await desk.inspectWindows()}
             .navigationTitle("窗口关注与灵动岛").navigationBarTitleDisplayMode(.inline)
             .toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){dismiss()}}}
         }.presentationDetents([.medium,.large])

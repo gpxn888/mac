@@ -115,19 +115,20 @@ struct PopupBanner:View{
 
 struct CompletionBanner:View{
     @ObservedObject var desk:Desk
+    let window:WatchedWindow
     var body:some View{
         HStack{
             Button{
-                desk.completionNotice=false
-                desk.handleWatchLink(URL(string:"palmdesk://watch")!)
+                desk.alerts.removeAll{$0==window.id}
+                desk.handleWatchLink(URL(string:"palmdesk://watch/"+window.id)!)
             }label:{
-                Label(desk.watchedName+" · 任务已完成",systemImage:"checkmark.circle.fill")
+                Label(window.name+" · "+(desk.signals[window.id]?.status ?? "查看窗口"),systemImage:desk.signals[window.id]?.kind=="done" ? "checkmark.circle.fill":"exclamationmark.circle.fill")
                     .font(.subheadline.bold()).frame(maxWidth:.infinity,alignment:.leading)
                     .contentShape(Rectangle())
             }
-            Button{desk.completionNotice=false}label:{
+            Button{desk.alerts.removeAll{$0==window.id}}label:{
                 Image(systemName:"xmark.circle.fill").frame(width:44,height:44)
-            }.accessibilityLabel("收起完成提醒")
+            }.accessibilityLabel("收起关注提醒")
         }.buttonStyle(.plain).padding(.leading,16).padding(6)
             .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)).padding(.horizontal,12)
     }

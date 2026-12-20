@@ -24,6 +24,25 @@ enum DeviceCheck {
             }catch{log("activityError=\(String(describing:error).prefix(110))")}
         }
         if let pair=d.saved{
+            if CommandLine.arguments.contains("PalmDeskMulti"){
+                defer{log("done")}
+                d.connect(pair,route:.lan)
+                for _ in 0..<160 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}
+                guard let client=d.link,d.connected else{log("lan=false");return}
+                var targets=[Row]()
+                for bundle in ["com.openai.codex","com.deepseek.dsh","io.github.lee-xeo.claude-cage"]{
+                    let r=try? await client.post(["cmd":"watchWindows","id":bundle])
+                    if let t=(r?["windows"] as? [Row])?.first{targets.append(t)}
+                }
+                log("lan=true targets=\(targets.count)")
+                let slots=targets.compactMap{WatchedWindow($0,name:"Test")}
+                guard slots.count==3 else{return}
+                d.watches=slots
+                for _ in 0..<90 where d.signals.count<3{try? await Task.sleep(nanoseconds:100_000_000)}
+                log("observed=\(d.signals.count) sameLink=\(client===d.link)")
+                d.watches=[];d.signals=[:];d.alerts=[]
+                return
+            }
             d.connect(pair,route:.usb)
             for _ in 0..<150 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}
             log("usb=\(d.connected) state=\(d.status)")

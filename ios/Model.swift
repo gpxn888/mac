@@ -13,14 +13,16 @@ struct AppItem:Identifiable {
 }
 
 @MainActor final class Desk:ObservableObject {
-    @Published var followed:Row?
+    @Published var watches=[WatchedWindow]()
+    @Published var signals=[String:WatchSignal]()
+    @Published var alerts=[String]()
     @Published var watchInfo=""
-    @Published var watchStatus=""
-    @Published var completionNotice=false
-    var completedRevision=""
-    @Published var liveInfo=""
-    @Published var changingWatch=false
-    @Published var remoteLive=false
+    @Published var islands=[String:String]()
+    @Published var windowOptions=[Row]()
+    var registration:Task<Void,Never>?
+    var watchEpoch=0
+    var tokens=[String:String]()
+    var tokenJobs=[String:Task<Void,Never>]()
     @Published var macCopy:(token:String,label:String)?
     func useMacCopy(_ result:Row){
         guard let token=result["pasteToken"] as? String else{macCopy=nil;return}
@@ -33,8 +35,7 @@ struct AppItem:Identifiable {
         touch("pasteMac",["pasteToken":value.token])
     }
     var webEnabled=false
-    var currentTarget:Row?,tokenTask:Task<Void,Never>?
-    var activityToken="",previousKind=""
+    @Published var currentTarget:Row?
     @Published var saved=Pair.load()
     @Published var apps=[AppItem]()
     @Published var active:AppItem?
@@ -244,7 +245,7 @@ struct AppItem:Identifiable {
         if notificationHD{setSessionQuality(false)}
         parked=false;clearInput()
         if !switchingWindow || !pipEnabled{floating.stop()}
-        zoom=1;openPending=false;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
+        zoom=1;openPending=false;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;windowOptions=[];scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
         active=nil;ready=false;dimensions="";stamp="";focus="";childWindow=false;menu=false
     }
     func useRelay()->Bool{
@@ -329,11 +330,11 @@ struct AppItem:Identifiable {
     }
     private func monitor(_ client:Link,_ generation:Int)async throws{
         let visible=UIApplication.shared.applicationState == .active
-        let r=try await client.post(["cmd":"monitor","active":active?.id ?? "","watch":followed.map{[$0]} ?? [],
+        let r=try await client.post(["cmd":"monitor","active":active?.id ?? "","watch":watches.map{$0.target},
                                      "popupVersion":1,"visible":visible])
         guard generation==ticket,link===client,!Task.isCancelled else{return}
         if visible{receivePopups(r)}
-        if followed != nil,let failure=r["iosPushError"] as? Int,failure != 0{
+        if !watches.isEmpty,let failure=r["iosPushError"] as? Int,failure != 0{
             watchInfo="推送未送达，请检查 Mac 配置（"+String(failure)+"）"
         }
         await refreshWatch(r)
@@ -366,7 +367,7 @@ struct AppItem:Identifiable {
                 _=try await client.post(["cmd":"probe"])
                 guard !Task.isCancelled,link===client,ticket==generation else{return}
                 needsProbe=false
-                if followed != nil{Task{await registerWatch()}}
+                if !watches.isEmpty{Task{await registerWatch()}}
             }catch{
                 guard !Task.isCancelled,link===client,ticket==generation else{return}
                 // A stale idle socket is common after suspension. Let live/monitor
@@ -395,7 +396,11 @@ struct AppItem:Identifiable {
                         let point=CGPoint(x:x,y:y)
                         if point != editorAnchor{editorAnchor=point}
                     }
-                    if !desktop,let pid=r["pid"] as? Int,let win=r["window"] as? Int{currentTarget=["id":item.id,"window":win,"pid":pid]}
+                    if !desktop,let pid=r["pid"] as? Int,let win=r["window"] as? Int{
+                        if currentTarget?["window"] as? Int != win || currentTarget?["pid"] as? Int != pid{
+                            currentTarget=["id":item.id,"window":win,"pid":pid]
+                        }
+                    }
                     if !pipPaused && (stamp != key || client.stream==nil){
                         let sameWindow=stamp==key
                         if !sameWindow{
@@ -424,7 +429,7 @@ struct AppItem:Identifiable {
                 }
                 if needsProbe,UIApplication.shared.applicationState == .active{
                     needsProbe=false
-                    if followed != nil{Task{await registerWatch()}}
+                    if !watches.isEmpty{Task{await registerWatch()}}
                 }
                 failures=0;recovery=""
             }catch{
@@ -457,7 +462,8 @@ struct AppItem:Identifiable {
         }
     }
     func touch(_ kind:String,_ args:Row=[:]){
-        guard !parked,let item=active,let client=link,ready,!busy else{return}
+        let editing=["type","delete","enter","paste"].contains(kind)
+        guard !parked,let item=active,let client=link,!busy,ready || (editing && !focus.isEmpty) else{return}
         var q:Row=["cmd":"touch","id":item.id,"stamp":stamp,"kind":kind]
         q.merge(args){_,v in v}
         if ["tap","double","keyboard","context"].contains(kind){q["secureKeyboard"]=true}
@@ -481,7 +487,16 @@ struct AppItem:Identifiable {
         input=Task{
             defer{if kind=="scroll" && ticket==g{scrollPending=false}}
             await previous?.value
-            guard inputEpoch==epoch,ticket==g,stamp==window,ready,!Task.isCancelled else{return}
+            if editing && !ready{
+                for _ in 0..<24 where !ready && stamp==window && inputEpoch==epoch && !Task.isCancelled{
+                    try? await Task.sleep(nanoseconds:50_000_000)
+                }
+            }
+            guard inputEpoch==epoch,ticket==g,stamp==window,!Task.isCancelled else{return}
+            guard ready else{
+                if editing{clearInput();error="连接未恢复，文字未写入，请重新点选输入框"}
+                return
+            }
             if kind=="move",serial != motionSerial{return}
             if let f=q["focus"] as? String,f != focus{return}
             do{
@@ -499,7 +514,7 @@ struct AppItem:Identifiable {
                 if kind=="paste"{toast("已发送粘贴操作")}
                 if let s=r["clipboard"] as? String{macCopy=nil;UIPasteboard.general.string=s;toast("已复制到 iPhone")}
             }catch{if inputEpoch==epoch,ticket==g{
-                if ["type","delete","enter","paste"].contains(kind){focus=""}
+                if editing{clearInput()}
                 if ["copy","selectText","context"].contains(kind){toast(error.localizedDescription)}else{report(error)}
             }}
         }
