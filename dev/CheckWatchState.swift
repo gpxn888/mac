@@ -18,6 +18,11 @@ import Foundation
             precondition(signals[i].receive(["state":"idle"]))
             precondition(!signals[i].receive(["state":"idle"]))
         }
+        var terminal=WatchSignal()
+        let denied:[String:Any]=["state":"approval","promptID":"screen-permission"]
+        precondition(terminal.receive(denied) && terminal.kind=="permission")
+        precondition(!terminal.receive(denied))
+        precondition(terminal.receive(["state":"done","completion":"new"]))
         print("Multi-window registration, confirmation and completion OK")
     }
 }
