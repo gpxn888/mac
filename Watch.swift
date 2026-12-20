@@ -19,13 +19,17 @@ func rect(_ x:AX)->CGRect? {
 func matches(_ a:CGRect,_ b:CGRect)->Bool{
  abs(a.minX-b.minX)<3 && abs(a.minY-b.minY)<3 && abs(a.width-b.width)<3 && abs(a.height-b.height)<3
 }
-func walk(_ root:AX,_ limit:Int,_ until:Double,_ f:(AX,String)->Bool) {
+func walk(_ root:AX,_ limit:Int,_ until:Double,inspectPlaceholder:Bool=false,_ f:(AX,String)->Bool) {
  var left=limit
  func visit(_ x:AX,_ depth:Int){
   guard left>0,depth<48,ProcessInfo.processInfo.systemUptime<until else{return}
   left-=1
   let r=text(x,"AXRole")
-  if ["AXTextField","AXTextArea","AXComboBox","AXImage","AXPasswordField"].contains(r) || text(x,"AXSubrole").contains("Secure"){return}
+  if text(x,"AXSubrole").contains("Secure"){return}
+  if ["AXTextField","AXTextArea","AXComboBox","AXImage","AXPasswordField"].contains(r){
+   if inspectPlaceholder && (r=="AXTextField" || r=="AXTextArea"){_ = f(x,"placeholder")}
+   return
+  }
   if !f(x,r) || ["AXButton","AXStaticText","AXLink"].contains(r){return}
   for c in children(x).reversed(){
    if left<=0 || ProcessInfo.processInfo.systemUptime>=until{break}
@@ -296,6 +300,39 @@ func permissionButton(_ label:String,_ identifier:String)->Bool{
  ["批准","批准一次","同意","授权","允许","允许一次","始终允许","允许本次","仅允许一次","本次允许","允许此次","确认执行","确认","继续执行","同意并继续","批准并运行","确认并运行","approve","allow","allow once","always allow","accept changes","approve once","allow this time","accept and run","confirm","authorize","run command","yes, proceed"].contains(label)
  || ["approve-button","allow-once","confirm-button","permission-allow"].contains(identifier)
 }
+// A question card can replace the stop control while the agent still
+// awaits input. Match the card itself, including disabled submit buttons.
+// Never read editor values or expose an answer as a notification.
+struct ReplyCard {
+ var waiting=false,answer=false,skip=false,submit=false,processing=false
+ mutating func observe(_ label:String,button:Bool){
+  let t=label.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+  if button{
+   skip = skip || ["跳过","跳過","skip","skip question"].contains(t)
+   submit = submit || ["提交","提交回答","提交答案","submit","submit answer","submit answers"].contains(t)
+  }
+  if ["等待你的操作","等待你操作","等待您的操作","等待用户操作","等待你的回答","等待你回答","等待你的回复","等待你选择","需要你回答","waiting for your input","waiting for your response","waiting for your action"].contains(where:t.hasPrefix){waiting=true}
+  if ["输入你的答案","输入您的答案","请输入你的答案","请输入答案","输入你的回答","type your answer","enter your answer","your answer"].contains(where:t.hasPrefix){answer=true}
+  if t.hasPrefix("深度求索中") || t.hasPrefix("正在生成回答"){processing=true}
+ }
+ var pending:Bool{waiting || answer || (skip && submit)}
+}
+struct ChatProgress {
+ var quietSince:Double?
+ mutating func resolve(_ state:String,now:Double)->String{
+  // One incomplete AX snapshot during the transition into an approval
+  // sheet must not cause a permanent completion push.
+  if state=="busy"{quietSince = -1;return state}
+  if state=="unknown"{if quietSince != nil{quietSince = -1};return state}
+  if state != "idle"{quietSince=nil;return state}
+  guard let t=quietSince else{return state}
+  if t<0{quietSince=now;return "unknown"}
+  if now-t<0.65{return "unknown"}
+  quietSince=nil
+  return state
+ }
+}
+var progressByWindow=[String:ChatProgress]()
 func task(_ window:AX,_ id:String)->Row{
  let chat=["com.openai.codex","com.openai.chat","com.deepseek.dsh"].contains(id)
  var composer=false,progress=false,approveKey=""
@@ -303,7 +340,18 @@ func task(_ window:AX,_ id:String)->Row{
  var busy=false,approval=false,question=false,done=false,found=false
  var sample=[String](),original=[String](),prompt=""
  let until=ProcessInfo.processInfo.systemUptime+0.24
- walk(window,700,until){x,r in
+ var card=ReplyCard()
+ let bounds=rect(window)
+ func visible(_ x:AX)->Bool{
+  guard let bounds,let b=rect(x) else{return true}
+  return b.height>2 && b.width>2 && bounds.intersects(b)
+ }
+ walk(window,700,until,inspectPlaceholder:chat){x,r in
+  if r=="placeholder"{
+   let placeholder=text(x,"AXPlaceholderValue")
+   if !placeholder.isEmpty && visible(x){card.observe(placeholder,button:false)}
+   return false
+  }
   if text(x,"AXSubrole").contains("Dialog") || r=="AXSheet"{return false}
   if r=="AXProgressIndicator"{progress=true;found=true}
   if r=="AXButton",["stop-button","stop-generating","stop-streaming","composer-stop-button"].contains(text(x,"AXIdentifier").lowercased()){busy=true;found=true}
@@ -312,10 +360,14 @@ func task(_ window:AX,_ id:String)->Row{
   let raw=(value.isEmpty ? text(x,"AXTitle"):value).trimmingCharacters(in:.whitespacesAndNewlines)
   let t=raw.lowercased()
   if t.isEmpty{return true}
+  if chat{
+   if !visible(x){return true}
+   card.observe(t,button:r=="AXButton")
+  }
   found=true
   if r=="AXButton"{
    if ["stop","stop generating","stop streaming","stop response","stop processing","interrupt","停止","停止生成","停止回答","停止响应","停止输出","中断"].contains(t){busy=true}
-   if ["发送","发送消息","听写","send","send message","dictate","提交"].contains(t) ||
+   if ["发送","发送消息","听写","send","send message","dictate"].contains(t) ||
       (id=="com.deepseek.dsh" && (t.contains("语音对话") || t.contains("voice chat"))){composer=true}
    if readAX(x,"AXEnabled") as? Bool != false && permissionButton(t,text(x,"AXIdentifier").lowercased()){
     approval=true
@@ -335,6 +387,13 @@ func task(_ window:AX,_ id:String)->Row{
   return true
  }
  if !chat && progress{busy=true}
+ if card.processing{busy=true}
+ if card.pending{
+  // A visible reply card takes precedence over "confirm" on the card
+  // itself and any retained response or progress indicator behind it.
+  return ["state":"question","preview":"正在等待你的操作，请打开窗口回答",
+          "promptID":signalKey(prompt.isEmpty ? "reply-card":prompt)]
+ }
  // Old messages can retain retry buttons while the next turn is running.
  // A partial accessibility scan with no composer must not imply completion.
  let idle=chat ? (composer ? "idle":"unknown"):(done ? "done":found ? "idle":"unknown")
@@ -418,6 +477,17 @@ func scan(_ q:Row)->Row{
    }
   }
  }
+ var nextProgress=[String:ChatProgress]()
+ for i in states.indices{
+  guard let id=states[i]["id"] as? String,["com.openai.codex","com.openai.chat","com.deepseek.dsh"].contains(id),
+        let pid=states[i]["pid"] as? Int32,let win=states[i]["window"] as? Int,
+        let value=states[i]["state"] as? String else{continue}
+  let key="\(id):\(pid):\(win)"
+  var progress=progressByWindow[key] ?? ChatProgress()
+  states[i]["state"]=progress.resolve(value,now:ProcessInfo.processInfo.systemUptime)
+  nextProgress[key]=progress
+ }
+ progressByWindow=nextProgress
  // Capture after AX scans so cold-start OCR cannot starve other windows.
  if q["terminalSignals"] as? Bool==true{
   for i in states.indices where states[i]["id"] as? String==cageID && states[i]["state"] as? String=="unknown"{

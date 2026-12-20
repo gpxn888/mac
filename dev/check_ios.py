@@ -4,8 +4,14 @@ from pathlib import Path
 
 with tempfile.TemporaryDirectory() as tmp:
     base=Path(tmp)
-    for name in ('connection_health.py','display','stream','watcher','live_host.py','transfers.py','relay.py','native_view.py','ios_pair.py','ios_push.py','popup_alerts.py','web_push.py','peer_link.py','palm-peer'):
+    for name in ('connection_health.py','stream','watcher','live_host.py','transfers.py','relay.py','native_view.py','ios_pair.py','ios_push.py','popup_alerts.py','web_push.py','peer_link.py','palm-peer'):
         (base/name).symlink_to(Path(name).resolve())
+    # The user's running host may already own the production display identity.
+    # Keep the test screen and its geometry separate from that host.
+    display=Path('Display.m').read_text().replace('@(107+anchor)','@(117+anchor)').replace('@(73707+anchor)','@(73717+anchor)')
+    (base/'Display.m').write_text(display)
+    sp.run(['clang','-fobjc-arc','-framework','Cocoa','-framework','ApplicationServices',
+            base/'Display.m','-o',base/'display'],check=True)
     if os.getenv("PALM_STEADY"):
         # Suppress new encoded frames after the first keyframe in the test
         # process. Mouse movement and blinking carets must not mask idle timeouts.

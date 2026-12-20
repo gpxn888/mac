@@ -32,7 +32,7 @@ func names(_ x:AX)->[String] {
 var catalog=[String:URL]()
 var iconCache=[String:String]()
 func appIcon(_ url:URL,_ size:Int)->String{
- let key="\(size):"+url.path
+ let key="\(size):"+url.path+":"+iconRevision(url)
  if let cached=iconCache[key]{return cached}
  let im=ws.icon(forFile:url.path)
  guard let rep=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:size,pixelsHigh:size,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0),let ctx=NSGraphicsContext(bitmapImageRep:rep) else{return ""}
@@ -45,6 +45,30 @@ func appIcon(_ url:URL,_ size:Int)->String{
  iconCache[key]=b
  return b
 }
+func iconRevision(_ url:URL)->String{
+ let info=Bundle(url:url)?.infoDictionary
+ return (info?["CFBundleShortVersionString"] as? String ?? "")+"-"+(info?["CFBundleVersion"] as? String ?? "")
+}
+// Fetch the window table once, without exposing titles or private paths.
+// A hidden app can still have a process entry with no on-screen window.
+func runningSlots()->[Row]{
+ var byPID=[Int32:[Int]]()
+ let list=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [Row] ?? []
+ for entry in list{
+  guard let pid=entry["kCGWindowOwnerPID"] as? Int32,entry["kCGWindowLayer"] as? Int==0,
+        let n=entry["kCGWindowNumber"] as? Int,n>0,let bounds=entry["kCGWindowBounds"] as? Row,
+        let rect=CGRect(dictionaryRepresentation:bounds as CFDictionary),rect.width>=220,rect.height>=140,
+        (entry["kCGWindowAlpha"] as? Double ?? 1)>0 else{continue}
+  byPID[pid,default:[]].append(n)
+ }
+ var rows=[Row]()
+ for a in ws.runningApplications where a.activationPolicy == .regular && !a.isTerminated{
+  guard let id=a.bundleIdentifier,catalog[id] != nil else{continue}
+  let pid=a.processIdentifier
+  for n in byPID[pid] ?? [0]{rows.append(["id":id,"pid":pid,"window":n])}
+ }
+ return rows
+}
 func apps(_ icons:Bool=false,_ compact:Bool=false,_ cached:Set<String>=[])->Row{
  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.025))
  var rows=[Row](), seen=Set<String>()
@@ -53,7 +77,7 @@ func apps(_ icons:Bool=false,_ compact:Bool=false,_ cached:Set<String>=[])->Row{
  let id=b.bundleIdentifier ?? u.path
  guard catalog[id]==nil else{return}
  catalog[id]=u
- rows.append(["id":id,"icon":icons && !cached.contains(id) ? appIcon(u,compact ? 40:112):"","name":(FileManager.default.displayName(atPath:u.path) as NSString).deletingPathExtension,"running":NSRunningApplication.runningApplications(withBundleIdentifier:id).count>0])
+ rows.append(["id":id,"iconVersion":iconRevision(u),"icon":icons && !cached.contains(id) ? appIcon(u,compact ? 40:112):"","name":(FileManager.default.displayName(atPath:u.path) as NSString).deletingPathExtension,"running":NSRunningApplication.runningApplications(withBundleIdentifier:id).count>0])
  }
  catalog.removeAll()
  for a in ws.runningApplications where a.activationPolicy == .regular {if let u=a.bundleURL{add(u)}}
@@ -1218,7 +1242,16 @@ func run(_ q:Row)->Row{
   }
   return ["icons":icons]
  }
- if q["cmd"] as? String=="apps"{return apps(q["native"] as? Bool == true,q["compactIcons"] as? Bool == true,Set(q["cachedIcons"] as? [String] ?? []))}
+ if q["cmd"] as? String=="runningSlots"{
+  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.002))
+  return ["instances":runningSlots()]
+ }
+ if q["cmd"] as? String=="apps"{
+  let native=q["native"] as? Bool==true
+  var result=apps(native && q["deferIcons"] as? Bool != true,q["compactIcons"] as? Bool == true,Set(q["cachedIcons"] as? [String] ?? []))
+  if native && q["instances"] as? Bool==true{result["instances"]=runningSlots()}
+  return result
+ }
  if q["cmd"] as? String=="open"{
  guard let id=q["id"] as? String else{return fail("请刷新应用列表")}
  if q["native"] as? Bool==true,let pid=q["targetPid"] as? Int32{

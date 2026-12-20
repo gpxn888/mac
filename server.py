@@ -190,6 +190,10 @@ class Handler(BaseHTTPRequestHandler):
      if mobile and secure and q.get('watch') and not (push and push.current):
       q['terminalSignals']=True
     result=monitor(q)
+    if secure and mobile and q.get("instances") is True and "error" not in result:
+     with lock:
+      if identify(auth)!="ios":return self.reply({},401)
+      result.update(rpc(dict(cmd="runningSlots")))
     if mobile and push and q.get('popupVersion')==1 and not q.get('press') and 'error' not in result:
      result['popups']=push.popups.observe(result,digest,q.get('visible') is True)
      result['popupError']=push.popups.failure if push.popups.enabled() else 0
