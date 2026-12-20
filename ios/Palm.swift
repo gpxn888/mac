@@ -140,17 +140,7 @@ struct Home:View{
                             }.padding(.horizontal,16).frame(minHeight:48)
                             .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
                         }
-                        transferCard
-                        Button{showingWatch=true}label:{
-                            HStack(spacing:10){
-                                Image(systemName:d.watches.isEmpty ? "eye":"eye.fill")
-                                Text(d.watches.isEmpty ? "窗口关注与灵动岛":"窗口关注与灵动岛 · \(d.watches.count)/3")
-                                    .font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
-                                Spacer()
-                                Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
-                            }.padding(.horizontal,16).frame(minHeight:48)
-                            .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18,style:.continuous))
-                        }.buttonStyle(.plain)
+                        watchCard
                     }
                     let running=d.tiles.filter{$0.running}
                     if !running.isEmpty{
@@ -173,6 +163,7 @@ struct Home:View{
             ToolbarItem(placement:.navigationBarTrailing){Menu{
                 qualityMenu
                 pipToggle
+                Button{destination=nil;sharing=true}label:{Label("传送",systemImage:"arrow.up.arrow.down")}
                 Button("连接方式"){routes=true}
                 Button("后台提醒"){webAlerts=true}
                 Button("刷新应用"){d.refreshApps()}
@@ -181,20 +172,26 @@ struct Home:View{
             }label:{Image(systemName:"ellipsis.circle")}}
         }
     }
-    var transferCard:some View{
-        Button{destination=nil;sharing=true}label:{
+    var watchCard:some View{
+        let action=d.watches.filter{["approval","question"].contains(d.signals[$0.id]?.kind ?? "")}
+        var summary=d.watches.isEmpty ? "关注任务进度、授权和提问":"查看窗口状态与灵动岛"
+        if let w=action.first{
+            let status=d.signals[w.id]?.status ?? "待处理"
+            summary=w.name+" · "+status
+            if action.count>1{summary+=" 等 "+String(action.count)+" 项"}
+        }
+        return Button{showingWatch=true}label:{
             HStack(spacing:14){
-                Image(systemName:"arrow.up.arrow.down").font(.title3.bold()).foregroundStyle(.white)
-                    .frame(width:46,height:46).background(.blue.gradient,in:RoundedRectangle(cornerRadius:14,style:.continuous))
+                Image(systemName:action.isEmpty ? "eye.fill":"bell.badge.fill")
+                    .font(.title3.bold()).foregroundStyle(.white)
+                    .frame(width:46,height:46)
+                    .background((action.isEmpty ? Color.blue:Color.orange).gradient,in:RoundedRectangle(cornerRadius:14,style:.continuous))
                 VStack(alignment:.leading,spacing:5){
-                    Text("传送").font(.headline)
-                    if transfers.running{
-                        ProgressView(value:transfers.progress)
-                    }else{
-                        Text("剪贴板、照片、视频与文件").font(.subheadline).foregroundStyle(.secondary)
-                    }
+                    Text("关注窗口").font(.headline)
+                    Text(summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 }
-                Spacer()
+                Spacer(minLength:0)
+                Text(String(d.watches.count)).font(.body.monospacedDigit()).foregroundStyle(.secondary)
                 Image(systemName:"chevron.right").font(.subheadline.bold()).foregroundStyle(.tertiary)
             }.padding(16).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:24,style:.continuous))
         }.buttonStyle(.plain)
@@ -297,7 +294,7 @@ struct Home:View{
     }
     var followMenu:some View{
         Button{
-            if !d.watchingCurrent && d.watches.count<3{d.startWatch()}
+            if !d.watchingCurrent{d.startWatch()}
             showingWatch=true
         }label:{
             VStack(spacing:1){

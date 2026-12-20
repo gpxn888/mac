@@ -132,6 +132,7 @@ struct AppItem:Identifiable {
     @Published var popups=[MacPopup]()
     @Published var popupWarning=""
     var ignoredPopups=Set<String>()
+    var lastFocusHint:TimeInterval = -10
     var inputEpoch=0
     var needsProbe=false
     var lastRepair:TimeInterval = -100
@@ -564,7 +565,7 @@ struct AppItem:Identifiable {
         if kind=="type"{q["keyEvents"]=true}
         if kind=="pasteMac",!focus.isEmpty{q["focus"]=focus}
         if ["type","delete","enter","paste"].contains(kind){
-            guard !focus.isEmpty else{error="请先点选输入框";return}
+            guard !focus.isEmpty else{return}
             q["focus"]=focus
         }
         if kind=="scroll"{
@@ -585,7 +586,7 @@ struct AppItem:Identifiable {
             }
             guard inputEpoch==epoch,ticket==g,stamp==window,!Task.isCancelled else{return}
             guard ready else{
-                if editing{clearInput();error="连接未恢复，文字未写入，请重新点选输入框"}
+                if editing{clearInput();toast("连接未恢复，请重新点选输入框")}
                 return
             }
             if kind=="move",serial != motionSerial{return}
@@ -605,6 +606,16 @@ struct AppItem:Identifiable {
                 if kind=="paste"{toast("已发送粘贴操作")}
                 if let s=r["clipboard"] as? String{macCopy=nil;UIPasteboard.general.string=s;toast("已复制到 iPhone")}
             }catch{if inputEpoch==epoch,ticket==g{
+                let message=error.localizedDescription
+                if ["已切换应用","输入位置已改变","焦点已改变","请等待目标窗口回到前台","窗口位置已变"].contains(where:message.contains){
+                    if q["focus"] != nil{clearInput()}
+                    let now=ProcessInfo.processInfo.systemUptime
+                    if now-lastFocusHint>5{
+                        lastFocusHint=now
+                        toast(editing ? "输入已暂停，请重新点选输入框":"窗口已变化，请再点一次")
+                    }
+                    return
+                }
                 if editing{clearInput()}
                 if ["copy","selectText","context"].contains(kind){toast(error.localizedDescription)}else{report(error)}
             }}

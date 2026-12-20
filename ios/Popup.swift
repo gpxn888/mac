@@ -3,11 +3,13 @@ import SwiftUI
 struct MacPopup:Identifiable,Equatable{
     let id:String,app:String,title:String,summary:String
     let pid:Int,window:Int
-    let system:Bool,protected:Bool,closable:Bool
+    let system:Bool,protected:Bool,closable:Bool,important:Bool
     init?(_ value:Row){
         guard let key=value["route"] as? String,UUID(uuidString:key) != nil,
               let bundle=value["id"] as? String,let process=value["pid"] as? Int else{return nil}
+        guard bundle != "test.palm.text" else{return nil}
         id=key;app=bundle;pid=process
+        important=value["important"] as? Bool==true
         window=value["window"] as? Int ?? 0
         system=value["system"] as? Bool==true
         closable=value["closable"] as? Bool==true
@@ -44,7 +46,7 @@ extension Desk{
         guard popups.contains(where:{$0.id==popup.id}) else{return}
         dismissPopup(popup)
         guard popup.system,!popup.protected else{return}
-        guard popup.closable,let client=link else{error="仅收起手机提示，Mac 没有提供单独关闭按钮";return}
+        guard popup.closable,let client=link else{toast("已收起手机提示，Mac 未提供关闭按钮");return}
         Task{
             do{
                 let r=try await client.post(["cmd":"dismissPopup","route":popup.id])
@@ -89,7 +91,7 @@ struct PopupBanner:View{
         HStack(spacing:4){
             Button{desk.viewPopup(popup)}label:{
                 HStack(spacing:10){
-                    Image(systemName:"bell.badge.fill").foregroundStyle(.orange)
+                    Image(systemName:popup.important ? "exclamationmark.triangle.fill":"bell.badge.fill").foregroundStyle(popup.important ? Color.orange:Color.blue)
                     VStack(alignment:.leading,spacing:2){
                         Text(popup.title+(desk.popups.count>1 ? " · 还有 \(desk.popups.count-1) 条":"")).font(.subheadline.bold()).lineLimit(1)
                         Text(popup.summary).font(.footnote).foregroundStyle(.secondary).lineLimit(2)

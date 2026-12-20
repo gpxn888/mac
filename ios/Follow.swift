@@ -132,7 +132,6 @@ extension Desk {
     func startWatch(_ chosen:Row?=nil){
         guard let item=active,!desktop,let t=chosen ?? currentTarget,ready,
               let w=WatchedWindow(t,name:item.name),w.app==item.id,!watches.contains(where:{$0.matches(t)}) else{return}
-        guard watches.count<3 else{toast("已关注三个窗口，请先取消其中一个");return}
         watches.append(w);saveWatches();requestLive(w)
         Task{
             await registerWatch()
@@ -144,7 +143,7 @@ extension Desk {
     func restoreWatch(){
         let d=UserDefaults.standard
         if let data=d.data(forKey:"watchList"),let stored=try? JSONDecoder().decode([WatchedWindow].self,from:data){
-            watches=Array(stored.filter{$0.expiry>Date()}.prefix(3))
+            watches=stored.filter{$0.expiry>Date()}
         }else if let old=d.dictionary(forKey:"watch"),let expiry=d.object(forKey:"watchExpires") as? Date,expiry>Date(),
                  let w=WatchedWindow(old,name:d.string(forKey:"watchName") ?? "Mac",id:d.string(forKey:"watchRoute") ?? UUID().uuidString,expiry:expiry){
             watches=[w]

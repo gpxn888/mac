@@ -43,7 +43,7 @@ struct WatchPanel:View {
     var body:some View{
         NavigationStack{
             List{
-                Section("正在关注 · \(desk.watches.count) / 3"){
+                Section("正在关注 · \(desk.watches.count)"){
                     ForEach(desk.watches){w in slot(w)}
                     if desk.watches.isEmpty{Text("在应用窗口点「关注」，即可接收任务进度和确认提醒。")}
                 }
@@ -53,7 +53,7 @@ struct WatchPanel:View {
                             let option=pair.element
                             Button{desk.startWatch(option)}label:{
                                 Label((option["name"] as? String ?? app.name)+" #"+String(option["window"] as? Int ?? 0),systemImage:"plus.circle")
-                            }.disabled(!desk.ready || desk.watches.count>=3)
+                            }.disabled(!desk.ready)
                         }
                     }
                 }
