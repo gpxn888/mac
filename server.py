@@ -335,6 +335,8 @@ class Handler(BaseHTTPRequestHandler):
       first=rpc(probe)
       first['preparedFit']=size
      if 'stamp' in first:res['initial']=live.prepare(first,q)
+    if secure and native and role=='ios' and cmd=='apps' and owner is None and 'apps' in res and q.get('instances') is True and isinstance(q.get('cachedIcons'),list):
+     live.standby()
     if self.server is public and role=='ios' and cmd=='apps' and q.get('compactIcons') is True:
      remote_catalog(res)
      health.note('catalog-ready')

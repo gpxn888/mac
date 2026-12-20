@@ -107,16 +107,17 @@ static void quickPlace(AXUIElementRef w,CGRect r,CGWindowID win){
     }
 }
 int main(int argc,char **argv){ @autoreleasepool{
- if(argc!=10)return 2;
- CGWindowID windowID=(CGWindowID)strtoul(argv[9],NULL,10);
- BOOL local=!strcmp(argv[8],"local");
+ BOOL standby=argc==2 && !strcmp(argv[1],"--standby");
+ if(!standby && argc!=10)return 2;
+ CGWindowID windowID=standby?0:(CGWindowID)strtoul(argv[9],NULL,10);
+ BOOL local=!standby && !strcmp(argv[8],"local");
  [NSApplication sharedApplication];
- BOOL fast=!strcmp(argv[8],"phone");
- CGRect orig=CGRectMake(atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),atoi(argv[5]));
- __attribute__((objc_precise_lifetime)) id held=windowFor(atoi(argv[1]),windowID,orig);
+ BOOL fast=standby || !strcmp(argv[8],"phone");
+ CGRect orig=standby?CGRectZero:CGRectMake(atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),atoi(argv[5]));
+ __attribute__((objc_precise_lifetime)) id held=standby?nil:windowFor(atoi(argv[1]),windowID,orig);
  AXUIElementRef target=(__bridge AXUIElementRef)held;
- if(!target)return 3;
- int width=atoi(argv[6]),height=atoi(argv[7]);
+ if(!target && !standby)return 3;
+ int width=standby?440:atoi(argv[6]),height=standby?905:atoi(argv[7]);
  CGDirectDisplayID original=CGMainDisplayID();
  CGRect primary=CGDisplayBounds(original);
  BOOL fallback=CGDisplayModelNumber(original)==0x76697274;
@@ -204,6 +205,19 @@ int main(int argc,char **argv){ @autoreleasepool{
         if(CGMainDisplayID()!=original||!CGRectEqualToRect(CGDisplayBounds(original),primary)||
            !CGDisplayIsActive(did)||CGDisplayIsMain(did)||CGDisplayIsInMirrorSet(did)||
            r.size.width!=sw||r.size.height!=sh)return 7;
+        // Both a new standby helper and a parked one wait with no AX target.
+        if(!target){
+            if(!fgets(line,sizeof(line),stdin))break;
+            int pid,x,y,w,h;
+            if(sscanf(line,"next %d %u %d %d %d %d %d %d",&pid,&windowID,&x,&y,&w,&h,&width,&height)!=8)return 2;
+            orig=CGRectMake(x,y,w,h);
+            held=windowFor(pid,windowID,orig);
+            target=(__bridge AXUIElementRef)held;
+            if(!target)return 3;
+            if(width>1920||height>1920||width<120||height<120)return 5;
+            if(CGMainDisplayID()!=original || !CGRectEqualToRect(CGDisplayBounds(original),primary) ||
+               !CGRectEqualToRect(CGDisplayBounds(did),r))return 7;
+        }
         test=CGRectMake(r.origin.x+80,r.origin.y+48,width,height);
         if(rotating){
             AXValueRef size=AXValueCreate(kAXValueCGSizeType,&test.size);
@@ -245,13 +259,6 @@ int main(int argc,char **argv){ @autoreleasepool{
             // No capture, input target or old AX reference survives between leases.
             target=NULL;held=nil;
             puts("parked");fflush(stdout);
-            if(!fgets(line,sizeof(line),stdin))break;
-            int pid,x,y,w,h;
-            if(sscanf(line,"next %d %u %d %d %d %d %d %d",&pid,&windowID,&x,&y,&w,&h,&width,&height)!=8)return 2;
-            orig=CGRectMake(x,y,w,h);
-            held=windowFor(pid,windowID,orig);
-            target=(__bridge AXUIElementRef)held;
-            if(!target)return 3;
             fresh=YES;
         }else if(sscanf(line,"%d %d",&width,&height)!=2)break;
     }while(1);

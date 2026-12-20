@@ -114,7 +114,7 @@ import AVFoundation
         print("Transfer text, PNG and chunked file OK")
         if CommandLine.arguments.contains("--transfers-only"){return}
         let id="test.palm.text"
-        let catalog=try await client.post(["cmd":"apps","compactIcons":true,"instances":true,"deferIcons":true])
+        let catalog=try await client.post(["cmd":"apps","compactIcons":true,"instances":true,"deferIcons":true,"cachedIcons":[]])
         guard let catalogItems=catalog["apps"] as? [Row],
               catalogItems.contains(where:{$0["id"] as? String==id && $0["iconVersion"] != nil}),
               catalogItems.allSatisfy({($0["icon"] as? String ?? "").isEmpty}),
@@ -122,7 +122,12 @@ import AVFoundation
               let pid=slot["pid"] as? Int,let number=slot["window"] as? Int,number>0 else{throw Problem("catalog instance")}
         let monitorList=try await client.post(["cmd":"monitor","instances":true])
         guard (monitorList["instances"] as? [Row])?.contains(where:{$0["pid"] as? Int==pid && $0["window"] as? Int==number})==true else{throw Problem("monitor catalog")}
-        _=try await client.post(["cmd":"open","id":id,"picture":true,"targetPid":pid,"targetWindow":number])
+        let preparedApp=try await client.post(["cmd":"open","id":id,"picture":true,"targetPid":pid,"targetWindow":number,
+                                                "fast":true,"prepare":true,"fitW":470,"fitH":880])
+        guard let layout=preparedApp["initial"] as? Row,layout["layout"] as? String=="virtual",
+              layout["window"] as? Int==number else{throw Problem("catalog standby")}
+        _=try await client.post(["cmd":"live","id":id,"fit":false])
+        print("H264 catalog standby and restore OK")
         print("Remote catalog, deferred icons and per-window opening OK")
         let icons=try await client.post(["cmd":"icons","ids":[id,"unknown"]])
         guard let result=icons["icons"] as? [String:String], result.count==1,

@@ -71,3 +71,22 @@ class PreparedStreamTests(unittest.TestCase):
         self.host.serve(self.http,self.request,lambda:self.target)
         self.pending.kill.assert_called_once()
         self.assertEqual(self.host.spawn.call_count,2)
+
+    def test_standby_has_no_window_and_is_not_a_producer(self):
+        from unittest.mock import patch
+        host=self.host
+        host.end_video()
+        host.idle=host.stamp=None
+        with patch('live_host.sp.Popen') as spawn:
+            host.standby()
+            host.standby()
+            self.assertEqual(spawn.call_count,1)
+            self.assertEqual(spawn.call_args.args[0],['./display','--standby'])
+            self.assertIsNone(host.producer)
+            self.assertIsNone(host.display)
+            host.close_idle()
+            spawn.return_value.stdin.close.assert_called_once()
+            self.assertIsNone(host.idle)
+            host.stamp='live'
+            host.standby()
+            self.assertEqual(spawn.call_count,1)

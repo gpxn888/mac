@@ -74,8 +74,19 @@ class LiveHost:
         if self.idle:
             p,self.idle=self.idle,None
             p.stdin.close()
+            p.stdout.close()
             try:p.wait(timeout=5)
             except sp.TimeoutExpired:pass
+
+    def standby(self):
+        # Empty display only: no capture, window or input. The helper checks
+        # main screen geometry and provides a matching headless anchor.
+        if self.idle or self.display or self.producer or self.pending or self.stamp:return
+        try:
+            self.idle=sp.Popen(['./display','--standby'],stdin=sp.PIPE,stdout=sp.PIPE)
+            self.expiry=time.monotonic()+25
+        except OSError:
+            pass
 
     def park(self):
         # Release input and video before reusing just the empty virtual display.
@@ -128,6 +139,8 @@ class LiveHost:
         args=[d[k] for k in ('pid','x','y','width','height')]
         args.extend(size)
         self.layout='local' if q.get('layout')=='local' else 'virtual'
+        if self.idle and self.idle.poll() is not None:self.close_idle()
+        warming=bool(self.idle and '--standby' in self.idle.args)
         if self.idle:
             p,self.idle=self.idle,None
             try:
@@ -135,7 +148,10 @@ class LiveHost:
                 p.stdin.write(('next '+' '.join(map(str,request))+'\n').encode())
                 p.stdin.flush()
             except OSError:
-                p.stdin.close()
+                try:p.stdin.close()
+                except OSError:pass
+                p.stdout.close()
+                if warming:return self.move(d,q)
                 return False
         else:
             mode='phone' if self.fast else self.layout
@@ -145,6 +161,7 @@ class LiveHost:
             self.deadline=time.monotonic()+12
             return True
         self.stop()
+        if warming and p.returncode==7:return self.move(d,q)
         return False
 
     def feedback(self, delay):
