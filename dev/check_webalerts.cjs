@@ -35,7 +35,19 @@ async function check() {
   let target
   self.registration.scope='https://example.org/mac/'
   const clients={async openWindow(url){target=url}}
-  runInNewContext(readFileSync('docs/sw.js','utf8'),{self,clients})
+  let cached, install
+  const caches={async open(){return {async addAll(paths){cached=Array.from(paths)},async match(key){return key}}}}
+  self.skipWaiting=async()=>{}
+  runInNewContext(readFileSync('docs/sw.js','utf8'),{self,clients,caches})
+  events.install({waitUntil(p){install=p}})
+  await install
+  assert.deepEqual(cached,['./','./setup.js'])
+  for (const [method,path,expected] of [['GET','?notice=1',''],['GET','setup.js','setup.js'],
+      ['GET','?notice=1&data=private',null],['POST','?notice=1',null],['GET','other',null]]) {
+    let result=null
+    events.fetch({request:{method,url:self.registration.scope+path},respondWith(p){result=p}})
+    assert.equal(await result,expected===null?null:self.registration.scope+expected)
+  }
   events.push({data:{json:()=>({title:'掌桌',body:'测试确认？'})},waitUntil(){}})
   assert.equal(notification.body,'测试确认？')
   const route='01234567-1234-4321-ABCD-0123456789ab'
