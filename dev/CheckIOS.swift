@@ -322,8 +322,8 @@ import AVFoundation
             client.stop()
             prior=adapted
         }
-        _=try await client.post(["cmd":"desktop"])
-        let desktop=try await client.post(["cmd":"live","id":"@desktop"])
+        let prepared=try await client.post(["cmd":"desktop","prepare":true,"profile":client.profile,"quality":client.quality.rawValue])
+        guard let desktop=prepared["initial"] as? Row else{throw Problem("desktop geometry")}
         guard desktop["pid"] as? Int==0,let screenStamp=desktop["stamp"] as? String else{throw Problem("desktop")}
         let screen=DecoderH264(layer)
         received=false;screen.ready={received=true}
@@ -331,8 +331,12 @@ import AVFoundation
         for _ in 0..<60 where !received{try await Task.sleep(nanoseconds:100_000_000)}
         guard received,layer.status != .failed else{throw Problem("desktop video")}
         client.stop()
-        _=try await client.post(["cmd":"open","id":id,"picture":true,"fast":true])
-        guard try await client.post(["cmd":"live","id":id])["window"] as? Int==original else{throw Problem("desktop return")}
+        let start=ProcessInfo.processInfo.systemUptime
+        let back=try await client.post(["cmd":"open","id":id,"picture":true,"fast":true,"prepare":true,"profile":client.profile,"quality":client.quality.rawValue,"fitW":450,"fitH":905])
+        guard let first=back["initial"] as? Row,first["layout"] as? String=="virtual",first["window"] as? Int==original,
+              first["stamp"] as? String != nil,first["preparedFit"] as? [Int]==[450,905] else{throw Problem("prepared return")}
+        print("H264 prepared app ms",Int((ProcessInfo.processInfo.systemUptime-start)*1000))
+        guard try await client.post(["cmd":"live","id":id])["stamp"] as? String==first["stamp"] as? String else{throw Problem("desktop return")}
         do{
             _=try await client.post(["cmd":"live","id":"@desktop"])
             throw Problem("desktop still accessible")

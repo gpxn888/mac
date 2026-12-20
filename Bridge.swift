@@ -1267,7 +1267,12 @@ func run(_ q:Row)->Row{
    guard let window=windowsFor(pid).first(where:{$0.number==n}) else{return fail("无法恢复原关注窗口，请从首页打开应用")}
    target.activate(options:[])
    if windowsFor(pid).first?.number != n && !cycleWindow(target,window){return fail("无法定位关注窗口")}
-   RunLoop.current.run(until:Date(timeIntervalSinceNow:0.16))
+   if q["fast"] as? Bool==true{
+    for _ in 0..<16{
+     if ws.frontmostApplication?.processIdentifier==pid && windowsFor(pid).first?.number==n{break}
+     RunLoop.current.run(until:Date(timeIntervalSinceNow:0.01))
+    }
+   }else{RunLoop.current.run(until:Date(timeIntervalSinceNow:0.16))}
    guard windowsFor(pid).first?.number==n else{return fail("请先在 Mac 切换到关注窗口")}
   }else{target.unhide();target.activate(options:[])}
   current=target;watched[pid]=target;lastFrame="";activeFilter=nil;visualTargets.removeAll();refs.removeAll()

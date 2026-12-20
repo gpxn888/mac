@@ -28,3 +28,46 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(h.rate,h.minimum)
         for _ in range(12):h.feedback(20)
         self.assertEqual(h.rate,h.ceiling)
+
+
+class PreparedStreamTests(unittest.TestCase):
+    def setUp(self):
+        from threading import Lock
+        from unittest.mock import Mock
+        self.host=LiveHost.__new__(LiveHost)
+        self.host.lock=Lock()
+        self.host.pending=self.host.producer=self.host.stamp=self.host.display=None
+        self.host.spawn=Mock(side_effect=lambda args:Mock(stdout=io.BytesIO(b'frame'),stdin=None,poll=lambda:None))
+        self.target=dict(pid=1,window=2,stamp='current')
+        self.request=dict(profile='lan',quality='auto',stamp='current',originalUI=True,heartbeat=True,adaptive=True)
+        self.http=Mock(wfile=io.BytesIO())
+        self.host.prepare(self.target,self.request)
+        self.pending=self.host.pending[2]
+
+    def test_adopt_exact_stream(self):
+        self.host.serve(self.http,self.request,lambda:self.target)
+        self.assertEqual(self.host.spawn.call_count,1)
+        self.assertEqual(self.http.wfile.getvalue(),b'frame')
+        self.assertIsNone(self.host.pending)
+        self.assertTrue(self.pending.stdout.closed)
+
+    def test_authorization_and_geometry_still_required(self):
+        for stale in [None,dict(self.target,stamp='changed')]:
+            self.host.serve(self.http,self.request,lambda:stale)
+            self.http.reply.assert_called_with({},409)
+            self.assertEqual(self.http.wfile.getvalue(),b'')
+        self.host.observe(dict(self.target,stamp='changed'))
+        self.pending.kill.assert_called_once()
+        self.assertIsNone(self.host.pending)
+
+    def test_no_reuse_after_quality_change(self):
+        self.host.serve(self.http,dict(self.request,quality='low'),lambda:self.target)
+        self.pending.kill.assert_called_once()
+        self.assertEqual(self.host.spawn.call_count,2)
+
+    def test_no_reuse_after_expiry(self):
+        args,_,p=self.host.pending
+        self.host.pending=(args,0,p)
+        self.host.serve(self.http,self.request,lambda:self.target)
+        self.pending.kill.assert_called_once()
+        self.assertEqual(self.host.spawn.call_count,2)

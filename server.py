@@ -271,9 +271,16 @@ class Handler(BaseHTTPRequestHandler):
      return self.reply({})
     if native:
      if cmd in ('open','desktop'):
-      live.stop(keep_idle=role=='ios' and cmd=='open' and q.get('fast') is True)
+      fast=role=='ios' and (cmd=='open' and q.get('fast') is True or cmd=='desktop' and q.get('prepare') is True)
+      if fast and owner==role and live.display and live.fast:
+       live.park()
+      else:live.stop(keep_idle=fast and owner in (None,role))
       owner=role;desktop=cmd=='desktop'
-      if desktop:return self.reply({})
+      if desktop:
+       if fast:
+        first=rpc(dict(cmd='live',id='@desktop',native=True,originalUI=True))
+        if 'stamp' in first:return self.reply({'initial':live.prepare(first,q)})
+       return self.reply({})
      elif cmd in ('apps','leave','quit'):
       if role==owner=='ios' and cmd=='leave' and q.get('warm') is True:
        live.park();owner=None;desktop=False
@@ -317,6 +324,17 @@ class Handler(BaseHTTPRequestHandler):
       if d.get("stamp")==q.get("videoStamp"):live.feedback(q.get("videoDelay"))
       return self.reply(live.observe(d))
     res=rpc(q)
+    # One authenticated round trip for activation, initial layout and geometry.
+    # The video endpoint still rechecks the active target and stamp independently.
+    if native and cmd=='open' and owner==role=='ios' and q.get('fast') is True and q.get('prepare') is True and q['mirror'] and 'name' in res:
+     probe=dict(cmd='live',id=q.get('id'),native=True,originalUI=True)
+     first=rpc(probe)
+     size=[q.get(k) for k in ('fitW','fitH')]
+     if 'stamp' in first and not first.get('childWindow') and all(type(v) is int and 120<=v<=1920 for v in size):
+      live.move(first,dict(fitW=size[0],fitH=size[1],layout='virtual',fast=True))
+      first=rpc(probe)
+      first['preparedFit']=size
+     if 'stamp' in first:res['initial']=live.prepare(first,q)
     if self.server is public and role=='ios' and cmd=='apps' and q.get('compactIcons') is True:
      remote_catalog(res)
      health.note('catalog-ready')

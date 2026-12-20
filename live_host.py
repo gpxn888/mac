@@ -26,6 +26,7 @@ class LiveHost:
     def __init__(self,lock):
         self.lock=lock
         self.producer=self.display=self.stamp=self.idle=None
+        self.pending=None
         self.fast=False
         self.expiry=0
         self.deadline=0
@@ -35,7 +36,9 @@ class LiveHost:
         while True:
             time.sleep(1)
             with self.lock:
-                if self.idle and time.monotonic()>self.expiry:
+                if self.pending and time.monotonic()>self.pending[1]:
+                    self.cancel_pending()
+                if self.idle and time.monotonic()>self.expiry and not self.producer:
                     self.close_idle()
                 if time.monotonic()>self.deadline and (self.display or self.producer or self.stamp):
                     self.stop()
@@ -52,7 +55,17 @@ class LiveHost:
         d['layout']=self.layout if self.display else 'original'
         return d
 
+    def cancel_pending(self):
+        if self.pending:
+            _,_,p=self.pending
+            self.pending=None
+            p.kill()
+            p.wait()
+            p.stdout.close()
+            if p.stdin:p.stdin.close()
+
     def end_video(self):
+        self.cancel_pending()
         if self.producer:
             self.producer.terminate()
             self.producer=None
@@ -152,29 +165,57 @@ class LiveHost:
             except (OSError,ValueError):
                 pass
 
+    def prepare(self,d,q):
+        # Start only after an authenticated open. Keep the pipe private and
+        # short-lived until serve() independently revalidates the live window.
+        self.observe(d)
+        if q.get('profile') not in ('lan','usb','remote','direct') or q.get('quality') not in ('auto','low','standard','high','retina'):
+            return d
+        self.cancel_pending()
+        options=dict(profile=q['profile'],quality=q['quality'],adaptive=True,originalUI=True,heartbeat=True)
+        args=self.stream_args(d,options)
+        try:
+            self.pending=(args,time.monotonic()+1.5,self.spawn(args))
+        except OSError:
+            pass  # Normal video startup can still retry.
+        return d
+
+    def stream_args(self,d,q):
+        limits=limits_for(q)
+        adaptive=q.get('profile') in ('direct','remote') and q.get('adaptive') is True
+        args=['./stream',str(d['pid']),str(d['window']),*map(str,limits)]
+        if d['pid'] and q.get('originalUI') is True:
+            args.append('--app-ui')
+        if q.get('heartbeat') is True:
+            args.append('--heartbeat')
+        if q.get('quality') in ('low','standard') or (q.get('quality')=='auto' and q.get('profile')=='remote'):
+            args.append('--bounded')
+        if adaptive:
+            args.append('--adaptive')
+            if q.get('hevc') is True:args.append('--hevc')
+            self.rate=limits[2]
+            self.minimum=min(950000,self.rate*3//4)
+            self.ceiling=10000000 if q['profile']=='direct' else 5400000
+            if 'quality' in q:self.ceiling=self.rate
+        return args
+
+    @staticmethod
+    def spawn(args):
+        return sp.Popen(args,stdout=sp.PIPE,stdin=sp.PIPE if '--adaptive' in args else None,bufsize=0)
+
     def serve(self,h,q,authorize):
         with self.lock:
             d=authorize()
             if not d or not self.stamp or self.stamp!=d.get('stamp') or self.stamp!=q.get('stamp'):
                 return h.reply({},409)
-            self.end_video()
-            limits=limits_for(q)
-            adaptive=q.get('profile') in ('direct','remote') and q.get('adaptive') is True
-            args=['./stream',str(d['pid']),str(d['window']),*map(str,limits)]
-            if d['pid'] and q.get('originalUI') is True:
-                args.append('--app-ui')
-            if q.get('heartbeat') is True:
-                args.append('--heartbeat')
-            if q.get('quality') in ('low','standard') or (q.get('quality')=='auto' and q.get('profile')=='remote'):
-                args.append('--bounded')
-            if adaptive:
-                args.append('--adaptive')
-                if q.get('hevc') is True:args.append('--hevc')
-                self.rate=limits[2]
-                self.minimum=min(950000,self.rate*3//4)
-                self.ceiling=10000000 if q['profile']=='direct' else 5400000
-                if 'quality' in q:self.ceiling=self.rate
-            p=sp.Popen(args,stdout=sp.PIPE,stdin=sp.PIPE if adaptive else None,bufsize=0)
+            args=self.stream_args(d,q)
+            if self.pending and self.pending[0]==args and time.monotonic()<=self.pending[1] and self.pending[2].poll() is None:
+                _,_,p=self.pending
+                self.pending=None
+            else:
+                self.cancel_pending()
+                p=self.spawn(args)
+            if self.producer:self.producer.terminate()
             self.producer=p
         try:
             h.connection.settimeout(5)
