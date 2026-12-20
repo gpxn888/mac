@@ -26,6 +26,13 @@ extension Desk {
         }
     }
 
+    func fitSize()->(width:Int,height:Int){
+        let ratio=Double(viewport.width/viewport.height)
+        let width=min(1700,max(440,Int(viewport.width*1.12),Int(410*ratio)))
+        let height=min(1440,max(380,Int(Double(width)/ratio)))
+        return (width,height)
+    }
+
     func frame(_ client:Link,_ id:String) async throws -> Row {
         var request:Row=["cmd":"live","id":id]
         if let decoder=client.decoder{
@@ -34,16 +41,17 @@ extension Desk {
         }
         if !focus.isEmpty{request["editor"]=focus}
         let g=ticket
-        var r=try await client.post(request)
+        var r:Row
+        if let initial=openingFrame{openingFrame=nil;r=initial}
+        else{r=try await client.post(request)}
         guard id != "@desktop",!parked,UIApplication.shared.applicationState == .active,g==ticket,!Task.isCancelled,r["childWindow"] as? Bool != true,!menu,focus.isEmpty,
               let win=r["window"] as? Int,viewport.width>100,viewport.height>100 else{return r}
         let layout=r["layout"] as? String ?? "original"
         let key="\(win)-\(Int(viewport.width))-\(Int(viewport.height))-\(autoFit)"
         if key==fitKey && !(wasVirtual && layout=="original"){return r}
         let ratio=Double(viewport.width/viewport.height)
-        ready=false;client.stop()
         if !autoFit {
-            if layout != "original"{r=try await client.post(["cmd":"live","id":id,"fit":false])}
+            if layout != "original"{ready=false;client.stop();r=try await client.post(["cmd":"live","id":id,"fit":false])}
             fitKey=key;wasVirtual=false
             return r
         }
@@ -51,11 +59,15 @@ extension Desk {
             try await client.post(["cmd":"live","id":id,"fit":true,"layout":"virtual",
                                    "fitW":width,"fitH":height,"stamp":stamp])
         }
-        let width=min(1700,max(440,Int(viewport.width*1.12),Int(410*ratio)))
-        let height=min(1440,max(380,Int(Double(width)/ratio)))
+        let (width,height)=fitSize()
         guard let stamp=r["stamp"] as? String else{return r}
         do{
-            r=try await resize(width,height,stamp)
+            if r["preparedFit"] as? [Int] != [width,height]{
+                ready=false;client.stop()
+                r=try await resize(width,height,stamp)
+            }else if layout != "virtual"{
+                fitKey=key;wasVirtual=false;return r
+            }
             // Some apps impose a minimum width. Extend the canvas to match it.
             if ticket==g,!Task.isCancelled,r["window"] as? Int==win,
                let w=r["width"] as? Double,let h=r["height"] as? Double,

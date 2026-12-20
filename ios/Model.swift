@@ -52,6 +52,10 @@ struct AppItem:Identifiable {
             }
         }
     }
+    let frames=FrameMemory()
+    var previewKey:String?
+    @Published var preview:UIImage?
+    var openingFrame:Row?
     var warmLease:Task<Void,Never>?
     let iconCache=AppIconCache()
     var iconVersions=[String:String]()
@@ -91,6 +95,7 @@ struct AppItem:Identifiable {
     @Published var notice=""
     var noticeJob:Task<Void,Never>?
     var navigation:Task<Void,Never>?
+    @Published var videoRetry=0
     var openPending=false
     // The preference outlives a particular AVKit presentation or Mac window.
     @Published var pipEnabled = !DeviceCheck.enabled && UserDefaults.standard.bool(forKey:"automaticPiP")
@@ -137,11 +142,17 @@ struct AppItem:Identifiable {
     }
     func resumeSession(){
         suspendJob?.cancel();suspendJob=nil
-        if ready && layer.status == .failed{blankVideo()}
+        if ready && (layer.status == .failed || link?.receiving != true){blankVideo()}
+        if !ready,active != nil,link?.stream==nil{videoRetry &+= 1}
+        if !ready,!parked,!inPiP,let key=displayedKey{
+            previewKey=key;preview=frames.get(key)
+        }
         if ready && pipEnabled && !inPiP{floating.presentIfNeeded()}
     }
     func suspendSession(locked:Bool=false){
         suspendJob?.cancel()
+        if locked{purgeFrames();openingFrame=nil}
+        else if !parked && !inPiP{rememberFrame()}
         clearInput();needsProbe=true
         if parked && !pipEnabled{leaveWindow()}
         if locked{floating.stop();if parked{leaveWindow()};blankVideo();return}
@@ -174,7 +185,7 @@ struct AppItem:Identifiable {
     func report(_ e:Error){error=e.localizedDescription}
     func connect(_ pair:Pair,route:Route,restore:Row?=nil,restoreHD:Bool=false){
         guard !busy else{return}
-        busy=true;error="";status="正在连接…"
+        purgeFrames();busy=true;error="";status="正在连接…"
         Task {
             defer{
                 busy=false
@@ -279,6 +290,7 @@ struct AppItem:Identifiable {
     func reset(switchingWindow:Bool=false){
         warmLease?.cancel();warmLease=nil
         if notificationHD{setSessionQuality(false)}
+        preview=nil;previewKey=nil;openingFrame=nil
         parked=false;clearInput()
         if !switchingWindow || !pipEnabled{floating.stop()}
         zoom=1;openPending=false;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;windowOptions=[];scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
@@ -291,7 +303,7 @@ struct AppItem:Identifiable {
         return true
     }
     func disconnect(switching:Bool=false){
-        popups=[];ignoredPopups=[];popupWarning="";needsProbe=false
+        purgeFrames();popups=[];ignoredPopups=[];popupWarning="";needsProbe=false
         macCopy=nil;previousApp=nil;desktopOffer=false
         iconJob?.cancel();iconJob=nil;wanted.removeAll();instances.removeAll();reset();link?.close();fallback?.close();fallback=nil;Direct.stop(switching:switching);link=nil;connected=false;apps=[];status="已断开"
     }
@@ -299,21 +311,21 @@ struct AppItem:Identifiable {
     // a delayed leave cannot close the next app or take another device's lease.
     func home(){
         guard ready,active != nil else{leaveWindow();return}
-        clearInput();parked=true
+        rememberFrame();clearInput();parked=true
         if pipEnabled{if !inPiP{floating.start()};return}
         // Retain one live surface through short visits to the catalog. Never
         // accept input while parked. Locking or leaving the app drops it.
         warmLease?.cancel()
-        let generation=ticket
+        let generation=ticket,seconds:UInt64=link?.profile=="remote" ? 20:60
         warmLease=Task{[weak self] in
-            try? await Task.sleep(nanoseconds:15_000_000_000)
+            try? await Task.sleep(nanoseconds:seconds*1_000_000_000)
             guard !Task.isCancelled,let self,self.ticket==generation,self.parked,!self.pipEnabled else{return}
             self.leaveWindow()
         }
     }
     func leaveWindow(){
         guard let client=link,active != nil else{return}
-        previousApp=nil;reset()
+        rememberFrame();previousApp=nil;reset()
         let previous=navigation
         navigation=Task{
             await previous?.value
@@ -337,14 +349,18 @@ struct AppItem:Identifiable {
         let targetWindow=focusWindow ?? item.slot?.window
         let sameTarget=targetPID==nil || (currentTarget?["pid"] as? Int==targetPID &&
             (targetWindow==0 || currentTarget?["window"] as? Int==targetWindow))
-        if parked,item.id==active?.id,sameTarget,ready,client.stream != nil{
+        if parked,item.id==active?.id,sameTarget,ready,client.receiving,!needsProbe{
             warmLease?.cancel();warmLease=nil
             parked=false
             if fromNotification{setSessionQuality(true)}
             return
         }
         if item.id != "@desktop"{previousApp=nil}
+        rememberFrame()
         reset(switchingWindow:true);setSessionQuality(fromNotification);active=item;openPending=true
+        if !fromNotification,!inPiP,UIApplication.shared.isProtectedDataAvailable,let key=cacheKey(item,targetPID,targetWindow){
+            previewKey=key;preview=frames.get(key)
+        }
         desktopOffer=false
         let previous=navigation,g=ticket
         navigation=Task{
@@ -354,8 +370,19 @@ struct AppItem:Identifiable {
                 var request:Row=["cmd":"open","picture":true,"id":item.id,"fast":true]
                 if item.id=="@desktop"{request=["cmd":"desktop"]}
                 if let targetPID{request["targetPid"]=targetPID;if let targetWindow,targetWindow>0{request["targetWindow"]=targetWindow}}
-                _=try await client.post(request)
-                guard ticket==g else{return}
+                request["prepare"]=true
+                request["profile"]=client.profile;request["quality"]=client.quality.rawValue
+                if !desktop,autoFit{
+                    for _ in 0..<6 where viewport.width<=100{try await Task.sleep(nanoseconds:6_000_000)}
+                    guard ticket==g,link===client else{return}
+                    if viewport.width>100,viewport.height>100{
+                        let size=fitSize()
+                        request["fitW"]=size.width;request["fitH"]=size.height
+                    }
+                }
+                let response=try await client.post(request)
+                guard ticket==g,link===client else{return}
+                openingFrame=response["initial"] as? Row
                 openPending=false
                 if let index=apps.firstIndex(where:{$0.id==item.id}){apps[index].running=true}
             }catch{if ticket==g{leaveWindow();report(error)}}
@@ -373,6 +400,7 @@ struct AppItem:Identifiable {
                 let s=try await client.post(q)
                 guard let pid=item.slot?.pid ?? (s["pid"] as? Int),pid>0 else{throw Problem("应用已关闭")}
                 _=try await client.post(["cmd":"quit","fromHome":true,"id":item.id,"pid":pid])
+                purgeFrames()
                 try await Task.sleep(nanoseconds:500_000_000)
                 try await list(client)
             }catch{report(error)}
@@ -416,7 +444,7 @@ struct AppItem:Identifiable {
         let generation=ticket
         await navigation?.value
         guard generation==ticket,link===client,!Task.isCancelled else{return}
-        if needsProbe,!busy,!openPending,UIApplication.shared.applicationState == .active{
+        if needsProbe,active==nil,!busy,!openPending,UIApplication.shared.applicationState == .active{
             do{
                 _=try await client.post(["cmd":"probe"])
                 guard !Task.isCancelled,link===client,ticket==generation else{return}
@@ -455,6 +483,8 @@ struct AppItem:Identifiable {
                             currentTarget=["id":item.id,"window":win,"pid":pid]
                         }
                     }
+                    if preview != nil && (previewKey != displayedKey || r["childWindow"] as? Bool==true || previewKey.flatMap({frames.get($0)})==nil){preview=nil}
+                    if needsProbe,!client.receiving,ready{blankVideo()}
                     if !pipPaused && (stamp != key || client.stream==nil){
                         let sameWindow=stamp==key
                         if !sameWindow{
@@ -466,10 +496,17 @@ struct AppItem:Identifiable {
                         decoder.ready={ [weak self,weak decoder] in
                             guard let self,let decoder,self.ticket==generation,self.link?.decoder===decoder else{return}
                             self.dimensions=decoder.dimensions
-                            self.ready=true
+                            self.preview=nil;self.previewKey=nil;self.ready=true
                             if self.pipEnabled,!self.inPiP{self.floating.presentIfNeeded()}
                         }
-                        try client.play(item.id,key,decoder){[weak self] in self?.ready=false}
+                        try client.play(item.id,key,decoder){[weak self] in
+                            guard let self,self.ticket==generation else{return}
+                            let wasLive=self.ready
+                            self.ready=false
+                            // Wake the geometry loop immediately after an established
+                            // stream ends. Failed starts retain normal retry pacing.
+                            if wasLive{self.videoRetry &+= 1}
+                        }
                     }
                 }
                 if !menu && active==nil {
@@ -517,7 +554,7 @@ struct AppItem:Identifiable {
     }
     func touch(_ kind:String,_ args:Row=[:]){
         let editing=["type","delete","enter","paste"].contains(kind)
-        guard !parked,let item=active,let client=link,!busy,ready || (editing && !focus.isEmpty) else{return}
+        guard !parked,!needsProbe,preview==nil,let item=active,let client=link,!busy,ready || (editing && !focus.isEmpty) else{return}
         var q:Row=["cmd":"touch","id":item.id,"stamp":stamp,"kind":kind]
         q.merge(args){_,v in v}
         if ["tap","double","keyboard","context"].contains(kind){q["secureKeyboard"]=true}

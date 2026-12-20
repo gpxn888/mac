@@ -32,15 +32,22 @@ enum DeviceCheck {
                 let tiles=d.tiles.filter{$0.id=="com.openai.codex"}
                 log("catalog=\(tiles.count) unique=\(Set(tiles.map{$0.tileKey}).count) cached=\(d.icons.count)")
                 if CommandLine.arguments.contains("PalmDeskWarm"),let fixture=d.apps.first(where:{$0.id=="test.palm.text" && $0.running}),!d.pipEnabled{
-                    d.open(fixture)
-                    for _ in 0..<120 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+                    func ms(_ start:TimeInterval)->Int{Int((ProcessInfo.processInfo.systemUptime-start)*1000)}
+                    func timedOpen(_ name:String,_ action:()->Void)async{
+                        let start=ProcessInfo.processInfo.systemUptime
+                        action()
+                        let immediate=ms(start),preview=d.preview != nil,gated = !d.ready
+                        for _ in 0..<1000 where !d.ready{try? await Task.sleep(nanoseconds:10_000_000)}
+                        log("\(name) uiMs=\(immediate) preview=\(preview) gated=\(gated) liveMs=\(ms(start)) ready=\(d.ready) fit=\(d.wasVirtual)")
+                        try? await Task.sleep(nanoseconds:220_000_000)
+                    }
+                    await timedOpen("first"){d.open(fixture)}
                     let stream=client.stream
                     d.home()
                     try? await Task.sleep(nanoseconds:900_000_000)
-                    d.open(fixture)
+                    await timedOpen("home"){d.open(fixture)}
                     log("warm=\(d.ready && !d.parked && stream != nil && client.stream===stream)")
-                    d.showDesktop()
-                    for _ in 0..<120 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+                    await timedOpen("desktop"){d.showDesktop()}
                     if d.ready,d.desktop,let pad=d.canvas.superview as? Pad{
                         pad.scale(at:CGPoint(x:pad.bounds.midX,y:pad.bounds.midY),to:5)
                         pad.layoutIfNeeded()
@@ -49,6 +56,13 @@ enum DeviceCheck {
                         pad.panCanvas(CGPoint(x:9000,y:9000))
                         log("desktopPan=\(start.x<0 && start.y<0 && pad.shift.x>0 && pad.shift.y>0 && !pad.usingPad)")
                     }
+                    await timedOpen("back"){d.returnFromDesktop()}
+                    d.suspendSession()
+                    d.blankVideo()
+                    await timedOpen("resume"){d.resumeSession()}
+                    d.suspendSession(locked:true)
+                    d.resumeSession()
+                    log("lockCleared=\(d.preview==nil && !d.ready)")
                     d.leaveWindow();await d.navigation?.value
                 }
                 var targets=[Row]()

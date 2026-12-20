@@ -24,7 +24,7 @@ struct Home:View{
     @State private var quit:AppItem?
     var taskKey:String {
         let key=d.active?.id ?? ""
-        return "\(d.ticket)-\(d.connected)-\(key)-\(unlocked && (phase == .active || d.inPiP))"
+        return "\(d.ticket)-\(d.videoRetry)-\(d.connected)-\(key)-\(unlocked && (phase == .active || d.inPiP))"
     }
     var page:some View{
         NavigationStack{
@@ -64,6 +64,7 @@ struct Home:View{
             if state == .background{d.suspendSession()}
             if state == .active{unlocked=UIApplication.shared.isProtectedDataAvailable;if unlocked{d.resumeSession();d.returnToWatch()}}
         }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)){_ in d.purgeFrames()}
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.protectedDataWillBecomeUnavailableNotification)){_ in
             unlocked=false;d.suspendSession(locked:true)
         }
@@ -322,7 +323,17 @@ struct Home:View{
                 .onChange(of:geo.size){resize($0)}
                 .onChange(of:d.ticket){_ in resize(geo.size)}
                 .onChange(of:d.parked){_ in resize(geo.size)}
-                .overlay{if !d.ready && d.recovery.isEmpty{ProgressView("正在连接窗口…").modifier(DelayedSpinner())}}
+                .overlay{
+                    if let still=d.preview,!d.ready{
+                        Image(uiImage:still).resizable().scaledToFit()
+                            .frame(maxWidth:.infinity,maxHeight:.infinity)
+                            .background(Color(uiColor:.systemBackground))
+                            .overlay(alignment:.top){Text("上次画面 · 同步中").font(.caption2).padding(6).background(.regularMaterial,in:Capsule()).padding(6)}
+                            .contentShape(Rectangle())
+                    }else if !d.ready && d.recovery.isEmpty{
+                        ProgressView("正在连接窗口…").modifier(DelayedSpinner())
+                    }
+                }
                 .overlay{
                     if !d.notice.isEmpty{
                         Text(d.notice).font(.callout).padding(10).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)
