@@ -56,6 +56,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         if profile=="usb"{config.httpMaximumConnectionsPerHost=5}
         return URLSession(configuration:config,delegate:self,delegateQueue:.main)
     }()
+    var sound=false
     var quality:Quality = .auto
     var stream:URLSessionDataTask?
     private var lastPacket:TimeInterval=0
@@ -184,8 +185,9 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     func play(_ id:String,_ stamp:String,_ decoder:DecoderH264,onEnd:@escaping()->Void)throws{
         stop()
         self.decoder=decoder;failed=onEnd
+        decoder.sound=sound && id=="@desktop"
         stream=session.dataTask(with:try request(["cmd":"video","originalUI":true,"id":id,"stamp":stamp,"profile":profile,
-            "quality":quality.rawValue,"adaptive":true,"heartbeat":true]))
+            "quality":quality.rawValue,"adaptive":true,"heartbeat":true,"audio":decoder.sound]))
         started=ProcessInfo.processInfo.systemUptime
         stream?.resume()
     }

@@ -18,6 +18,25 @@ struct AppItem:Identifiable {
 }
 
 @MainActor final class Desk:ObservableObject {
+    var recentWindows:[AppItem]{
+        recentKeys.compactMap{key in
+            guard let slot=instances.values.joined().first(where:{$0.key==key}),
+                  var item=tiles.first(where:{$0.id==slot.app && ($0.slot==nil || $0.slot?.key==key)}) else{return nil}
+            item.slot=slot
+            return item
+        }
+    }
+    @Published var recentKeys=[String]()
+    @Published var favorites=[String]()
+    func toggleFavorite(_ id:String){
+        if favorites.contains(id){favorites.removeAll{$0==id}}else{favorites.append(id)}
+        if let host=link?.pin{UserDefaults.standard.set(favorites,forKey:"pins."+host)}
+    }
+    func rememberRecent(_ key:String){
+        guard !DeviceCheck.enabled,key != "@desktop",let host=link?.pin else{return}
+        recentKeys=Array(([key]+recentKeys.filter{$0 != key}).prefix(4))
+        UserDefaults.standard.set(recentKeys,forKey:"recent."+host)
+    }
     @Published var watches=[WatchedWindow]()
     @Published var signals=[String:WatchSignal]()
     @Published var alerts=[String]()
@@ -108,15 +127,27 @@ struct AppItem:Identifiable {
     @Published var zoom:CGFloat=1
     @Published var desktopOffer=false
     var previousApp:AppItem?
+    @Published var desktopScreens=[UInt32]()
+    @Published var screenID:UInt32=0
+    @Published var sound=false
+    func selectScreen(_ id:UInt32){
+        guard desktop,let item=active,desktopScreens.contains(id) else{return}
+        screenID=id;parked=false;frames.remove("@desktop")
+        open(item)
+    }
+    func toggleSound(){
+        guard desktop,let client=link else{return}
+        sound.toggle();client.sound=sound;client.stop();ready=false;videoRetry &+= 1
+    }
     var desktop:Bool{active?.id=="@desktop"}
     lazy var floating=FloatingPlayer(self)
     func blankVideo(){
         link?.stop();ready=false;focus="";layer.flushAndRemoveImage()
     }
     func showDesktop(fromNotification:Bool=false){
-        if desktop{parked=false;if fromNotification{setSessionQuality(true)};return}
+        if desktop{parked=false;if fromNotification{setSessionQuality(true);if let main=desktopScreens.first,main != screenID{selectScreen(main)}};return}
         guard !desktop,let item=AppItem(["id":"@desktop","name":"Mac 桌面","running":true]) else{return}
-        previousApp=active ?? previousApp
+        screenID=0;previousApp=active ?? previousApp
         open(item,fromNotification:fromNotification)
     }
     func returnFromDesktop(){
@@ -185,7 +216,26 @@ struct AppItem:Identifiable {
     var scrollPending=false
     var motionSerial=0
     func report(_ e:Error){error=e.localizedDescription}
-    func connect(_ pair:Pair,route:Route,restore:Row?=nil,restoreHD:Bool=false){
+    // Probe pinned endpoints before issuing a session, so losing candidates
+    // cannot invalidate the chosen connection.
+    private func chooseRoute(_ pair:Pair)async->Route{
+        if pair.ticket != nil{return .lan}
+        for candidate in [Route.usb,.lan]{
+            do{
+                status="正在检测"+candidate.rawValue
+                let port:Int? = candidate == .usb ? try await Direct.usb():nil
+                let c=try Link(pair,wan:false,loopback:port,cable:candidate == .usb)
+                defer{c.close()}
+                var request=try c.request(["cmd":"probe"])
+                request.timeoutInterval=candidate == .usb ? 1.6:2.2
+                let (_,response)=try await c.session.data(for:request)
+                if (response as? HTTPURLResponse)?.statusCode==401{return candidate}
+            }catch{}
+            if candidate == .usb{Direct.stop()}
+        }
+        return pair.remote==nil ? .lan:.automatic
+    }
+    func connect(_ pair:Pair,route preference:Route,restore:Row?=nil,restoreHD:Bool=false){
         guard !busy else{return}
         purgeFrames();busy=true;error="";status="正在连接…"
         Task {
@@ -201,6 +251,7 @@ struct AppItem:Identifiable {
                     }
                 }
             }
+            let route=preference == .smart ? await chooseRoute(pair):preference
             do {
                 var client:Link
                 if route == .usb{
@@ -247,13 +298,27 @@ struct AppItem:Identifiable {
                         link=direct
                     }else if route == .peer{throw Problem("P2P 未能直连，请选择异地中继或其他线路")}
                 }
-                do{try await list(link ?? client)}catch{
+                // A known notification target can open before fetching the catalog.
+                if Notifications.pending,let routeID=Notifications.routeID,
+                   let known=(UserDefaults.standard.dictionary(forKey:"watchRoutes")?[routeID] as? Row),
+                   let expiry=known["expiry"] as? Date,expiry>Date(),
+                   known["host"] as? String==client.pin,let id=known["id"] as? String,
+                   let item=AppItem(["id":id,"name":known["name"] as? String ?? id,"running":true]),
+                   let current=link{
+                    apps=[item]
+                    Task{
+                        await Task.yield()
+                        await self.navigation?.value
+                        guard self.link===current else{return}
+                        do{try await self.list(current)}catch{if self.link===current{self.toast("应用列表稍后刷新")}}
+                    }
+                }else{do{try await list(link ?? client)}catch{
                     guard useRelay() else{throw error}
                     try await list(client)
-                }
+                }}
                 status=link?.profile=="direct" ? "P2P 直连":(route.remote ? "异地中继":route.rawValue)
                 setSessionQuality(false)
-                routeInUse=route;connected=true;if !DeviceCheck.enabled{UserDefaults.standard.set(route.rawValue,forKey:"route");restoreWatch()}
+                routeInUse=preference;connected=true;if !DeviceCheck.enabled{UserDefaults.standard.set(preference.rawValue,forKey:"route");restoreWatch()}
             }catch{
                 disconnect(switching:route == .lan);status="连接失败"
                 if let e=error as? URLError{
@@ -272,9 +337,11 @@ struct AppItem:Identifiable {
     func list(_ client:Link)async throws{
         let host=client.pin
         if host != iconHost{icons.removeAll();iconVersions.removeAll();iconHost=host}
+        favorites=UserDefaults.standard.stringArray(forKey:"pins."+host) ?? []
+        recentKeys=UserDefaults.standard.stringArray(forKey:"recent."+host) ?? []
         async let disk=iconCache.read(host)
-        let r=try await client.post(["cmd":"apps","compactIcons":true,"instances":true,"deferIcons":true,
-                                     "cachedIcons":Array(icons.keys)])
+        let r=try await client.post(["cmd":"apps","keepWindow":true,"compactIcons":true,"instances":true,"deferIcons":true,
+                                     "keepWindow":active != nil,"cachedIcons":Array(icons.keys)])
         let cache=await disk
         guard link===client else{return}
         let fresh=(r["apps"] as? [Row] ?? []).compactMap(AppItem.init)
@@ -291,6 +358,7 @@ struct AppItem:Identifiable {
     }
     func reset(switchingWindow:Bool=false){
         warmLease?.cancel();warmLease=nil
+        sound=false;link?.sound=false
         if notificationHD{setSessionQuality(false)}
         preview=nil;previewKey=nil;openingFrame=nil
         parked=false;clearInput()
@@ -312,6 +380,7 @@ struct AppItem:Identifiable {
     // Navigation is immediate on the phone. Keep host mutations ordered so
     // a delayed leave cannot close the next app or take another device's lease.
     func home(){
+        if sound{sound=false;link?.sound=false;leaveWindow();return}
         guard ready,active != nil else{leaveWindow();return}
         rememberFrame();clearInput();parked=true
         if pipEnabled{if !inPiP{floating.start()};return}
@@ -360,7 +429,7 @@ struct AppItem:Identifiable {
         if item.id != "@desktop"{previousApp=nil}
         rememberFrame()
         reset(switchingWindow:true);setSessionQuality(fromNotification);active=item;openPending=true
-        if !fromNotification,!inPiP,UIApplication.shared.isProtectedDataAvailable,let key=cacheKey(item,targetPID,targetWindow){
+        if item.id != "@desktop" || screenID==0,!inPiP,UIApplication.shared.isProtectedDataAvailable,let key=cacheKey(item,targetPID,targetWindow){
             previewKey=key;preview=frames.get(key)
         }
         desktopOffer=false
@@ -370,7 +439,7 @@ struct AppItem:Identifiable {
             guard g==ticket,link===client else{return}
             do{
                 var request:Row=["cmd":"open","picture":true,"id":item.id,"fast":true]
-                if item.id=="@desktop"{request=["cmd":"desktop"]}
+                if item.id=="@desktop"{request=["cmd":"desktop","display":screenID]}
                 if let targetPID{request["targetPid"]=targetPID;if let targetWindow,targetWindow>0{request["targetWindow"]=targetWindow}}
                 request["prepare"]=true
                 request["profile"]=client.profile;request["quality"]=client.quality.rawValue
@@ -486,6 +555,10 @@ struct AppItem:Identifiable {
                         let point=CGPoint(x:x,y:y)
                         if point != editorAnchor{editorAnchor=point}
                     }
+                    if desktop,let ids=r["displays"] as? [UInt32],let selected=r["window"] as? UInt32{
+                        if desktopScreens != ids{desktopScreens=ids}
+                        if screenID != selected{screenID=selected}
+                    }
                     if !desktop,let pid=r["pid"] as? Int,let win=r["window"] as? Int{
                         if currentTarget?["window"] as? Int != win || currentTarget?["pid"] as? Int != pid{
                             currentTarget=["id":item.id,"window":win,"pid":pid]
@@ -507,6 +580,7 @@ struct AppItem:Identifiable {
                         decoder.ready={ [weak self,weak decoder] in
                             guard let self,let decoder,self.ticket==generation,self.link?.decoder===decoder else{return}
                             self.dimensions=decoder.dimensions
+                            if let key=self.displayedKey{self.rememberRecent(key)}
                             self.preview=nil;self.previewKey=nil;self.ready=true
                             if self.pipEnabled,!self.inPiP{self.floating.presentIfNeeded()}
                         }
@@ -563,7 +637,7 @@ struct AppItem:Identifiable {
                 if failures>=2 && !healthy && error is URLError{client.stop();ready=false;focus=""}
                 try? await Task.sleep(nanoseconds:UInt64(min(failures,4))*400_000_000)
             }
-            try? await Task.sleep(nanoseconds:850_000_000)
+            try? await Task.sleep(nanoseconds:watches.isEmpty || client.profile=="remote" ? 850_000_000:520_000_000)
         }
     }
     func touch(_ kind:String,_ args:Row=[:]){

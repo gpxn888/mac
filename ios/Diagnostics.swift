@@ -26,7 +26,7 @@ enum DeviceCheck {
         if let pair=d.saved{
             if CommandLine.arguments.contains("PalmDeskRoutes"){
                 defer{log("done")}
-                for route in [Route.usb,.lan,.usb,.relay,.peer,.automatic,.usb]{
+                for route in [Route.smart,.lan,.usb,.relay,.peer,.automatic,.usb]{
                     d.changeRoute(route)
                     for _ in 0..<450 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}
                     guard !d.busy else{log("route timeout");return}

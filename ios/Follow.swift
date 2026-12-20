@@ -70,6 +70,8 @@ extension Desk {
         let defaults=UserDefaults.standard
         let target:Row?
         if let route{
+            alerts.removeAll{$0==route}
+            if let popup=popups.first(where:{$0.id==route}){viewPopup(popup);return}
             let map=defaults.dictionary(forKey:"watchRoutes") ?? [:]
             target=map[route] as? Row
             if target==nil{resolvePopup(route);return}
@@ -92,7 +94,7 @@ extension Desk {
             ($0.value["expiry"] as? Date ?? .distantPast)>Date()
         }
         for w in watches{
-            var row=w.target;row["expiry"]=w.expiry;routes[w.id]=row
+            var row=w.target;row["expiry"]=w.expiry;row["name"]=w.name;row["host"]=link?.pin;routes[w.id]=row
         }
         let selected=Set(watches.map{$0.id})
         while routes.count>16,let oldest=routes.filter({!selected.contains($0.key)}).min(by:{
@@ -218,7 +220,8 @@ extension Desk {
             if announce || before != signal.kind || signals[w.id]==nil{signals[w.id]=signal}
             if !signal.pending{if alerts.contains(w.id){alerts.removeAll{$0==w.id}}}
             if announce{
-                alerts.removeAll{$0==w.id};alerts.append(w.id)
+                alerts.removeAll{$0==w.id}
+                if signal.kind=="done"{alerts.append(w.id)}else{alerts.insert(w.id,at:0)}
                 UserDefaults.standard.removeObject(forKey:"watchRead."+w.id)
                 if UIApplication.shared.applicationState == .active{
                     UINotificationFeedbackGenerator().notificationOccurred(signal.kind=="done" ? .success:.warning)

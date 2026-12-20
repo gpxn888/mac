@@ -1,11 +1,12 @@
 import SwiftUI
 
 enum Route:String,CaseIterable,Identifiable {
-    case lan="局域网",usb="USB 有线",peer="P2P 直连",relay="异地中继",automatic="异地自动"
+    case smart="智能连接",lan="局域网",usb="USB 有线",peer="P2P 直连",relay="异地中继",automatic="异地自动"
     var id:String{rawValue}
-    var remote:Bool{self != .lan && self != .usb}
+    var remote:Bool{self != .smart && self != .lan && self != .usb}
     var detail:String{
         switch self{
+        case .smart:return "优先 USB，其次局域网，再尝试 P2P 和中继"
         case .lan:return "优先使用已保存的地址，换网后自动查找配对的 Mac"
         case .usb:return "用数据线连接并信任 Mac，拔线后不切换网络"
         case .peer:return "经中继协商 WebRTC，直连失败时停止"

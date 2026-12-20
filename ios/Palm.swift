@@ -42,7 +42,7 @@ struct Home:View{
         }
         .overlay(alignment:.top){
             if unlocked,phase == .active,d.connected,!d.busy{
-                if let popup=d.popups.first{
+                if let popup=d.popups.first,popup.important || d.alerts.isEmpty{
                     PopupBanner(desk:d,popup:popup).id(popup.id)
                 }else if let key=d.alerts.first,let window=d.watches.first(where:{$0.id==key}){CompletionBanner(desk:d,window:window)}
             }
@@ -142,6 +142,28 @@ struct Home:View{
                         }
                         watchCard
                     }
+                    let pinned=d.favorites.compactMap{id in d.apps.first{$0.id==id}}
+                    if !pinned.isEmpty{group("收藏",pinned)}
+                    let recent=d.recentWindows
+                    if !recent.isEmpty{
+                        VStack(alignment:.leading,spacing:10){
+                            sectionHeading("最近窗口",recent.count)
+                            LazyVGrid(columns:[GridItem(.adaptive(minimum:145),spacing:10)],spacing:10){
+                                ForEach(recent,id:\.tileKey){app in
+                                    Button{d.open(app)}label:{
+                                        VStack(alignment:.leading,spacing:7){
+                                            if unlocked,phase == .active,let image=d.frames.get(app.tileKey){
+                                                Color.clear.frame(height:86).overlay{Image(uiImage:image).resizable().scaledToFill()}.clipped().allowsHitTesting(false)
+                                            }
+                                            Label(app.displayName,systemImage:"macwindow").lineLimit(1).font(.subheadline.weight(.medium)).padding(10)
+                                        }.frame(maxWidth:.infinity,alignment:.leading)
+                                        .background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:15))
+                                        .clipShape(RoundedRectangle(cornerRadius:15))
+                                    }.buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
                     let running=d.tiles.filter{$0.running}
                     if !running.isEmpty{
                         group("正在运行",running,highlighted:true)
@@ -173,7 +195,7 @@ struct Home:View{
         }
     }
     var watchCard:some View{
-        let action=d.watches.filter{["approval","question"].contains(d.signals[$0.id]?.kind ?? "")}
+        let action=d.alerts.compactMap{key in d.watches.first{$0.id==key}}
         var summary=d.watches.isEmpty ? "关注任务进度、授权和提问":"查看窗口状态与灵动岛"
         if let w=action.first{
             let status=d.signals[w.id]?.status ?? "待处理"
@@ -212,6 +234,7 @@ struct Home:View{
             }.frame(maxWidth:.infinity).contentShape(Rectangle())
         }.buttonStyle(.plain).contextMenu{
             Button{d.open(app)}label:{Label("打开应用",systemImage:"arrow.up.forward.app")}
+            Button{d.toggleFavorite(app.id)}label:{Label(d.favorites.contains(app.id) ? "取消收藏":"收藏应用",systemImage:d.favorites.contains(app.id) ? "star.slash":"star")}
             if app.running{Button(role:.destructive){quit=app}label:{Label("关闭应用",systemImage:"xmark.circle")}}
         }
     }
@@ -276,6 +299,16 @@ struct Home:View{
             }
             qualityMenu
             if d.desktop{
+                if d.desktopScreens.count>1{
+                    Menu{
+                        ForEach(d.desktopScreens,id:\.self){id in
+                            Button{d.selectScreen(id)}label:{
+                                Label("显示器 "+String((d.desktopScreens.firstIndex(of:id) ?? 0)+1),systemImage:id==d.screenID ? "checkmark":"display")
+                            }
+                        }
+                    }label:{Label("切换显示器",systemImage:"display.2")}
+                }
+                Button{d.toggleSound()}label:{Label(d.sound ? "关闭 Mac 声音":"播放 Mac 系统声音",systemImage:d.sound ? "speaker.wave.2.fill":"speaker.slash")}
                 Button{
                     d.trackpad.toggle()
                     UserDefaults.standard.set(d.trackpad,forKey:"desktopPad")

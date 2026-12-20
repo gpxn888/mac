@@ -6,8 +6,8 @@
 <key>CFBundleIdentifier</key><string>local.palmdesk.ios.island</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-<key>CFBundleShortVersionString</key><string>0.39</string>
-<key>CFBundleVersion</key><string>42</string>
+<key>CFBundleShortVersionString</key><string>0.40</string>
+<key>CFBundleVersion</key><string>43</string>
 <key>MinimumOSVersion</key><string>16.2</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>

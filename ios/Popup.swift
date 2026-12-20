@@ -14,7 +14,7 @@ struct MacPopup:Identifiable,Equatable{
         system=value["system"] as? Bool==true
         closable=value["closable"] as? Bool==true
         protected=value["protected"] as? Bool==true
-        title=system ? "Mac 系统提示":value["source"] as? String ?? "Mac"
+        title=protected ? "Mac 系统授权 · 查看高清桌面":system ? "Mac 系统提示":value["source"] as? String ?? "Mac"
         summary=value["summary"] as? String ?? "查看原窗口"
     }
 }
@@ -61,7 +61,6 @@ extension Desk{
     func viewPopup(_ popup:MacPopup){
         guard !busy else{return}
         dismissPopup(popup)
-        if popup.protected{error="请在 Mac 上完成安全验证";return}
         if popup.system{showDesktop(fromNotification:true);return}
         guard let item=apps.first(where:{$0.id==popup.app}) ??
             AppItem(["id":popup.app,"name":popup.title,"running":true]) else{return}
@@ -124,12 +123,21 @@ struct CompletionBanner:View{
                 desk.alerts.removeAll{$0==window.id}
                 desk.handleWatchLink(URL(string:"palmdesk://watch/"+window.id)!)
             }label:{
-                Label(window.name+" · "+(desk.signals[window.id]?.status ?? "查看窗口"),systemImage:desk.signals[window.id]?.kind=="done" ? "checkmark.circle.fill":(desk.signals[window.id]?.kind=="question" ? "questionmark.circle.fill":"exclamationmark.circle.fill"))
-                    .font(.subheadline.bold()).frame(maxWidth:.infinity,alignment:.leading)
-                    .contentShape(Rectangle())
+                let signal=desk.signals[window.id] ?? WatchSignal()
+                let done=signal.kind=="done"
+                HStack(spacing:12){
+                    Image(systemName:done ? "checkmark.circle.fill":signal.kind=="question" ? "questionmark.circle.fill":"exclamationmark.circle.fill")
+                        .font(.title2).foregroundStyle(done ? Color.green:Color.orange)
+                    VStack(alignment:.leading,spacing:4){
+                        Text(window.name+" · "+signal.status).font(.subheadline.bold()).lineLimit(2)
+                        Text(signal.kind=="permission" ? "请在电脑端打开掌桌检查权限":done ? "查看结果":"打开原窗口处理").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength:0)
+                    Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
             }
             Button{desk.alerts.removeAll{$0==window.id}}label:{
-                Image(systemName:"xmark.circle.fill").frame(width:44,height:44)
+                Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary).frame(width:44,height:44)
             }.accessibilityLabel("收起关注提醒")
         }.buttonStyle(.plain).padding(.leading,16).padding(6)
             .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)).padding(.horizontal,12)

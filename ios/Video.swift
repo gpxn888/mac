@@ -4,6 +4,8 @@ import AVFoundation
 final class DecoderH264 {
     private var buffer=Data(), header=false
     private var format:CMVideoFormatDescription?
+    var sound=false
+    private var audio:DesktopAudio?
     private let layer:AVSampleBufferDisplayLayer
     private let marker=Data([0,0,0,1])
     var ready:(()->Void)?
@@ -32,6 +34,14 @@ final class DecoderH264 {
         while buffer.count>=4 {
             let n=buffer.prefix(4).reduce(0){$0*256+Int($1)}
             if n==0{buffer.removeFirst(4);pulses+=1;continue}
+            if n>=0x80000000{
+                let count=n-0x80000000
+                guard sound,count>0,count<=65536,count%2==0 else{return false}
+                guard buffer.count>=count+4 else{break}
+                if audio==nil{audio=DesktopAudio()}
+                audio?.play(Data(buffer.dropFirst(4).prefix(count)))
+                buffer.removeFirst(count+4);continue
+            }
             guard n>4,n<=8_388_608 else{return false}
             let prefix=timed ? 12:4
             guard buffer.count>=prefix+n else{break}
@@ -86,4 +96,28 @@ final class DecoderH264 {
         ready?();ready=nil
         return true
     }
+}
+
+// Mono 24 kHz signed PCM, opt-in only. Bound the queue during link stalls.
+private final class DesktopAudio {
+    private let engine=AVAudioEngine(),player=AVAudioPlayerNode()
+    private let format=AVAudioFormat(standardFormatWithSampleRate:24000,channels:1)!
+    private var pending=0
+    init(){
+        engine.attach(player);engine.connect(player,to:engine.mainMixerNode,format:format)
+        do{try engine.start();player.play()}catch{engine.stop()}
+    }
+    func play(_ data:Data){
+        guard engine.isRunning,pending<4800,
+              let chunk=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(data.count/2)),
+              let dst=chunk.floatChannelData?[0] else{return}
+        let n=data.count/2
+        for i in 0..<n{dst[i]=Float(Int16(bitPattern:UInt16(data[2*i]) | UInt16(data[2*i+1])<<8))/32768}
+        chunk.frameLength=AVAudioFrameCount(n)
+        pending+=n
+        player.scheduleBuffer(chunk,completionCallbackType:.dataPlayedBack){[weak self] _ in
+            DispatchQueue.main.async{[weak self] in self?.pending-=n}
+        }
+    }
+    deinit{engine.stop()}
 }

@@ -214,6 +214,7 @@ extension AttachmentTarget {
                     }
                 }
                 if let client=desk.link{
+                    NavigationLink{MacInbox(client:client)}label:{Label("从 Mac 取回文件",systemImage:"folder")}.disabled(model.running)
                     Section{
                         Button{model.toMac(client,desk)}label:{Label("手机复制到 Mac",systemImage:"desktopcomputer")}
                         Button{model.fromMac(client)}label:{Label("Mac 复制到手机",systemImage:"iphone")}
@@ -292,5 +293,67 @@ extension AttachmentTarget {
                     }
                 }
         }.presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
+    }
+}
+
+@MainActor private struct MacInbox:View {
+    let client:Link
+    @State private var files=[Receipt]()
+    @State private var selection:Receipt?
+    @State private var url:URL?
+    @State private var message="正在读取…"
+    @State private var progress=0.0
+    var body:some View{
+        List{
+            if !message.isEmpty{Text(message).foregroundStyle(.secondary)}
+            if let url{ShareLink(item:url){Label("保存或分享 "+url.lastPathComponent,systemImage:"square.and.arrow.up")}}
+            Section("下载 / 掌桌接收"){
+                ForEach(files){file in
+                    Button{selection=file}label:{
+                        VStack(alignment:.leading){
+                            Text(file.name)
+                            if selection?.id==file.id{ProgressView(value:progress)}
+                        }
+                    }.disabled(selection != nil)
+                }
+            }
+        }.navigationTitle("取回文件")
+        .task{
+            do{
+                let reply=try await client.post(["cmd":"inboxList"])
+                files=(reply["files"] as? [Row] ?? []).compactMap{
+                    guard let id=$0["id"] as? String,let name=$0["name"] as? String,let size=$0["size"] as? Int else{return nil}
+                    return Receipt(id:id,name:name,size:size)
+                }
+                message=files.isEmpty ? "接收文件夹为空":"点按下载，最多显示最近 100 个文件"
+            }catch{message=error.localizedDescription}
+        }.task(id:selection?.id){
+            guard let file=selection else{return}
+            defer{selection=nil}
+            clean();progress=0;message="正在取回文件"
+            let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            do{
+                guard !file.name.isEmpty,!file.name.hasPrefix("."),!file.name.contains("/"),!file.name.contains("\u{0}"),(0...536870912).contains(file.size) else{throw Problem("文件不可用")}
+                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
+                let path=dir.appendingPathComponent(file.name)
+                try Data().write(to:path)
+                let handle=try FileHandle(forWritingTo:path)
+                defer{try? handle.close()}
+                var offset=0
+                repeat{
+                    try Task.checkCancellation()
+                    let r=try await client.post(["cmd":"inboxRead","name":file.name,"id":file.id,"offset":offset])
+                    guard let encoded=r["data"] as? String,let data=Data(base64Encoded:encoded),data.count<=file.size-offset,!data.isEmpty || file.size==0 else{throw Problem("请重新选择文件")}
+                    try handle.write(contentsOf:data);offset+=data.count
+                    progress=Double(offset)/Double(max(1,file.size))
+                }while offset<file.size
+                try Task.checkCancellation()
+                url=path;message=""
+            }catch{try? FileManager.default.removeItem(at:dir);message=error.localizedDescription}
+        }.onDisappear{clean()}
+    }
+    private func clean(){
+        if let url{try? FileManager.default.removeItem(at:url.deletingLastPathComponent())}
+        url=nil
     }
 }

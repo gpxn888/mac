@@ -43,7 +43,7 @@ extension Desk {
         return slot.key
     }
     func rememberFrame(){
-        guard ready,!needsProbe,!parked,let key=displayedKey else{return}
+        guard !desktop || screenID==desktopScreens.first,ready,!needsProbe,!parked,let key=displayedKey else{return}
         guard !secureInput,!childWindow,!inPiP,!menu,UIApplication.shared.isProtectedDataAvailable else{
             frames.remove(key);return
         }
