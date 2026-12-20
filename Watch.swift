@@ -71,23 +71,28 @@ import CryptoKit
 import Cocoa
 import ScreenCaptureKit
 import Vision
-func capture(_ pid:pid_t,_ number:Int)->CGImage?{
- guard CGPreflightScreenCaptureAccess(),let id=CGWindowID(exactly:number) else{return nil}
- let target:SCWindow?=waitResult{done in
-  SCShareableContent.getExcludingDesktopWindows(true,onScreenWindowsOnly:true){c,_ in
-   done(c?.windows.first{$0.windowID==id && $0.owningApplication?.processID==pid && $0.owningApplication?.bundleIdentifier=="io.github.lee-xeo.claude-cage"})
+enum CaptureIssue:Error{case denied}
+func capture(_ pid:pid_t,_ number:Int)throws->CGImage?{
+ guard CGPreflightScreenCaptureAccess() else{throw CaptureIssue.denied}
+ guard let id=CGWindowID(exactly:number) else{return nil}
+ let lookup:Result<SCWindow?,Error>?=waitResult{done in
+  SCShareableContent.getExcludingDesktopWindows(true,onScreenWindowsOnly:false){c,error in
+   if let error{done(.failure(error));return}
+   done(.success(c?.windows.first{$0.windowID==id && $0.owningApplication?.processID==pid && $0.owningApplication?.bundleIdentifier=="io.github.lee-xeo.claude-cage"}))
   }
  }
- guard let target,target.frame.width>=300,target.frame.height>=200 else{return nil}
+ guard let target=try lookup?.get(),target.frame.width>=300,target.frame.height>=200 else{return nil}
  let filter=SCContentFilter(desktopIndependentWindow:target)
  let cfg=SCStreamConfiguration()
  cfg.showsCursor=false;cfg.ignoreShadowsSingleWindow=true;cfg.scalesToFit=true
  let scale=min(3.0,3600/target.frame.width,3800/target.frame.height)
  cfg.width=Int(target.frame.width*scale);cfg.height=Int(target.frame.height*scale)
- let image:CGImage?=waitResult{done in
-  SCScreenshotManager.captureImage(contentFilter:filter,configuration:cfg){im,_ in done(im)}
+ let image:Result<CGImage?,Error>?=waitResult{done in
+  SCScreenshotManager.captureImage(contentFilter:filter,configuration:cfg){im,error in
+   if let error{done(.failure(error))}else{done(.success(im))}
+  }
  }
- return image
+ return try image?.get()
 }
 func recognize(_ image:CGImage,accurate:Bool)->[String]{
  let req=VNRecognizeTextRequest()
@@ -138,36 +143,12 @@ func terminalState(_ lines:[String])->Row{
  let done=match(footer,#"\bdone\b"#) != nil
  guard (done && footer.contains("turn off recap")) || (clock != nil && (recap || span != nil || footer.contains("bypass permissions"))) ||
        (span != nil && done && (recap || footer.contains("permissions"))) else{return answer}
- let key=(clock ?? span ?? "").filter{$0.isNumber}
+ // The locale marker between "done" and HH:mm can OCR as digits.
+ let key=(match(clock ?? "",#"\d{1,2}:\d{2}$"#) ?? span ?? "").filter{$0.isNumber}
  answer["state"]="done";answer["preview"]="终端任务已完成"
  answer["completion"]=String(SHA256.hash(data:Data(key.utf8)).prefix(8).map{String(format:"%02x",$0)}.joined())
  return answer
 }
-// Vision may need seconds to warm up the Chinese model. Keep at most one
-// request per window in flight, and discard results for changed footers.
-final class PromptReader: @unchecked Sendable {
- private let lock=NSLock()
- private var running=Set<String>()
- private var finished=[String:(String,Double,Row)]()
- private let queue=DispatchQueue(label:"palmdesk.prompts",qos:.utility)
- func signal(_ image:CGImage,key:String,marker:String)->Row?{
-  lock.lock();defer{lock.unlock()}
-  let now=ProcessInfo.processInfo.systemUptime
-  finished=finished.filter{now-$0.value.1<6}
-  if let (stamp,_,row)=finished[key],stamp==marker{return row}
-  guard running.count<3,running.insert(key).inserted else{return nil}
-  queue.async{
-   autoreleasepool{
-    let row=terminalState(recognize(image,accurate:true))
-    self.lock.lock();defer{self.lock.unlock()}
-    self.finished[key]=(marker,now,row)
-    self.running.remove(key)
-   }
-  }
-  return nil
- }
-}
-let promptReader=PromptReader()
 // ScreenCaptureKit itself can stall when a window is between screens.
 // Return the last recent sample while refreshing in the background.
 final class TerminalSampler: @unchecked Sendable {
@@ -179,23 +160,31 @@ final class TerminalSampler: @unchecked Sendable {
   let key="\(pid):\(win)"
   let now=ProcessInfo.processInfo.systemUptime
   lock.lock();defer{lock.unlock()}
-  samples=samples.filter{now-$0.value.0<max(7,retention)}
+  samples=samples.filter{now-$0.value.0<max($0.value.1["promptID"] as? String=="screen-permission" ? 32:7,retention)}
   let previous=samples[key]?.1 ?? terminalState([])
-  if let (when,_)=samples[key],now-when<1.25{return previous}
+  if let (when,_)=samples[key],now-when<(previous["promptID"] as? String=="screen-permission" ? 30:1.25){return previous}
   guard running.count<3,running.insert(key).inserted else{return previous}
   queue.async{
    autoreleasepool{
     var state=terminalState([])
-    if let image=capture(pid,win){
-     let lines=recognize(image,accurate:false)
-     state=terminalState(lines)
-     if state["state"] as? String=="unknown",
-        let more=promptReader.signal(image,key:key,marker:signalKey(lines.suffix(12).joined(separator:" "))){
-      state=more
+    do{
+     if let image=try capture(pid,win){
+      let lines=recognize(image,accurate:false)
+      state=terminalState(lines)
+      // Use the same frame. Animated cursors and live network counters
+      // change between scans and used to invalidate accurate results.
+      if state["state"] as? String=="unknown"{
+       state=terminalState(recognize(image,accurate:true))
+      }
+     }
+    }catch{
+     if error is CaptureIssue || (error as NSError).code == SCStreamError.userDeclined.rawValue{
+      state=["terminal":true,"state":"approval","promptID":"screen-permission",
+             "preview":"掌桌无法读取终端状态，请在 Mac 检查屏幕录制权限并重启掌桌服务"]
      }
     }
     self.lock.lock();defer{self.lock.unlock()}
-    self.samples[key]=(now,state)
+    self.samples[key]=(ProcessInfo.processInfo.systemUptime,state)
     self.running.remove(key)
    }
   }
@@ -503,6 +492,13 @@ func scan(_ q:Row)->Row{
  progressByWindow=nextProgress
  // Capture after AX scans so cold-start OCR cannot starve other windows.
  if q["terminalSignals"] as? Bool==true{
+  // AX may lose the window during resize, on another Space or when
+  // minimized. Capture still verifies the exact PID, window ID and bundle.
+  for target in wanted where target["id"] as? String==cageID{
+   guard let key=watchKey(target),!states.contains(where:{watchKey($0)==key}) else{continue}
+   let row:Row=["id":cageID,"pid":target["pid"]!,"window":target["window"]!,"state":"unknown"]
+   states.append(row)
+  }
   for i in states.indices where states[i]["id"] as? String==cageID && states[i]["state"] as? String=="unknown"{
    if let pid=states[i]["pid"] as? Int32,let win=states[i]["window"] as? Int{
     states[i].merge(terminalSampler.read(pid,win,retention:Double(subscriptions.count)*2+7)){_,new in new}

@@ -11,6 +11,19 @@ class CableTests(unittest.TestCase):
         with patch('cable.mux',return_value=(socket.socket(),dict(DeviceList=entries))):
             self.assertEqual(cable.devices(),[5])
 
+    def test_reattach_retires_stale_pipes_only(self):
+        host=cable.Cable.__new__(cable.Cable)
+        host.lock=threading.Lock()
+        stale,a=socket.socketpair()
+        current,b=socket.socketpair()
+        with stale,a,current,b:
+            host.tunnels={stale:5,current:9}
+            host.select_device(9)
+            a.settimeout(1);b.settimeout(1)
+            self.assertEqual(a.recv(1),b'')
+            current.sendall(b'x')
+            self.assertEqual(b.recv(1),b'x')
+
     def test_pipe(self):
         a,b=socket.socketpair()
         c,d=socket.socketpair()

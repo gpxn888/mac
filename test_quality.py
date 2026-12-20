@@ -60,6 +60,20 @@ class PreparedStreamTests(unittest.TestCase):
         self.pending.kill.assert_called_once()
         self.assertIsNone(self.host.pending)
 
+    def test_stream_grace_is_bounded_and_ends_on_disconnect(self):
+        from unittest.mock import Mock
+        self.http.wfile=Mock()
+        for profile,grace in [('usb',6),('lan',6),('direct',18),('remote',18)]:
+            h=self.host
+            def check(*args):
+                self.assertFalse(h.lease_expired(h.deadline+grace))
+                self.assertTrue(h.lease_expired(h.deadline+grace+1))
+            self.http.wfile.write.side_effect=check
+            h.serve(self.http,dict(self.request,heartbeat=True,profile=profile),lambda:self.target)
+            self.http.wfile.write.assert_called_once()
+            self.http.wfile.write.reset_mock()
+            self.assertTrue(h.lease_expired(h.deadline+1))
+
     def test_no_reuse_after_quality_change(self):
         self.host.serve(self.http,dict(self.request,quality='low'),lambda:self.target)
         self.pending.kill.assert_called_once()

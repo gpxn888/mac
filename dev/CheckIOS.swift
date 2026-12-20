@@ -30,6 +30,7 @@ import AVFoundation
         var client=try Link(p,wan:false)
         defer{client.close()}
         guard try await client.exchange(["cmd":"clipboardRead"]).0==401 else{throw Problem("unauthorized clipboard")}
+        guard try await client.exchange(["cmd":"probe"]).0==401 else{throw Problem("unauthorized probe")}
         let r=try await client.post(["cmd":"iosPair","ticket":p.ticket!])
         guard let grant=r["grant"] as? String else{throw Problem("pair")}
         #if ROUTES
@@ -65,6 +66,8 @@ import AVFoundation
         let resumed=try await client.post(["cmd":"resume","grant":grant])
         client.keys.grant=grant
         client.auth=resumed["token"] as! String
+        let missing=try await client.post(["cmd":"monitor","watch":[["id":"test.absent","pid":1,"window":1]]])
+        guard let registered=missing["watchRoutes"] as? [String],registered.isEmpty else{throw Problem("watch resync")}
         print("TLS pin, pairing and resume OK")
         #if RTC
         let relay=client
@@ -177,7 +180,7 @@ import AVFoundation
                 }
             }
             print("Idle 26s same task, pulses",decoder.pulses)
-            guard decoder.pulses>=4 else{throw Problem("missing heartbeat")}
+            guard !client.stalled(ready:true),decoder.pulses>=4 else{throw Problem("missing heartbeat")}
         }
         let tablet=try Link(p,wan:false)
         defer{tablet.close()}

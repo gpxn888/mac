@@ -32,16 +32,20 @@ code=secrets.token_urlsafe(32)
 until=time.monotonic()+300
 # One session per independent pairing. Only an explicit open/desktop takes control.
 sessions={}
+session_lock=threading.Lock()
 owner=None
 phone_peer=None
 
 def issue(role):
  if role=="ios":inbox.reset()
  credential=secrets.token_urlsafe(32)
- sessions[role]=(credential,time.monotonic())
+ with session_lock:sessions[role]=(credential,time.monotonic())
  return credential
 
 def identify(header):
+ with session_lock:return identify_locked(header)
+
+def identify_locked(header):
  if not header or not header.isascii():return None
  now=time.monotonic()
  for role,(credential,seen) in list(sessions.items()):
@@ -154,6 +158,10 @@ class Handler(BaseHTTPRequestHandler):
    if self.server is public and cmd in ('probe','resume','peer','apps'):
     health.note(cmd)
    if isinstance(cmd,str) and cmd.startswith('macClipboard'):return self.reply({},403)
+   # Probe authentication must not queue behind AX, capture or file I/O.
+   if native and cmd=='probe':
+    if not identify(auth):return self.reply({},401)
+    return self.reply({"ok":True})
    if cmd in COMMANDS:
     if not secure or not iphone:return self.reply({},403)
     with lock:
@@ -200,7 +208,8 @@ class Handler(BaseHTTPRequestHandler):
      if not q.get('watch'):result.pop('dialogs',None)
     elif mobile and q.get('active') and not q.get('press') and not q.get('watch'):
      result['dialogs']=[item for item in result.get('dialogs',[]) if item.get('id')!=q['active']]
-    if secure and mobile and push and push.current and q.get('watch'):
+    if secure and mobile and push and q.get('watch'):
+     result['watchRoutes']=[e[-1] for e in push.entries if e[1]==digest and e[0]>time.monotonic()]
      push.merge_terminal(result,q['watch'])
      result['iosPushError']=push.failure
     return self.reply(result)
@@ -256,10 +265,9 @@ class Handler(BaseHTTPRequestHandler):
     if secure and push and cmd=='iosWatch':
      if role!='ios':return self.reply({},403)
      return self.reply(push.configure(q))
-    if native and cmd=='probe':return self.reply({"ok":True})
     if cmd=='bye':
      release(role)
-     sessions.pop(role,None)
+     with session_lock:sessions.pop(role,None)
      if role=='ios':
       inbox.reset()
       if iphone:iphone.revoke()
@@ -367,7 +375,7 @@ def pair_native():
  sp.run(adb+['reverse',f'tcp:{port}',f'tcp:{port}'],check=True)
  with lock:
   release('android')
-  sessions.pop('android',None)
+  with session_lock:sessions.pop('android',None)
   grant=None
   code=secrets.token_urlsafe(32)
   until=time.monotonic()+300

@@ -24,6 +24,9 @@ for lines in [["Churned for 2m 9s · done 10:30","recap: ..."],
  precondition(r["state"] as? String=="done" && r["completion"] != nil)
  precondition(r["preview"] as? String=="终端任务已完成")
 }
+let localized=terminalState(["Brewed for 4m 12s · done 오후 11:52","recap: test"])
+let noisy=terminalState(["Brewed f or 4m 12s · done 24 11:52","recap: test"])
+precondition(localized["state"] as? String=="done" && localized["completion"] as? String==noisy["completion"] as? String)
 for text in ["todo: done", "done", "churned for 1m", "recap: summary","turn off recaps"]{
  precondition(terminalState([text])["state"] as? String=="unknown")
 }

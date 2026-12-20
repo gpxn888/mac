@@ -40,8 +40,14 @@ class LiveHost:
                     self.cancel_pending()
                 if self.idle and time.monotonic()>self.expiry and not self.producer:
                     self.close_idle()
-                if time.monotonic()>self.deadline and (self.display or self.producer or self.stamp):
+                if self.lease_expired(time.monotonic()) and (self.display or self.producer or self.stamp):
                     self.stop()
+
+    def lease_expired(self,now):
+        # A remote RPC alone can take 22s. Only a running, heartbeat-enabled
+        # producer gets bounded grace. EOF and explicit exits still release it.
+        grace=getattr(self,'video_grace',0) if self.producer else 0
+        return now>self.deadline+grace
 
     def observe(self,d):
         self.deadline=time.monotonic()+12
@@ -234,6 +240,9 @@ class LiveHost:
                 p=self.spawn(args)
             if self.producer:self.producer.terminate()
             self.producer=p
+            self.video_grace=0
+            if q.get('heartbeat') is True:
+                self.video_grace=18 if q.get('profile') in ('remote','direct') else 6
         try:
             h.connection.settimeout(5)
             h.send_response(200)
