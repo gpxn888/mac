@@ -106,7 +106,7 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
         secondary.numberOfTouchesRequired=2
         addGestureRecognizer(secondary)
         let back=UIScreenEdgePanGestureRecognizer(target:self,action:#selector(goBack))
-        back.edges = .left
+        back.edges = .left;back.delegate=self
         addGestureRecognizer(back)
         let long=UILongPressGestureRecognizer(target:self,action:#selector(hold))
         let single=UITapGestureRecognizer(target:self,action:#selector(tap))
@@ -165,11 +165,21 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
     }
     func scale(at p:CGPoint,to next:CGFloat){
         layoutIfNeeded();revealEditor=false
+        if desk.desktop && zoom==1 && next>1{desk.toast("单指拖动画面 · 双击恢复")}
         let factor=next/zoom
         let old=desk.layer.frame
         shift=next==1 ? .zero:CGPoint(x:p.x+(old.midX-p.x)*factor-bounds.midX,
                                        y:p.y+(old.midY-p.y)*factor-bounds.midY)
         zoom=next;desk.zoom=next;setNeedsLayout()
+    }
+    override func gestureRecognizerShouldBegin(_ recognizer:UIGestureRecognizer)->Bool{
+        if recognizer is UIScreenEdgePanGestureRecognizer && zoom>1{return false}
+        return super.gestureRecognizerShouldBegin(recognizer)
+    }
+    func panCanvas(_ delta:CGPoint){
+        revealEditor=false
+        shift.x+=delta.x;shift.y+=delta.y
+        setNeedsLayout();layoutIfNeeded()
     }
     @objc func goBack(_ g:UIScreenEdgePanGestureRecognizer){
         if g.state == .ended && (g.translation(in:self).x>65 || g.velocity(in:self).x>420){if desk.desktop{desk.returnFromDesktop()}else{desk.home()}}
@@ -195,13 +205,14 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
     @objc func movePad(_ g:UIPanGestureRecognizer){
         if g.state == .began{movingCanvas=false}
         let delta=g.translation(in:self)
-        if g.numberOfTouches==2 && (zoom>1 || pinching || !usingPad){movingCanvas=true}
+        // A zoomed desktop is a direct-touch viewport, including when the
+        // unzoomed desktop uses relative trackpad mode.
+        let directPan=desk.desktop && zoom>1
+        if directPan || (g.numberOfTouches==2 && (zoom>1 || pinching || !usingPad)){movingCanvas=true}
         if movingCanvas || pinching{
             // Latch until both fingers are up. Never send the trailing finger to the Mac.
-            if g.numberOfTouches==2 && (g.state == .began || g.state == .changed){
-                revealEditor=false
-                shift.x+=delta.x;shift.y+=delta.y
-                setNeedsLayout();layoutIfNeeded()
+            if (directPan || g.numberOfTouches==2) && (g.state == .began || g.state == .changed){
+                panCanvas(delta)
             }
             g.setTranslation(.zero,in:self)
             return

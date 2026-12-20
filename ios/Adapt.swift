@@ -14,10 +14,14 @@ extension Desk {
                 wanted.subtract(batch)
                 guard let r=try? await client.post(["cmd":"icons","ids":batch]),
                       link===client,let data=r["icons"] as? [String:String] else{continue}
-                icons.merge(data.compactMapValues{ value -> UIImage? in
-                    guard let bytes=Data(base64Encoded:value) else{return nil}
-                    return UIImage(data:bytes)
-                }){_,v in v}
+                var files=[String:Data](),loaded=[String:UIImage]()
+                for (key,value) in data where batch.contains(key){
+                    guard let version=iconVersions[key],let bytes=Data(base64Encoded:value),
+                          let image=UIImage(data:bytes) else{continue}
+                    files[version]=bytes;loaded[key]=image
+                }
+                icons.merge(loaded){_,v in v}
+                await iconCache.store(client.pin,files)
             }
         }
     }

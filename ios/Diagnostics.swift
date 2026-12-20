@@ -29,6 +29,28 @@ enum DeviceCheck {
                 d.connect(pair,route:.lan)
                 for _ in 0..<160 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}
                 guard let client=d.link,d.connected else{log("lan=false");return}
+                let tiles=d.tiles.filter{$0.id=="com.openai.codex"}
+                log("catalog=\(tiles.count) unique=\(Set(tiles.map{$0.tileKey}).count) cached=\(d.icons.count)")
+                if CommandLine.arguments.contains("PalmDeskWarm"),let fixture=d.apps.first(where:{$0.id=="test.palm.text" && $0.running}),!d.pipEnabled{
+                    d.open(fixture)
+                    for _ in 0..<120 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+                    let stream=client.stream
+                    d.home()
+                    try? await Task.sleep(nanoseconds:900_000_000)
+                    d.open(fixture)
+                    log("warm=\(d.ready && !d.parked && stream != nil && client.stream===stream)")
+                    d.showDesktop()
+                    for _ in 0..<120 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+                    if d.ready,d.desktop,let pad=d.canvas.superview as? Pad{
+                        pad.scale(at:CGPoint(x:pad.bounds.midX,y:pad.bounds.midY),to:5)
+                        pad.layoutIfNeeded()
+                        pad.panCanvas(CGPoint(x:-9000,y:-9000))
+                        let start=pad.shift
+                        pad.panCanvas(CGPoint(x:9000,y:9000))
+                        log("desktopPan=\(start.x<0 && start.y<0 && pad.shift.x>0 && pad.shift.y>0 && !pad.usingPad)")
+                    }
+                    d.leaveWindow();await d.navigation?.value
+                }
                 var targets=[Row]()
                 for bundle in ["com.openai.codex","com.deepseek.dsh","io.github.lee-xeo.claude-cage"]{
                     let r=try? await client.post(["cmd":"watchWindows","id":bundle])

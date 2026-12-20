@@ -122,7 +122,7 @@ struct CompletionBanner:View{
                 desk.alerts.removeAll{$0==window.id}
                 desk.handleWatchLink(URL(string:"palmdesk://watch/"+window.id)!)
             }label:{
-                Label(window.name+" · "+(desk.signals[window.id]?.status ?? "查看窗口"),systemImage:desk.signals[window.id]?.kind=="done" ? "checkmark.circle.fill":"exclamationmark.circle.fill")
+                Label(window.name+" · "+(desk.signals[window.id]?.status ?? "查看窗口"),systemImage:desk.signals[window.id]?.kind=="done" ? "checkmark.circle.fill":(desk.signals[window.id]?.kind=="question" ? "questionmark.circle.fill":"exclamationmark.circle.fill"))
                     .font(.subheadline.bold()).frame(maxWidth:.infinity,alignment:.leading)
                     .contentShape(Rectangle())
             }

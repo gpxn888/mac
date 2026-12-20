@@ -5,9 +5,14 @@ import AVFoundation
 struct AppItem:Identifiable {
     let id:String,name:String,icon:UIImage?
     var running:Bool
+    var slot:RunningSlot?
+    var number=0
+    var tileKey:String{slot?.key ?? id}
+    var displayName:String{number>0 ? name+" · "+String(number):name}
+    let revision:String
     init?(_ r:Row){
         guard let key=r["id"] as? String,let title=r["name"] as? String else{return nil}
-        id=key;name=title;running=r["running"] as? Bool ?? false
+        revision=r["iconVersion"] as? String ?? "legacy";id=key;name=title;running=r["running"] as? Bool ?? false
         icon=Data(base64Encoded:r["icon"] as? String ?? "").flatMap{UIImage(data:$0)}
     }
 }
@@ -38,6 +43,19 @@ struct AppItem:Identifiable {
     @Published var currentTarget:Row?
     @Published var saved=Pair.load()
     @Published var apps=[AppItem]()
+    @Published var instances=[String:[RunningSlot]]()
+    var tiles:[AppItem]{
+        apps.flatMap{app -> [AppItem] in
+            guard app.running,let slots=instances[app.id],slots.count>1 else{return [app]}
+            return slots.enumerated().map{index,slot in
+                var tile=app;tile.slot=slot;tile.number=index+1;return tile
+            }
+        }
+    }
+    var warmLease:Task<Void,Never>?
+    let iconCache=AppIconCache()
+    var iconVersions=[String:String]()
+    var iconHost=""
     @Published var active:AppItem?
     @Published var status="尚未连接"
     @Published var error=""
@@ -125,6 +143,7 @@ struct AppItem:Identifiable {
     func suspendSession(locked:Bool=false){
         suspendJob?.cancel()
         clearInput();needsProbe=true
+        if parked && !pipEnabled{leaveWindow()}
         if locked{floating.stop();if parked{leaveWindow()};blankVideo();return}
         // AVKit can start after the scene changes phase. Keep the same decoder
         // through quick app switches. The scene is covered and input is revoked.
@@ -238,10 +257,27 @@ struct AppItem:Identifiable {
         }
     }
     func list(_ client:Link)async throws{
-        let r=try await client.post(["cmd":"apps","compactIcons":true])
-        if link===client{apps=(r["apps"] as? [Row] ?? []).compactMap(AppItem.init)}
+        let host=client.pin
+        if host != iconHost{icons.removeAll();iconVersions.removeAll();iconHost=host}
+        async let disk=iconCache.read(host)
+        let r=try await client.post(["cmd":"apps","compactIcons":true,"instances":true,"deferIcons":true,
+                                     "cachedIcons":Array(icons.keys)])
+        let cache=await disk
+        guard link===client else{return}
+        let fresh=(r["apps"] as? [Row] ?? []).compactMap(AppItem.init)
+        var restored=[String:UIImage](),versions=[String:String]()
+        for app in fresh{
+            let key=AppIconCache.key(app.id,app.revision)
+            versions[app.id]=key
+            if iconVersions[app.id]==key,let image=icons[app.id]{restored[app.id]=image}
+            else if let bytes=cache[key],let image=UIImage(data:bytes){restored[app.id]=image}
+        }
+        iconVersions=versions;icons=restored
+        instances=RunningSlot.grouped(r["instances"] as? [Row] ?? [])
+        apps=fresh
     }
     func reset(switchingWindow:Bool=false){
+        warmLease?.cancel();warmLease=nil
         if notificationHD{setSessionQuality(false)}
         parked=false;clearInput()
         if !switchingWindow || !pipEnabled{floating.stop()}
@@ -257,14 +293,23 @@ struct AppItem:Identifiable {
     func disconnect(switching:Bool=false){
         popups=[];ignoredPopups=[];popupWarning="";needsProbe=false
         macCopy=nil;previousApp=nil;desktopOffer=false
-        iconJob?.cancel();iconJob=nil;wanted.removeAll();icons.removeAll();reset();link?.close();fallback?.close();fallback=nil;Direct.stop(switching:switching);link=nil;connected=false;apps=[];status="已断开"
+        iconJob?.cancel();iconJob=nil;wanted.removeAll();instances.removeAll();reset();link?.close();fallback?.close();fallback=nil;Direct.stop(switching:switching);link=nil;connected=false;apps=[];status="已断开"
     }
     // Navigation is immediate on the phone. Keep host mutations ordered so
     // a delayed leave cannot close the next app or take another device's lease.
     func home(){
-        guard pipEnabled,ready,active != nil else{leaveWindow();return}
+        guard ready,active != nil else{leaveWindow();return}
         clearInput();parked=true
-        if !inPiP{floating.start()}
+        if pipEnabled{if !inPiP{floating.start()};return}
+        // Retain one live surface through short visits to the catalog. Never
+        // accept input while parked. Locking or leaving the app drops it.
+        warmLease?.cancel()
+        let generation=ticket
+        warmLease=Task{[weak self] in
+            try? await Task.sleep(nanoseconds:15_000_000_000)
+            guard !Task.isCancelled,let self,self.ticket==generation,self.parked,!self.pipEnabled else{return}
+            self.leaveWindow()
+        }
     }
     func leaveWindow(){
         guard let client=link,active != nil else{return}
@@ -288,7 +333,12 @@ struct AppItem:Identifiable {
     }
     func open(_ item:AppItem,focusPID:Int?=nil,focusWindow:Int?=nil,fromNotification:Bool=false){
         guard let client=link,!busy else{return}
-        if parked,item.id==active?.id,focusPID==nil,ready{
+        let targetPID=focusPID ?? item.slot?.pid
+        let targetWindow=focusWindow ?? item.slot?.window
+        let sameTarget=targetPID==nil || (currentTarget?["pid"] as? Int==targetPID &&
+            (targetWindow==0 || currentTarget?["window"] as? Int==targetWindow))
+        if parked,item.id==active?.id,sameTarget,ready,client.stream != nil{
+            warmLease?.cancel();warmLease=nil
             parked=false
             if fromNotification{setSessionQuality(true)}
             return
@@ -303,7 +353,7 @@ struct AppItem:Identifiable {
             do{
                 var request:Row=["cmd":"open","picture":true,"id":item.id,"fast":true]
                 if item.id=="@desktop"{request=["cmd":"desktop"]}
-                if let focusPID,let focusWindow{request["targetPid"]=focusPID;request["targetWindow"]=focusWindow}
+                if let targetPID{request["targetPid"]=targetPID;if let targetWindow,targetWindow>0{request["targetWindow"]=targetWindow}}
                 _=try await client.post(request)
                 guard ticket==g else{return}
                 openPending=false
@@ -321,7 +371,7 @@ struct AppItem:Identifiable {
                 await navigation?.value
                 let q:Row=["cmd":"appState","id":item.id]
                 let s=try await client.post(q)
-                guard let pid=s["pid"] as? Int,pid>0 else{throw Problem("应用已关闭")}
+                guard let pid=item.slot?.pid ?? (s["pid"] as? Int),pid>0 else{throw Problem("应用已关闭")}
                 _=try await client.post(["cmd":"quit","fromHome":true,"id":item.id,"pid":pid])
                 try await Task.sleep(nanoseconds:500_000_000)
                 try await list(client)
@@ -330,7 +380,7 @@ struct AppItem:Identifiable {
     }
     private func monitor(_ client:Link,_ generation:Int)async throws{
         let visible=UIApplication.shared.applicationState == .active
-        let r=try await client.post(["cmd":"monitor","active":active?.id ?? "","watch":watches.map{$0.target},
+        let r=try await client.post(["cmd":"monitor","active":active?.id ?? "","watch":watches.map{$0.target},"instances":atHome,
                                      "popupVersion":1,"visible":visible])
         guard generation==ticket,link===client,!Task.isCancelled else{return}
         if visible{receivePopups(r)}
@@ -339,6 +389,10 @@ struct AppItem:Identifiable {
         }
         await refreshWatch(r)
         guard generation==ticket,!Task.isCancelled,atHome else{return}
+        if let rows=r["instances"] as? [Row]{
+            let updated=RunningSlot.grouped(rows)
+            if updated != instances{instances=updated}
+        }
         if let running=r["running"] as? [String]{
             let ids=Set(running)
             for i in apps.indices where apps[i].running != ids.contains(apps[i].id){

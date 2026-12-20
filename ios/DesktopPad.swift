@@ -1,7 +1,7 @@
 import UIKit
 
 extension Pad {
-    var usingPad:Bool{desk.desktop && desk.trackpad}
+    var usingPad:Bool{desk.desktop && desk.trackpad && zoom<=1}
     func preparePointer(){
         let shape=CAShapeLayer()
         let path=UIBezierPath()

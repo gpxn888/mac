@@ -95,7 +95,7 @@ struct Home:View{
         }message:{Text(d.error)}
     }
     var body:some View{
-        let title="关闭 "+(quit?.name ?? "")+" 的所有窗口？"
+        let title="关闭 "+(quit?.displayName ?? "")+" 的所有窗口？"
         let visible=Binding<Bool>(get:{quit != nil},set:{if !$0{quit=nil}})
         return errors.confirmationDialog(title,isPresented:visible,titleVisibility:.visible,presenting:quit){item in
             Button("关闭应用",role:.destructive){d.quit(item)}
@@ -113,7 +113,7 @@ struct Home:View{
             if d.saved != nil{
                 Button("连接 · "+Route.saved.rawValue){d.changeRoute(.saved)}.buttonStyle(.borderedProminent)
                 Button("选择连接方式"){routes=true}.buttonStyle(.bordered)
-                Button("移除本机配对",role:.destructive){Pair.clear();d.saved=nil}
+                Button("移除本机配对",role:.destructive){Pair.clear();d.saved=nil;d.icons.removeAll();Task{await d.iconCache.clear()}}
             }
             Button{Task{
                 guard DataScannerViewController.isSupported,await AVCaptureDevice.requestAccess(for:.video),DataScannerViewController.isAvailable else{d.error="请允许相机权限，并使用支持实况文本扫描的 iPhone 或 iPad";return}
@@ -129,7 +129,7 @@ struct Home:View{
             LazyVStack(alignment:.leading,spacing:24){
                 if search.isEmpty{
                     VStack(spacing:10){
-                        if d.parked,let app=d.active{
+                        if d.parked,d.pipEnabled,let app=d.active{
                             HStack{
                                 Button{d.parked=false}label:{
                                     Label("返回 "+app.name,systemImage:"pip.exit").lineLimit(1)
@@ -151,12 +151,12 @@ struct Home:View{
                             .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18,style:.continuous))
                         }.buttonStyle(.plain)
                     }
-                    let running=d.apps.filter{$0.running}
+                    let running=d.tiles.filter{$0.running}
                     if !running.isEmpty{
                         group("正在运行",running,highlighted:true)
                     }
                 }
-                group(search.isEmpty ? "全部应用":"搜索结果",d.apps.filter{search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)})
+                group(search.isEmpty ? "全部应用":"搜索结果",d.tiles.filter{search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)})
             }.padding(.horizontal,18).padding(.vertical,12)
         }.safeAreaInset(edge:.bottom){
             if !d.popupWarning.isEmpty{
@@ -209,8 +209,8 @@ struct Home:View{
             VStack(spacing:6){
                 Image(uiImage:d.icons[app.id] ?? app.icon ?? UIImage(systemName:"app")!)
                     .resizable().interpolation(.high).scaledToFit().frame(width:58,height:58)
-                    .onAppear{d.iconFor(app.id)}
-                Text(app.name).font(.caption).lineLimit(1).minimumScaleFactor(0.82)
+                    .task(id:app.revision){d.iconFor(app.id)}
+                Text(app.displayName).font(.caption).lineLimit(1).minimumScaleFactor(0.82)
             }.frame(maxWidth:.infinity).contentShape(Rectangle())
         }.buttonStyle(.plain).contextMenu{
             Button{d.open(app)}label:{Label("打开应用",systemImage:"arrow.up.forward.app")}
@@ -222,7 +222,7 @@ struct Home:View{
             sectionHeading(title,apps.count)
             if apps.isEmpty{Text("没有匹配的应用").foregroundStyle(.secondary).frame(maxWidth:.infinity).padding()}
             LazyVGrid(columns:[GridItem(.adaptive(minimum:70),spacing:10)],spacing:22){
-                ForEach(apps){app in tile(app)}
+                ForEach(apps,id:\.tileKey){app in tile(app)}
             }
             .padding(.vertical,highlighted ? 14:0)
             .background{
