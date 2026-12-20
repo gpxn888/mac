@@ -7,14 +7,16 @@ import uuid
 
 
 def presentation(d):
+    if d.get('id') in ('test.palm.text','test.palm.watch','test.palm.other'):return None
     protected = bool(d.get('protected'))
+    important = protected or (not d.get('banner') and bool(d.get('modal') or d.get('alert')))
     buttons = [b.get('title') for b in d.get('buttons',[]) if b.get('title')]
     lines = [s.strip() for s in d.get('lines',[]) if s.strip()]
     # Emoji grids, input-source palettes and open/save sidebars are not alerts.
     if d.get('banner') and any('掌桌提醒' in s for s in [d.get('title','')]+lines):
         return None  # Never push a mirrored copy of our own notification.
     if not (protected or d.get('banner')):
-        if not buttons and (not d.get('modal') or len(lines)>5):
+        if not buttons and (not important or not lines or len(lines)>5):
             return None
         if len(lines)>8 and sum(len(s)<12 for s in lines)>len(lines)*0.7:
             return None
@@ -25,7 +27,7 @@ def presentation(d):
     if protected:
         summary = '请在 Mac 上完成安全验证'
     return dict(id=d['id'],pid=d['pid'],window=d.get('targetWindow',d.get('window',0)),source=source,
-                summary=summary,system=bool(d.get('system')),protected=protected)
+                summary=summary,important=important,system=bool(d.get('system')),protected=protected)
 
 
 class PopupAlerts:
@@ -66,7 +68,9 @@ class PopupAlerts:
                     row=dict(route=str(uuid.uuid4()),first=now,done=False,retry=0)
                     self.rows[fingerprint]=row
                 row['seen']=now
-                if visible:row['done']=True
+                # Foreground delivery only acknowledges ordinary banners.
+                # A blocking dialog also gets one independent notification.
+                if visible and not dest['important']:row['done']=True
                 can_close=bool(dest['system'] and not dest['protected'] and d.get('closable') and d.get('event'))
                 if visible:
                     if can_close:row['foreground_event']=d['event']
@@ -78,7 +82,7 @@ class PopupAlerts:
                 result.append(event)
             while len(self.rows)>64:
                 del self.rows[min(self.rows,key=lambda k:self.rows[k]['seen'])]
-        return result
+        return sorted(result,key=lambda item:not item['important'])
 
     def reset(self):
         with self.lock:
@@ -112,15 +116,18 @@ class PopupAlerts:
         with self.lock:
             if now<self.next_send:return
             digest=self.digest
+            ready=[]
             for row in self.rows.values():
                 if now-row['seen']>12:row.pop('pending',None)
-                if row.get('pending') and now>=row['retry'] and now-row['first']>=0.8:
-                    event=row['pending']
-                    break
-            else:return
-            self.next_send=now+2
+                event=row.get('pending')
+                if event and now>=row['retry'] and now-row['first']>=(0 if event['important'] else 0.8):
+                    ready.append(row)
+            if not ready:return
+            row=min(ready,key=lambda r:(not r['pending']['important'],r['first']))
+            event=row['pending']
+            self.next_send=now+(0.6 if event['important'] else 2)
         if not self.enabled() or digest!=self.web.pair.active_digest():return
-        status=self.web.notify(event['source'],dict(state='有新弹窗',preview=event['summary']),
+        status=self.web.notify(event['source'],dict(state='需要处理' if event['important'] else '有新弹窗',preview=event['summary']),
                                event['route'],popup_owner=digest)
         with self.lock:
             if digest!=self.digest:return

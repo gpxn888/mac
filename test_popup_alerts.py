@@ -80,6 +80,34 @@ class PopupTests(unittest.TestCase):
         self.time.return_value+=7
         self.assertIsNone(take(expiring))
 
+    def test_important_dialog_beats_banner_and_pushes_once(self):
+        banner=dict(self.dialog,system=True,banner=True,window=20)
+        sheet=dict(self.dialog,alert=True)
+        first,second=self.record(banner,sheet,visible=True)
+        self.assertTrue(first['important'])
+        self.assertFalse(second['important'])
+        self.send(100.2)
+        self.record(sheet)
+        self.record(sheet,visible=True)
+        self.send(104)
+        self.web.notify.assert_called_once()
+        self.assertEqual(self.web.notify.call_args.args[2],first['route'])
+        self.assertEqual(self.web.notify.call_args.args[1]['state'],'需要处理')
+
+    def test_queued_banner_keeps_legacy_delivery_after_modal(self):
+        banner=dict(self.dialog,system=True,banner=True,window=20)
+        modal=dict(self.dialog,modal=True)
+        first,second=self.record(banner,modal)
+        self.send(101)
+        self.send(103)
+        self.assertEqual([c.args[2] for c in self.web.notify.call_args_list],[first['route'],second['route']])
+
+    def test_fixtures_never_surface_or_push(self):
+        for app in ['test.palm.text','test.palm.watch','test.palm.other']:
+            self.assertEqual(self.record(dict(self.dialog,id=app,modal=True)),[])
+        self.send(105)
+        self.web.notify.assert_not_called()
+
     def test_off(self):
         self.record(self.dialog)
         self.web.read.return_value={'subscription':True,'popups':False}

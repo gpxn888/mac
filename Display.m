@@ -76,14 +76,24 @@ static id windowFor(int pid,CGWindowID windowID,CGRect orig){
 // AX can finish synchronously. Avoid sleeping through a completed move.
 static void quickPlace(AXUIElementRef w,CGRect r,CGWindowID win){
     AXValueRef p=AXValueCreate(kAXValueCGPointType,&r.origin),s=AXValueCreate(kAXValueCGSizeType,&r.size);
-    AXUIElementSetAttributeValue(w,kAXPositionAttribute,p);
-    // Sending AXSize during a cross-screen animation can snap the window
-    // back to its old display. Observe the compositor, not just the AX value.
-    for(int i=0;i<20;i++){
-        waitFor(.012);
-        if(CGPointEqualToPoint(displayedFrame(win).origin,r.origin))break;
+    // With enhanced UI enabled, AppKit can animate position and size for
+    // a quarter second each. Scope the change to these two AX writes only.
+    pid_t pid=0;
+    AXUIElementGetPid(w,&pid);
+    AXUIElementRef app=pid>0?AXUIElementCreateApplication(pid):NULL;
+    CFTypeRef old=NULL;
+    CFStringRef attr=CFSTR("AXEnhancedUserInterface");
+    BOOL enhanced=app && AXUIElementCopyAttributeValue(app,attr,&old)==kAXErrorSuccess && old && CFEqual(old,kCFBooleanTrue);
+    @try{
+        if(enhanced)AXUIElementSetAttributeValue(app,attr,kCFBooleanFalse);
+        AXUIElementSetAttributeValue(w,kAXPositionAttribute,p);
+        AXUIElementSetAttributeValue(w,kAXSizeAttribute,s);
+    }@finally{
+        // Some apps report an AX error despite applying the value.
+        if(enhanced)AXUIElementSetAttributeValue(app,attr,old);
+        if(old)CFRelease(old);
+        if(app)CFRelease(app);
     }
-    AXUIElementSetAttributeValue(w,kAXSizeAttribute,s);
     CFRelease(p);CFRelease(s);
     CGRect previous=CGRectZero;
     int stable=0;
@@ -213,7 +223,7 @@ int main(int argc,char **argv){ @autoreleasepool{
         }else if(fast)quickPlace(target,test,windowID);
         else place(target,test);
         CGRect actual=frame(target);
-        if(!rotating&&!CGRectEqualToRect(actual,test) && (!fast || !CGRectContainsRect(r,actual) || actual.size.width<width-2 || actual.size.height<height-2)){place(target,test);actual=frame(target);}
+        if(!rotating&&!CGRectEqualToRect(actual,test) && (!fast || !CGPointEqualToPoint(actual.origin,test.origin) || !CGRectContainsRect(r,actual) || actual.size.width<width-2 || actual.size.height<height-2)){place(target,test);actual=frame(target);}
         if(!CGRectContainsRect(r,actual)){
             actual.origin=CGPointMake(r.origin.x,r.origin.y+36);
             place(target,actual);actual=frame(target);

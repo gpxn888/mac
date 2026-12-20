@@ -66,15 +66,18 @@ class Push:
                     return {'error':'签名应用标识与 APNs 配置不符'}
             except (OSError,ValueError,KeyError):return {'error':'请检查 Mac 推送配置'}
             rows=q.get("watches",[q])
-            if not isinstance(rows,list) or not 1<=len(rows)<=3:return {"error":"最多关注三个窗口"}
+            if not isinstance(rows,list) or not rows:return {"error":"请选择要关注的窗口"}
             entries=[]
+            identities=set();routes=set()
             for row in rows:
                 if not isinstance(row,dict):return {"error":"窗口无效"}
                 spec=dict(row,device=q.get("device",""),bundle=q.get("bundle",""))
                 entry=self.entry(spec,web)
                 if isinstance(entry,dict):return entry
                 if len(rows)>1 and not entry[-1]:return {"error":"缺少窗口编号"}
-                if any(e[2]==entry[2] or e[-1]==entry[-1] for e in entries):return {"error":"重复关注"}
+                identity=tuple(entry[2][k] for k in ('id','pid','window'))
+                if identity in identities or entry[-1] in routes:return {"error":"重复关注"}
+                identities.add(identity);routes.add(entry[-1])
                 entries.append(entry)
             self.entries=tuple(entries)
             self.failure=0
@@ -185,6 +188,9 @@ class Push:
                 signal=next((r for r in scan.get('states',[]) if all(
                     r.get(k)==target[k] for k in ('id','pid','window'))),{})
                 if signal.get('terminal'):cache[route]=(target,time.monotonic(),signal)
+                elif route in self.terminal and self.terminal[route][0]==target:cache[route]=self.terminal[route]
+                if not signal and not any(d.get('pid')==target['pid'] and d.get('window')==target['window'] for d in scan.get('dialogs',[])):
+                    continue
                 try:slot.step(self,item,scan,signal)
                 except (OSError,ValueError):slot.error=-1
             slots=fresh

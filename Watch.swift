@@ -175,11 +175,11 @@ final class TerminalSampler: @unchecked Sendable {
  private var running=Set<String>()
  private var samples=[String:(Double,Row)]()
  private let queue=DispatchQueue(label:"palmdesk.terminal",qos:.utility,attributes:.concurrent)
- func read(_ pid:pid_t,_ win:Int)->Row{
+ func read(_ pid:pid_t,_ win:Int,retention:Double=7)->Row{
   let key="\(pid):\(win)"
   let now=ProcessInfo.processInfo.systemUptime
   lock.lock();defer{lock.unlock()}
-  samples=samples.filter{now-$0.value.0<7}
+  samples=samples.filter{now-$0.value.0<max(7,retention)}
   let previous=samples[key]?.1 ?? terminalState([])
   if let (when,_)=samples[key],now-when<1.25{return previous}
   guard running.count<3,running.insert(key).inserted else{return previous}
@@ -408,13 +408,23 @@ func task(_ window:AX,_ id:String)->Row{
  }
  return signal
 }
+// Bound per-poll AX/OCR work, never the list of subscribed windows.
+var watchOffset=0
+func watchKey(_ target:Row)->String?{
+ guard let app=target["id"] as? String,let pid=target["pid"] as? Int32,let window=target["window"] as? Int else{return nil}
+ return "\(app):\(pid):\(window)"
+}
 func scan(_ q:Row)->Row{
  actions.removeAll();closers.removeAll()
  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.002))
  let all=ws.runningApplications.filter{!$0.isTerminated}
  let front=ws.frontmostApplication?.processIdentifier ?? 0
  let running=all.filter{$0.activationPolicy == .regular}.compactMap{$0.bundleIdentifier}.sorted()
- let wanted=Array((q["watch"] as? [Row] ?? []).prefix(4))
+ let subscriptions=q["watch"] as? [Row] ?? []
+ let keys=Set(subscriptions.compactMap(watchKey))
+ let size=min(3,subscriptions.count)
+ let wanted=(0..<size).map{subscriptions[(watchOffset+$0)%subscriptions.count]}
+ watchOffset=subscriptions.isEmpty ? 0:(watchOffset+size)%subscriptions.count
  let active=q["active"] as? String ?? ""
  let list=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [Row] ?? []
  let byPid=Dictionary(grouping:list){$0["kCGWindowOwnerPID"] as? Int32 ?? 0}
@@ -435,7 +445,9 @@ func scan(_ q:Row)->Row{
   let app=AXUIElementCreateApplication(a.processIdentifier)
   AXUIElementSetMessagingTimeout(app,0.09)
   let banner=id=="com.apple.notificationcenterui"
-  for w in children(app,"AXWindows").prefix(24){
+  if id=="test.palm.text"{continue}
+  let windows=children(app,"AXWindows")
+  for w in windows.prefix(wlist.isEmpty ? 24:windows.count){
    if readAX(w,"AXMinimized") as? Bool==true{continue}
    let bounds=rect(w)
    let win=visible.first{v in
@@ -459,6 +471,7 @@ func scan(_ q:Row)->Row{
    let previousCount=dialogs.count
    for root in roots.prefix(5){
     if var item=popup(a,root,win,banner){
+     item["alert"]=["AXSheet","AXAlert"].contains(text(root,"AXRole")) || text(root,"AXSubrole")=="AXAlert"
      // An attached sheet may be its own frontmost CG window. Keep the
      // parent for watch matching, but route taps to the actual sheet.
      if let b=rect(root),let n=visible.first(where:{v in
@@ -477,7 +490,7 @@ func scan(_ q:Row)->Row{
    }
   }
  }
- var nextProgress=[String:ChatProgress]()
+ var nextProgress=progressByWindow.filter{keys.contains($0.key)}
  for i in states.indices{
   guard let id=states[i]["id"] as? String,["com.openai.codex","com.openai.chat","com.deepseek.dsh"].contains(id),
         let pid=states[i]["pid"] as? Int32,let win=states[i]["window"] as? Int,
@@ -492,7 +505,7 @@ func scan(_ q:Row)->Row{
  if q["terminalSignals"] as? Bool==true{
   for i in states.indices where states[i]["id"] as? String==cageID && states[i]["state"] as? String=="unknown"{
    if let pid=states[i]["pid"] as? Int32,let win=states[i]["window"] as? Int{
-    states[i].merge(terminalSampler.read(pid,win)){_,new in new}
+    states[i].merge(terminalSampler.read(pid,win,retention:Double(subscriptions.count)*2+7)){_,new in new}
    }
   }
  }

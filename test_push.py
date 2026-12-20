@@ -83,7 +83,7 @@ class PushTests(unittest.TestCase):
             finally:
                 p.close()
 
-    def test_three_windows_and_atomic_replacement(self):
+    def test_many_windows_and_atomic_replacement(self):
         from uuid import uuid4
         from unittest.mock import Mock
         from ios_push import Delivery
@@ -95,12 +95,13 @@ class PushTests(unittest.TestCase):
             p.web.read.return_value={'subscription':True}
             p.web.notify.return_value=200
             grant=pair.issue()
-            rows=[dict(target=dict(self.target,window=i),route=str(uuid4())) for i in range(1,5)]
+            rows=[dict(target=dict(self.target,window=i),route=str(uuid4())) for i in range(1,33)]
             def register(group):
                 return p.configure(dict(grant=grant,watches=group))
+            self.assertEqual(register(rows)['count'],32)
             self.assertEqual(register(rows[:3])['count'],3)
             saved=p.entries
-            self.assertIn('error',register(rows))
+            self.assertIn('error',register([]))
             self.assertIn('error',register([rows[0],rows[0]]))
             self.assertIs(saved,p.entries)
             slots=[Delivery() for _ in saved]

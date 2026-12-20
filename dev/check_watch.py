@@ -64,7 +64,18 @@ app.run()"""))
                 trigger(line.strip())
                 if line.strip()=='result':print(proc.stdout.readline().strip(),flush=True)
         else:
-            scan()
+            for _ in range(12):
+                if scan()["states"]:break
+                time.sleep(.2)
+            else:raise AssertionError("fixture not observable")
+            # The real fixture comes last, beyond the old three/four item limits.
+            batch=[dict(target,window=-i) for i in range(1,9)]+[target]
+            seen=False
+            for _ in range(3):
+                watcher.stdin.write(json.dumps(dict(watch=batch))+'\n');watcher.stdin.flush()
+                seen |= any(r.get('window')==target['window'] for r in json.loads(watcher.stdout.readline())['states'])
+            assert seen
+            print('Round-robin ninth window OK',flush=True)
             for state in ['busy','done','question']:
                 trigger(state)
                 states=scan()['states']
@@ -73,7 +84,7 @@ app.run()"""))
                 print(state,'OK',flush=True)
             trigger('ask')
             item=popup()
-            assert item and '是否继续测试？' in item['lines']
+            assert item and '是否继续测试？' in item['lines'] and (item.get('alert') or item.get('modal'))
             request=dict(cmd='open',id=bid,targetPid=target['pid'],native=True,
                          targetWindow=item.get('targetWindow',item['window']))
             result=json.loads(sp.check_output(['./bridge'],input=json.dumps(request)+'\n',text=True))
