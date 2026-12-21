@@ -86,7 +86,7 @@ with tempfile.TemporaryDirectory() as tmp:
                          '19996',label+'.local','127.0.0.1'],stdout=sp.DEVNULL)
             time.sleep(1)
         time.sleep(.8)
-        sp.run([base/'check']+(['--transfers-only'] if only else [base/'image-pasted']),input=invite+b'\n',check=True,timeout=90,env=dict(os.environ,PALM_TEST_BOARD=name))
+        sp.run([base/'check']+(['--transfers-only'] if only else [base/'image-pasted']),input=invite+b'\n',check=True,timeout=120,env=dict(os.environ,PALM_TEST_BOARD=name))
         if fixture:assert (base/'image-pasted').read_text()=='image'
         assert ((base/'fallback' if denied else base)/'掌桌接收'/'test.bin').read_bytes()==bytes([255])*260000
     finally:

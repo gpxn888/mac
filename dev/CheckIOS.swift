@@ -136,10 +136,25 @@ import AVFoundation
               let pid=slot["pid"] as? Int,let number=slot["window"] as? Int,number>0 else{throw Problem("catalog instance")}
         let monitorList=try await client.post(["cmd":"monitor","instances":true])
         guard (monitorList["instances"] as? [Row])?.contains(where:{$0["pid"] as? Int==pid && $0["window"] as? Int==number})==true else{throw Problem("monitor catalog")}
+        // Time to decoder readiness, including open and geometry, never a cached preview.
+        func measureFrame(_ row:Row,_ start:TimeInterval,_ label:String) async throws {
+            guard let stamp=row["stamp"] as? String else{throw Problem("missing frame stamp")}
+            let layer=AVSampleBufferDisplayLayer()
+            let decoder=DecoderH264(layer)
+            var elapsed:Int?
+            decoder.ready={if elapsed==nil{elapsed=Int((ProcessInfo.processInfo.systemUptime-start)*1000)}}
+            try client.play(id,stamp,decoder){}
+            defer{client.stop()}
+            for _ in 0..<300 where elapsed==nil{try await Task.sleep(nanoseconds:20_000_000)}
+            guard let elapsed,layer.status != .failed else{throw Problem("no live frame "+label)}
+            print("H264",label,"decoder ready ms",elapsed)
+        }
+        let opened=ProcessInfo.processInfo.systemUptime
         let preparedApp=try await client.post(["cmd":"open","id":id,"picture":true,"targetPid":pid,"targetWindow":number,
-                                                "fast":true,"prepare":true,"fitW":470,"fitH":880,"fitAspect":470.0/880.0])
+                                                "fast":true,"prepare":true,"profile":client.profile,"quality":client.quality.rawValue,"fitW":470,"fitH":880,"fitAspect":470.0/880.0])
         guard let layout=preparedApp["initial"] as? Row,layout["layout"] as? String=="virtual",
               layout["window"] as? Int==number else{throw Problem("catalog standby")}
+        try await measureFrame(layout,opened,"first open")
         _=try await client.post(["cmd":"live","id":id,"fit":false])
         print("H264 catalog standby and restore OK")
         print("Remote catalog, deferred icons and per-window opening OK")
@@ -355,6 +370,7 @@ import AVFoundation
         guard let first=back["initial"] as? Row,first["layout"] as? String=="virtual",first["window"] as? Int==original,
               first["stamp"] as? String != nil,first["preparedFit"] as? [Int]==[450,905] else{throw Problem("prepared return")}
         print("H264 prepared app ms",Int((ProcessInfo.processInfo.systemUptime-start)*1000))
+        try await measureFrame(first,start,"desktop return")
         guard try await client.post(["cmd":"live","id":id])["stamp"] as? String==first["stamp"] as? String else{throw Problem("desktop return")}
         do{
             _=try await client.post(["cmd":"live","id":"@desktop"])
