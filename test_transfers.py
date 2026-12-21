@@ -129,3 +129,31 @@ class TransferTests(unittest.TestCase):
         for code,msg in [(errno.ENOSPC,'空间不足'),(errno.EACCES,'文件与文件夹'),(errno.EROFS,'只读')]:
             with patch('tempfile.NamedTemporaryFile',side_effect=OSError(code,'test')):
                 self.assertIn(msg,self.call('transferBegin',name='a',kind='file',size=1)['error'])
+
+    def test_blocked_disk_does_not_block_session_rotation(self):
+        from threading import Event,Thread
+        from unittest.mock import patch
+        from transfers import TransferGate
+        gate=TransferGate(self.box)
+        generation=gate.generation
+        entered,release=Event(),Event()
+        key=self.begin(b'')
+        q=dict(cmd='transferFinish',transfer=key,sha256=hashlib.sha256(b'').hexdigest())
+        def slow(*args):
+            entered.set()
+            release.wait(3)
+            raise PermissionError()
+        with patch('transfers.publish',side_effect=slow):
+            t=Thread(target=gate.run,args=(generation,q,None))
+            t.start()
+            try:
+                self.assertTrue(entered.wait(1))
+                gate.invalidate()
+                gate.expire()
+                self.assertIn('正在处理',gate.run(gate.generation,dict(cmd='inboxList'),None)['error'])
+                self.assertTrue(t.is_alive())
+            finally:
+                release.set()
+                t.join(2)
+        self.assertIn('连接已切换',gate.run(generation,q,None)['error'])
+        self.assertEqual(gate.run(gate.generation,dict(cmd='inboxList'),None)['files'],[])

@@ -15,8 +15,8 @@ cat > "$base/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.palmdesk.host</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Palm.icns</string>
-<key>CFBundleVersion</key><string>49</string>
-<key>CFBundleShortVersionString</key><string>0.43.2</string>
+<key>CFBundleVersion</key><string>50</string>
+<key>CFBundleShortVersionString</key><string>0.43.3</string>
 <key>LSUIElement</key><true/>
 <key>NSDownloadsFolderUsageDescription</key><string>在下载目录的「掌桌接收」中保存和取回已配对手机的文件。</string>
 <key>NSLocalNetworkUsageDescription</key><string>让已配对的 iPhone 连接本机。</string>

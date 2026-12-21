@@ -3,7 +3,7 @@ from pathlib import Path
 from native_view import prepare
 from connection_health import Health, remote_catalog
 health=Health()
-from transfers import Inbox, COMMANDS, CHUNK
+from transfers import Inbox, TransferGate, COMMANDS, CHUNK
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 os.chdir(Path(__file__).resolve().parent)
 os.umask(0o077)
@@ -38,7 +38,7 @@ owner=None
 phone_peer=None
 
 def issue(role):
- if role=="ios":inbox.reset()
+ if role=="ios":inbox.invalidate()
  credential=secrets.token_urlsafe(32)
  with session_lock:sessions[role]=(credential,time.monotonic())
  return credential
@@ -65,11 +65,11 @@ def release(role):
   owner=None
 
 lock=threading.Lock()
-inbox=Inbox(Path.home()/'Downloads'/'掌桌接收',Path.home()/'Library'/'Application Support'/'PalmDesk'/'掌桌接收')
+inbox=TransferGate(Inbox(Path.home()/'Downloads'/'掌桌接收',Path.home()/'Library'/'Application Support'/'PalmDesk'/'掌桌接收'))
 def expire_uploads():
  while True:
   time.sleep(30)
-  with lock:inbox.expire()
+  inbox.expire()
 if lan:threading.Thread(target=expire_uploads,daemon=True).start()
 from live_host import LiveHost, fit_extension
 live=LiveHost(lock) if native else None
@@ -181,7 +181,13 @@ class Handler(BaseHTTPRequestHandler):
      role=identify(auth)
      if not role:return self.reply({},401)
      if role!='ios':return self.reply({},403)
-     output=inbox.run(q,rpc)
+     generation=inbox.generation
+    def clipboard_rpc(request):
+     with lock:
+      if identify(auth)!='ios' or generation is not inbox.generation:return {'error':'连接已切换'}
+      return rpc(request)
+    output=inbox.run(generation,q,clipboard_rpc)
+    if identify(auth)!='ios':return self.reply({},401)
     return self.reply(output)
    if secure and push and cmd=='webAlert':
     with lock:
@@ -288,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
      release(role)
      with session_lock:sessions.pop(role,None)
      if role=='ios':
-      inbox.reset()
+      inbox.invalidate()
       if iphone:iphone.revoke()
       if phone_peer:phone_peer.stop()
      else:
@@ -558,7 +564,8 @@ with tempfile.TemporaryDirectory() as tmp:
   if cable:cable.closed.set();wire_host.shutdown();wire_host.server_close()
   if listener:listener.close()
   if net:net.shutdown();net.server_close()
-  inbox.reset()
+  inbox.invalidate()
+  inbox.expire()
   if native:live.stop()
   for observer in observers.values():observer.terminate()
   worker.terminate();srv.server_close()

@@ -1,4 +1,4 @@
-"""iOS transfers. Call only after authenticating, under the server's RPC lock."""
+"""iOS transfers. Call only after authenticating, outside the server's RPC lock."""
 import base64
 from contextlib import suppress
 import errno
@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import stat
 import tempfile
+import threading
 import time
 import unicodedata
 
@@ -24,6 +25,56 @@ def filename(value):
             unicodedata.bidirectional(c) in ('RLO','LRO','RLE','LRE','PDF') for c in name)):
         raise ValueError()
     return name
+
+def publish(source,target):
+    # Same-directory atomic publication. Never replace an existing user file.
+    if os.uname().sysname=='Darwin':
+        import ctypes
+        rename=ctypes.CDLL(None,use_errno=True).renamex_np
+        rename.argtypes=(ctypes.c_char_p,ctypes.c_char_p,ctypes.c_uint)
+        rename.restype=ctypes.c_int
+        if rename(os.fsencode(source),os.fsencode(target),4):  # RENAME_EXCL
+            code=ctypes.get_errno()
+            raise OSError(code,os.strerror(code))
+        return True
+    os.link(source,target,follow_symlinks=False)
+    return False
+
+
+class TransferGate:
+    """Serialize file work without making session renewal wait for disk I/O."""
+    def __init__(self,box):
+        self.box=box
+        self.lock=threading.Lock()
+        self.generation=object()
+        self.current=self.generation
+
+    def invalidate(self):
+        # Called under the control lock. Never acquire the file lock here.
+        self.generation=object()
+
+    def clean(self):
+        generation=self.generation
+        if self.current is not generation:
+            self.box.reset()
+            self.current=generation
+
+    def expire(self):
+        if not self.lock.acquire(False):return
+        try:
+            self.clean()
+            self.box.expire()
+        finally:self.lock.release()
+
+    def run(self,generation,q,rpc):
+        if not self.lock.acquire(timeout=0.5):
+            return {'error':'Mac 正在处理另一项文件操作，请稍后重试'}
+        try:
+            self.clean()
+            if generation is not self.generation:return {'error':'连接已切换，请重新选择文件'}
+            return self.box.run(q,rpc)
+        finally:self.lock.release()
+
 
 class Inbox:
     def __init__(self,root,fallback=None):
@@ -191,7 +242,8 @@ class Inbox:
             name=Path(a['name'])
             for i in range(10000):
                 target=root/(name.name if not i else f'{name.stem} ({i+1}){name.suffix}')
-                try:os.link(a['part'],target,follow_symlinks=False)
+                try:
+                    if publish(a['part'],target):a['part']=None
                 except FileExistsError:continue
                 self.files[key]=(target,st.st_dev,st.st_ino,time.monotonic()+3600)
                 if len(self.files)>512:del self.files[next(iter(self.files))]
