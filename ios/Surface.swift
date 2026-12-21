@@ -230,7 +230,7 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
             if g.state == .cancelled{clearSelection()}
             return
         }
-        if g.state == .changed,initial==desk.stamp,var q=point(start),hypot(delta.x,delta.y)>=12{
+        if (g.state == .began || g.state == .changed || g.state == .ended),initial==desk.stamp,var q=point(start),hypot(delta.x,delta.y)>=1{
             q["dx"]=Int(delta.x*2);q["dy"]=Int(delta.y*2);desk.touch("scroll",q)
         }else{return}
         g.setTranslation(.zero,in:self)

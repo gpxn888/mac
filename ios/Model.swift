@@ -172,7 +172,7 @@ struct AppItem:Identifiable {
     var lastRepair:TimeInterval = -100
     func clearInput(){
         inputEpoch &+= 1
-        input?.cancel();input=nil;motionSerial &+= 1;scrollPending=false
+        input?.cancel();input=nil;motionSerial &+= 1
         focus="";menu=false
     }
     func resumeSession(){
@@ -213,9 +213,9 @@ struct AppItem:Identifiable {
     var pipStarted=false
     var fallback:Link?
     var link:Link?,stamp=""
-    var input:Task<Void,Never>?
+    var input:Task<Void,Never>?{didSet{pendingInput=nil}}
     @Published var ticket=0
-    var scrollPending=false
+    private var pendingInput:PendingInput?
     var motionSerial=0
     func report(_ e:Error){error=e.localizedDescription}
     // Probe pinned endpoints before issuing a session, so losing candidates
@@ -365,7 +365,7 @@ struct AppItem:Identifiable {
         preview=nil;previewKey=nil;openingFrame=nil
         parked=false;clearInput()
         if !switchingWindow || !pipEnabled{floating.stop()}
-        zoom=1;openPending=false;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;windowOptions=[];scrollPending=false;ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
+        zoom=1;openPending=false;notice="";viewport = .zero;fitKey="";wasVirtual=false;recovery="";currentTarget=nil;windowOptions=[];ticket+=1;input?.cancel();link?.stop();layer.flushAndRemoveImage()
         active=nil;ready=false;dimensions="";stamp="";focus="";childWindow=false;menu=false
     }
     func useRelay()->Bool{
@@ -658,17 +658,16 @@ struct AppItem:Identifiable {
             guard !focus.isEmpty else{return}
             q["focus"]=focus
         }
-        if kind=="scroll"{
-            if scrollPending{return}
-            scrollPending=true
-        }
+        if pendingInput?.merge(q,ticket,inputEpoch)==true{return}
+        let batch=PendingInput(q,ticket,inputEpoch)
         // Coalesce queued hover updates, never clicks or key events.
         if kind=="move"{motionSerial &+= 1}
         let serial=motionSerial
         let previous=input,g=ticket,window=stamp,epoch=inputEpoch
         input=Task{
-            defer{if kind=="scroll" && ticket==g{scrollPending=false}}
             await previous?.value
+            if pendingInput===batch{pendingInput=nil}
+            let q=batch.row
             if editing && !ready{
                 for _ in 0..<24 where !ready && stamp==window && inputEpoch==epoch && !Task.isCancelled{
                     try? await Task.sleep(nanoseconds:50_000_000)
@@ -710,5 +709,6 @@ struct AppItem:Identifiable {
                 if ["copy","selectText","context"].contains(kind){toast(error.localizedDescription)}else{report(error)}
             }}
         }
+        if kind=="scroll" || (kind=="type" && !secureInput){pendingInput=batch}
     }
 }
