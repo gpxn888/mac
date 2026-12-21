@@ -72,7 +72,6 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
  var stream:SCStream?
  let queue=DispatchQueue(label:"screen")
  var latest:CVPixelBuffer?
- var firstVideo=true
  var serial=0
  var rateLimit=0
  var previous:Double=0
@@ -82,6 +81,13 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
   rateLimit=rate
   VTSessionSetProperty(enc,key:kVTCompressionPropertyKey_AverageBitRate,value:rate as NSNumber)
  }
+ // Even after the initial frame, VideoToolbox may buffer an entire scroll
+ // burst. A static window gives us no next frame to release the last edit.
+ func submit(_ enc:VTCompressionSession,_ image:CVPixelBuffer,_ stamp:CMTime,_ options:CFDictionary?=nil){
+  let result=VTCompressionSessionEncodeFrame(enc,imageBuffer:image,presentationTimeStamp:stamp,duration:.invalid,frameProperties:options,sourceFrameRefcon:nil,infoFlagsOut:nil)
+  if result==kVTVideoEncoderMalfunctionErr || result==kVTVideoEncoderNotAvailableNowErr{exit(9)}
+  if result==noErr && VTCompressionSessionCompleteFrames(enc,untilPresentationTimeStamp:stamp) != noErr{exit(9)}
+ }
  func refine(_ version:Int){
   guard serial==version,let image=latest,let enc=encoder else{return}
   latest=nil
@@ -89,7 +95,7 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
   VTSessionSetProperty(enc,key:kVTCompressionPropertyKey_AverageBitRate,value:boost as NSNumber)
   let opts=[kVTEncodeFrameOptionKey_ForceKeyFrame:true] as CFDictionary
   let stamp=CMTimeAdd(lastPTS,CMTime(value:1,timescale:1000))
-  VTCompressionSessionEncodeFrame(enc,imageBuffer:image,presentationTimeStamp:stamp,duration:.invalid,frameProperties:opts,sourceFrameRefcon:nil,infoFlagsOut:nil)
+  submit(enc,image,stamp,opts)
   tune(rateLimit)
  }
  func start(_ filter:SCContentFilter,_ frame:CGRect,_ maxSide:Int,_ fps:Int,_ rate:Int,source:CGRect?=nil){
@@ -109,10 +115,14 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
   // Low-latency rate control can create successfully but fail every frame
   // with -12912/-12915. Use the real-time session properties below instead.
   let hardware = !CommandLine.arguments.contains("--software")
-  let spec=[kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder:hardware]
-  let codecs = wantsHEVC ? [kCMVideoCodecType_HEVC,kCMVideoCodecType_H264]:[kCMVideoCodecType_H264]
+  // Software HEVC can take several frame intervals per sample. Negotiate
+  // H.264 before sending the header when hardware HEVC isn't available.
+  let codecs = wantsHEVC && hardware ? [kCMVideoCodecType_HEVC,kCMVideoCodecType_H264]:[kCMVideoCodecType_H264]
   var hevc=false
   for codec in codecs{
+  let spec=codec==kCMVideoCodecType_HEVC ?
+    [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder:true] :
+    [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder:hardware]
   if VTCompressionSessionCreate(allocator:nil,width:Int32(cfg.width),height:Int32(cfg.height),codecType:codec,encoderSpecification:spec as CFDictionary,imageBufferAttributes:nil,compressedDataAllocator:nil,outputCallback:{_,_,status,_,sample in
    if status==kVTVideoEncoderMalfunctionErr || status==kVTVideoEncoderNotAvailableNowErr{exit(9)}
    if status==noErr,let sample=sample{packet(sample)}
@@ -165,14 +175,7 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
    if seconds-previous < 0.97/limit{return}
    previous=seconds;lastPTS=s.presentationTimeStamp
   }
-  let result=VTCompressionSessionEncodeFrame(enc,imageBuffer:image,presentationTimeStamp:s.presentationTimeStamp,duration:.invalid,frameProperties:nil,sourceFrameRefcon:nil,infoFlagsOut:nil)
-  if result==kVTVideoEncoderMalfunctionErr || result==kVTVideoEncoderNotAvailableNowErr{exit(9)}
-  // A static window may produce exactly one sample. Flush that first frame
-  // so the encoder cannot wait for a second frame before delivering it.
-  if firstVideo && result==noErr{
-   firstVideo=false
-   if VTCompressionSessionCompleteFrames(enc,untilPresentationTimeStamp:.invalid) != noErr{exit(9)}
-  }
+  submit(enc,image,s.presentationTimeStamp)
  }
 }
 _ = NSApplication.shared
