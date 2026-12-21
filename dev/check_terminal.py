@@ -56,7 +56,7 @@ app.run()
                 if states and states[0]['state']==expected:break
                 time.sleep(.32)
             else:raise AssertionError((expected,states))
-            print('Captured',expected,flush=True)
+            print('Captured',expected,round(1000*(time.monotonic()-start)),'ms',flush=True)
     finally:
         for proc in [child,watcher]:
             proc.terminate();proc.wait()

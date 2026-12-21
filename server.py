@@ -78,16 +78,28 @@ observers={}
 def monitor(q):
  with watch_lock:
   with lock:
-   role=identify(q.pop('_session',None))
+   auth_header=q.pop('_session',None)
+   role=identify(auth_header)
    if not role:return {'error':'连接已改变'}
-  observer=observers.get(role)
-  if observer is None or observer.poll() is not None:
-   observer=observers[role]=sp.Popen(['./watcher'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
-  observer.stdin.write(json.dumps(q)+'\n');observer.stdin.flush()
-  if not select.select([observer.stdout],[],[],4)[0]:
-   observer.kill();observer.wait()
-   return {'error':'Mac 弹窗检测超时，正在重启检测服务'}
-  return json.loads(observer.stdout.readline())
+  # A helper can exit after poll(). Retry a read once, never replay actions.
+  for attempt in range(2):
+   observer=observers.get(role)
+   if observer is None or observer.poll() is not None:
+    observer=observers[role]=sp.Popen(['./watcher'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+   try:
+    observer.stdin.write(json.dumps(q)+'\n');observer.stdin.flush()
+    if not select.select([observer.stdout],[],[],4)[0]:
+     observer.kill();observer.wait()
+     return {'error':'Mac 弹窗检测超时，正在重启检测服务'}
+    return json.loads(observer.stdout.readline())
+   except (OSError,ValueError):
+    observers.pop(role,None)
+    if observer.poll() is None:observer.kill()
+    observer.wait()
+    if attempt or 'press' in q or '_closeNotification' in q:
+     return {'error':'Mac 弹窗检测已中断，请刷新窗口状态'}
+    with lock:
+     if identify(auth_header)!=role:return {'error':'连接已改变'}
 def rpc(q):
  global worker
  if worker.poll()!=None: raise RuntimeError('请重启掌桌')
@@ -340,6 +352,9 @@ class Handler(BaseHTTPRequestHandler):
        if popup:d['popup']=popup
       if d.get("stamp")==q.get("videoStamp"):live.feedback(q.get("videoDelay"))
       return self.reply(live.observe(d))
+    # Overlap empty display startup with the authorized catalog lookup.
+    if secure and native and role=='ios' and cmd=='apps' and (owner is None or owner==role and q.get('keepWindow') is True) and q.get('instances') is True and isinstance(q.get('cachedIcons'),list):
+     live.standby()
     res=rpc(q)
     # One authenticated round trip for activation, initial layout and geometry.
     # The video endpoint still rechecks the active target and stamp independently.
@@ -359,8 +374,6 @@ class Handler(BaseHTTPRequestHandler):
         if extended and (first.get('pid'),first.get('window'))==original:first['fitExtended']=True
       first['preparedFit']=size
      if 'stamp' in first:res['initial']=live.prepare(first,q)
-    if secure and native and role=='ios' and cmd=='apps' and (owner is None or owner==role and q.get('keepWindow') is True) and 'apps' in res and q.get('instances') is True and isinstance(q.get('cachedIcons'),list):
-     live.standby()
     if self.server is public and role=='ios' and cmd=='apps' and q.get('compactIcons') is True:
      remote_catalog(res)
      health.note('catalog-ready')

@@ -165,7 +165,9 @@ final class TerminalSampler: @unchecked Sendable {
   let previous=samples[key]?.1 ?? terminalState([])
   // A capture failure is service health, never a pending task in Cage.
   if previous["state"] as? String=="permission" && CGPreflightScreenCaptureAccess()==false{return previous}
-  if let (when,_)=samples[key],now-when<1.25{return previous}
+  // Sample active tasks on the next scan while keeping idle OCR bounded.
+  let interval:Double = ["busy","approval","question"].contains(previous["state"] as? String ?? "") ? 0.5 : 1.25
+  if let (when,_)=samples[key],now-when<interval{return previous}
   guard running.count<3,running.insert(key).inserted else{return previous}
   queue.async{
    autoreleasepool{

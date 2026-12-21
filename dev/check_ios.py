@@ -55,6 +55,13 @@ with tempfile.TemporaryDirectory() as tmp:
   network['remote']='127.0.0.1' ''')
         sp.run(['go','build','-tags','palmios','-buildmode=c-archive','-o',base/'rtc.a','.'],cwd='peer',check=True)
         flags+=['-D','RTC','ios/Direct.swift','-import-objc-header',base/'rtc.h',base/'rtc.a','-framework','Security','-framework','CoreFoundation','-framework','SystemConfiguration']
+    if os.getenv('PALM_WATCH_RESTART'):
+        # Exit once between accepting a monitor request and returning its result.
+        server=server.replace("   try:\n    observer.stdin.write", """   if not (state/'watch-restarted').exists():
+    (state/'watch-restarted').touch()
+    observer.kill();observer.wait()
+   try:
+    observer.stdin.write""")
     (base/'server.py').write_text(server)
     (base/'Link.swift').write_text(Path('ios/Link.swift').read_text().replace('18996','19996').replace('18995','19995'))
     (base/'Video.swift').write_text(Path('ios/Video.swift').read_text()+'\nextension DecoderH264 {var testFormat:CMVideoFormatDescription? {format}}\n')
