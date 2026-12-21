@@ -37,6 +37,10 @@ with tempfile.TemporaryDirectory() as tmp:
     server=Path('server.py').read_text().replace("if lan:\n addr=", "if False:\n addr=",1)
     server=server.replace('port=18995','port=19995').replace('18996','19996')
     server=server.replace("Path.home()/'Downloads'/'掌桌接收'",f"Path({tmp!r})/'掌桌接收'")
+    server=server.replace("Path.home()/'Library'/'Application Support'/'PalmDesk'/'掌桌接收'",f"Path({tmp!r})/'fallback'/'掌桌接收'")
+    denied='--deny-downloads' in sys.argv
+    if denied:
+        (base/'掌桌接收').mkdir(mode=0o500)
     # Simulate the second paired device on the loopback-only disposable host.
     server=server.replace("  iphone=IOSPair(state,pin)", "  grant='fixture-android';grant_end=time.monotonic()+120\n  iphone=IOSPair(state,pin)")
     flags=[]
@@ -74,7 +78,7 @@ with tempfile.TemporaryDirectory() as tmp:
             cable.devices=lambda:[1]
             cable.mux=lambda *args,**kwargs:(socket.create_connection(('127.0.0.1',48996),timeout=1),{})
             from unittest.mock import Mock
-            usb=cable.Cable(Mock(),19996)
+            usb=cable.Cable(Mock(),19996,events=False)
             import json
             from lan_listener import alias
             label=alias(json.loads(invite)['pin'])
@@ -84,7 +88,7 @@ with tempfile.TemporaryDirectory() as tmp:
         time.sleep(.8)
         sp.run([base/'check']+(['--transfers-only'] if only else [base/'image-pasted']),input=invite+b'\n',check=True,timeout=90,env=dict(os.environ,PALM_TEST_BOARD=name))
         if fixture:assert (base/'image-pasted').read_text()=='image'
-        assert (base/'掌桌接收'/'test.bin').read_bytes()==bytes([255])*260000
+        assert ((base/'fallback' if denied else base)/'掌桌接收'/'test.bin').read_bytes()==bytes([255])*260000
     finally:
         if routes and 'ad' in locals():ad.terminate();ad.wait()
         if routes and 'usb' in locals():usb.closed.set()

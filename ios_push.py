@@ -20,7 +20,7 @@ def update(scan, target, previous):
                    not d.get('banner') and d.get('pid')==target['pid'] and d.get('window',target['window'])==target['window']), None)
     kind = state.get('state','unknown')
     if state.get('promptID')=='screen-permission':kind='permission'
-    if kind=='idle' and not state.get('terminal') and previous in ('busy','done'):
+    if kind=='idle' and not state.get('resolved') and not state.get('terminal') and previous in ('busy','done'):
         kind='done'
     text = state.get('preview') or ''
     if dialog:
@@ -44,7 +44,8 @@ class Push:
     def __init__(self, state, pair):
         self.pair,self.state=pair,state
         self.current=None
-        self.terminal={}
+        self.samples={}
+        self.hooks={}
         self.web=WebAlerts(state,pair)
         self.popups=PopupAlerts(self.web)
         self.failure=0
@@ -62,6 +63,8 @@ class Push:
         with self.lock:
             if q.get('off') is True:
                 self.current=None
+                self.hooks={}
+                self.samples={}
                 return {'ok':True}
             config=self.web.read()
             web=bool(config.get('subscription') and config.get('enabled') is True)
@@ -87,6 +90,8 @@ class Push:
                 identities.add(identity);routes.add(entry[-1])
                 entries.append(entry)
             self.entries=tuple(entries)
+            self.hooks={key:v for key,v in self.hooks.items() if any(
+                key==(entry[1],entry[-1]) and entry[2]==v[0] for entry in entries)}
             self.failure=0
             return dict(ok=True,count=len(entries),web=web,liveRoutes=[e[-1] for e in entries if e[3][1]],live=any(e[3][1] for e in entries))
 
@@ -147,26 +152,80 @@ class Push:
             except (ValueError,OSError):
                 self.popups.failure=-1
 
-    def merge_terminal(self,result,wanted):
-        if not isinstance(wanted,list):return
-        for item in self.entries:
-            target=item[2]
-            if target not in wanted or target['id']!='io.github.lee-xeo.claude-cage':continue
-            state=dict(target,terminal=True,state='unknown',preview='等待终端状态')
-            cache=self.terminal.get(item[-1])
-            if cache and cache[0]==target and time.monotonic()-cache[1]<10:state=cache[2]
-            rows=result.get('states',[])
-            for i,row in enumerate(rows):
-                if all(row.get(k)==target[k] for k in ('id','pid','window')):
-                    if row.get('state')!='approval':rows[i]=state
-                    break
+    def hook(self,row):
+        # A local CLI explicitly names a watched PID and window. Never infer
+        # the destination from the current frontmost app or a window title.
+        if not isinstance(row,dict) or any(type(row.get(k)) is not int for k in ('pid','window')):return False
+        session=row.get('session')
+        if not isinstance(session,str) or not re.fullmatch('[0-9a-f]{64}',session):return False
+        kind=row.get('kind')
+        if kind not in ('busy','approval','question','done'):return False
+        with self.lock:
+            now=time.monotonic()
+            owner=self.pair.active_digest()
+            matches=[e for e in self.entries if e[1]==owner and e[0]>now and
+                     all(e[2][k]==row[k] for k in ('pid','window'))]
+            if len(matches)!=1:return False
+            entry=matches[0]
+            key=(owner,entry[-1])
+            last=self.hooks.get(key)
+            if last and last[1]!=session and last[2]>now:return False
+            if last and last[1]==session and last[3]['state']==kind and last[2]>now:return True
+            state=dict(entry[2],state=kind,resolved=True,preview=LABELS[kind])
+            if kind!='busy':
+                state['completion' if kind=='done' else 'promptID']='cli-'+str(time.monotonic_ns())
+            self.hooks[key]=(entry[2],session,now+(8 if kind=='busy' else 30),state)
+            return True
+
+    def apply_hooks(self,scan,active):
+        with self.lock:
+            now=time.monotonic()
+            for _,owner,target,_,_,route in active:
+                item=self.hooks.get((owner,route))
+                if not item or item[0]!=target or now>=item[2]:continue
+                rows=scan.setdefault('states',[])
+                current=next((r for r in rows if all(r.get(k)==v for k,v in target.items())),None)
+                if current and current.get('state') in ('question','approval') and item[3]['state']=='done':continue
+                if current is not None:rows.remove(current)
+                rows.append(item[3])
+
+    def recent(self,wanted,digest):
+        # A scan visits a bounded slice. Other windows may be absent from this
+        # response even when they have a newer result in the background worker.
+        if not isinstance(wanted,list) or not digest or digest!=self.pair.active_digest():return []
+        now=time.monotonic()
+        rows=[]
+        for expires,owner,target,_,_,route in self.entries:
+            if owner!=digest or now>=expires or target not in wanted:continue
+            cached=self.samples.get((owner,route))
+            if cached and cached[0]==target and now-cached[1]<4:
+                rows.append(cached[2])
+        return rows
+
+    def merge_samples(self,result,wanted,digest):
+        if 'error' in result:return
+        rows=result.setdefault('states',[])
+        for cached in self.recent(wanted,digest):
+            def matches(row):
+                return all(row.get(k)==cached[k] for k in ('id','pid','window'))
+            current=next((r for r in rows if matches(r)),None)
+            # The current poll's dialog wins even when the worker has just
+            # completed a task on that window. Never attach text from a dialog.
+            dialog=next((d for d in result.get('dialogs',[]) if not d.get('banner') and matches(d)),None)
+            if dialog:
+                state={k:cached[k] for k in ('id','pid','window')}
+                state.update(state='approval',promptID=dialog.get('event',''),preview='请查看窗口中的提示')
+            elif current and current.get('state')!='unknown':continue
+            else:state=cached
+            if current is not None:rows.remove(current)
+            rows.append(state)
 
     def run(self):
         slots={}
         while not self.stop.wait(0.75 if self.entries else 2):
             batch=self.entries
             if not batch:
-                slots={};self.terminal={}
+                slots={};self.samples={}
                 continue
             now=time.monotonic()
             digest=self.pair.active_digest()
@@ -184,10 +243,21 @@ class Push:
                 continue
             filter_panels(scan)
             if self.entries is not active and self.entries!=active:continue
+            if getattr(self,"hooks",None):self.apply_hooks(scan,active)
             # Preserve deduplication and backoff across re-registration and
             # adding or removing another watch. A new pairing gets new state.
             fresh={}
             cache={}
+            for _,owner,target,_,_,route in active:
+                key=(owner,route)
+                row=next((r for r in scan.get('states',[]) if all(r.get(k)==v for k,v in target.items())),None)
+                old=self.samples.get(key)
+                if row and row.get('state')!='unknown':
+                    cache[key]=(target,time.monotonic(),row)
+                elif old and old[0]==target and time.monotonic()-old[1]<4:
+                    cache[key]=old
+            # Publish all windows before any potentially slow APNs send.
+            self.samples=cache
             for item in active:
                 expiry,owner,target,tokens,name,route=item
                 key=(owner,route,target['id'],target['pid'],target['window'])
@@ -195,15 +265,11 @@ class Push:
                 fresh[key]=slot
                 signal=next((r for r in scan.get('states',[]) if all(
                     r.get(k)==target[k] for k in ('id','pid','window'))),{})
-                if signal.get('terminal'):cache[route]=(target,time.monotonic(),signal)
-                elif route in self.terminal and self.terminal[route][0]==target:cache[route]=self.terminal[route]
                 if not signal and not any(d.get('pid')==target['pid'] and d.get('window')==target['window'] for d in scan.get('dialogs',[])):
                     continue
-                if route in cache:self.terminal[route]=cache[route]
                 try:slot.step(self,item,scan,signal)
                 except (OSError,ValueError):slot.error=-1
             slots=fresh
-            self.terminal=cache
             self.failure=next((v.error for v in slots.values() if v.error),0)
 
     def close(self):

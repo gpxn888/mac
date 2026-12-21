@@ -87,6 +87,17 @@ import AVFoundation
         try await sender.sendBytes(client,Data(repeating:255,count:260000),name:"test.bin")
         guard let receipt=sender.receipts.first,receipt.name=="test.bin",
               try await client.post(["cmd":"clipboardFile","transfer":receipt.id])["ok"] as? Bool==true else{throw Problem("file receipt")}
+        let inboxCatalog=try await client.post(["cmd":"inboxList"])
+        guard let files=inboxCatalog["files"] as? [Row],let file=files.first(where:{$0["name"] as? String=="test.bin"}),
+              let fileID=file["id"] as? String else{throw Problem("inbox listing")}
+        var inboxBytes=Data()
+        while inboxBytes.count<260000{
+            let reply=try await client.post(["cmd":"inboxRead","id":fileID,"name":"test.bin","offset":inboxBytes.count])
+            guard let encoded=reply["data"] as? String,let chunk=Data(base64Encoded:encoded),!chunk.isEmpty else{throw Problem("inbox chunk")}
+            inboxBytes.append(chunk)
+        }
+        guard inboxBytes==Data(repeating:255,count:260000) else{throw Problem("inbox round trip")}
+        print("Transfer inbox round trip OK")
         do{
             _=try await client.post(["cmd":"macClipboardRead"])
             throw Problem("raw clipboard access")
@@ -126,7 +137,7 @@ import AVFoundation
         let monitorList=try await client.post(["cmd":"monitor","instances":true])
         guard (monitorList["instances"] as? [Row])?.contains(where:{$0["pid"] as? Int==pid && $0["window"] as? Int==number})==true else{throw Problem("monitor catalog")}
         let preparedApp=try await client.post(["cmd":"open","id":id,"picture":true,"targetPid":pid,"targetWindow":number,
-                                                "fast":true,"prepare":true,"fitW":470,"fitH":880])
+                                                "fast":true,"prepare":true,"fitW":470,"fitH":880,"fitAspect":470.0/880.0])
         guard let layout=preparedApp["initial"] as? Row,layout["layout"] as? String=="virtual",
               layout["window"] as? Int==number else{throw Problem("catalog standby")}
         _=try await client.post(["cmd":"live","id":id,"fit":false])
@@ -340,7 +351,7 @@ import AVFoundation
         guard received,layer.status != .failed else{throw Problem("desktop video")}
         client.stop()
         let start=ProcessInfo.processInfo.systemUptime
-        let back=try await client.post(["cmd":"open","id":id,"picture":true,"fast":true,"prepare":true,"profile":client.profile,"quality":client.quality.rawValue,"fitW":450,"fitH":905])
+        let back=try await client.post(["cmd":"open","id":id,"picture":true,"fast":true,"prepare":true,"profile":client.profile,"quality":client.quality.rawValue,"fitW":450,"fitH":905,"fitAspect":450.0/905.0])
         guard let first=back["initial"] as? Row,first["layout"] as? String=="virtual",first["window"] as? Int==original,
               first["stamp"] as? String != nil,first["preparedFit"] as? [Int]==[450,905] else{throw Problem("prepared return")}
         print("H264 prepared app ms",Int((ProcessInfo.processInfo.systemUptime-start)*1000))

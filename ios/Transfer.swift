@@ -5,6 +5,8 @@ import CryptoKit
 
 struct Receipt:Identifiable {
     let id:String,name:String,size:Int
+    var alternate=false
+    var location:String{alternate ? "掌桌备用文件夹":"下载 / 掌桌接收"}
 }
 
 @MainActor final class Transfers:ObservableObject {
@@ -51,7 +53,7 @@ struct Receipt:Identifiable {
             guard done["ok"] as? Bool==true else{throw Problem("Mac 未确认接收")}
             if kind != "file"{lastCopy=done}
             if let saved=done["name"] as? String{
-                receipts.insert(Receipt(id:id,name:saved,size:size),at:0)
+                receipts.insert(Receipt(id:id,name:saved,size:size,alternate:done["alternate"] as? Bool == true),at:0)
                 receipts=Array(receipts.prefix(20))
             }
             return id
@@ -227,8 +229,8 @@ extension AttachmentTarget {
                         Button{openCamera(.video)}label:{Label("录制视频",systemImage:"video")}
                         Button{importing=true}label:{Label("选择文件",systemImage:"folder")}
                     } header:{Text("发送到 Mac")} footer:{
-                        Text(destination == nil ? "上传后整批复制到 Mac。原件保存在「下载 / 掌桌接收」，每项最多 512 MB。" :
-                            "上传后整批复制到 Mac 并粘贴到当前输入框，不按回车。原件保存在「下载 / 掌桌接收」，每项最多 512 MB。")
+                        Text(destination == nil ? "上传后整批复制到 Mac。每项最多 512 MB。" :
+                            "上传后整批复制到 Mac 并粘贴到当前输入框，不按回车。每项最多 512 MB。")
                     }.disabled(model.running || requestingCamera)
                     if !model.receipts.isEmpty{
                         Section("最近发送"){
@@ -237,13 +239,13 @@ extension AttachmentTarget {
                                     Image(systemName:"doc.fill").foregroundStyle(.blue)
                                     VStack(alignment:.leading){
                                         Text(file.name).lineLimit(1).truncationMode(.middle)
-                                        Text(ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file)).font(.caption).foregroundStyle(.secondary)
+                                        Text(file.location+" · "+ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file)).font(.caption).foregroundStyle(.secondary)
                                     }
                                     Spacer()
                                     Button("复制到 Mac"){
                                         model.start("正在复制文件"){
                                             let r=try await client.post(["cmd":"clipboardFile","transfer":file.id])
-                                            guard r["ok"] as? Bool==true else{throw Problem("请在 Mac 下载目录查看文件")}
+                                            guard r["ok"] as? Bool==true else{throw Problem("请在 Mac 接收文件夹查看文件")}
                                             guard desk.link===client else{throw Problem("连接已改变")}
                                             desk.useMacCopy(r)
                                             guard let copy=desk.macCopy else{return "已复制文件地址，请更新 Mac 端掌桌"}
@@ -301,33 +303,34 @@ extension AttachmentTarget {
     @State private var files=[Receipt]()
     @State private var selection:Receipt?
     @State private var url:URL?
+    @State private var loading=false
+    @State private var restricted=false
     @State private var message="正在读取…"
     @State private var progress=0.0
     var body:some View{
         List{
             if !message.isEmpty{Text(message).foregroundStyle(.secondary)}
             if let url{ShareLink(item:url){Label("保存或分享 "+url.lastPathComponent,systemImage:"square.and.arrow.up")}}
-            Section("下载 / 掌桌接收"){
+            Section{
+                Text(restricted ? "Mac 无法访问「下载」。请在 Mac 掌桌的「接收文件夹」菜单打开备用文件夹，放入文件后下拉刷新。" : "在 Mac 上把文件放入「下载 → 掌桌接收」，下拉刷新后点文件名。下载完成后，点「保存或分享」并选择「存储到文件」。")
+                    .font(.callout).foregroundStyle(.secondary)
+            } footer:{Text("只显示最近 100 个文件，每个最多 512 MB。")}
+            Section("可取回的文件"){
                 ForEach(files){file in
                     Button{selection=file}label:{
                         VStack(alignment:.leading){
                             Text(file.name)
+                            Text(file.location+" · "+ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file)).font(.caption).foregroundStyle(.secondary)
                             if selection?.id==file.id{ProgressView(value:progress)}
                         }
-                    }.disabled(selection != nil)
+                    }.disabled(selection != nil || loading)
                 }
             }
         }.navigationTitle("取回文件")
-        .task{
-            do{
-                let reply=try await client.post(["cmd":"inboxList"])
-                files=(reply["files"] as? [Row] ?? []).compactMap{
-                    guard let id=$0["id"] as? String,let name=$0["name"] as? String,let size=$0["size"] as? Int else{return nil}
-                    return Receipt(id:id,name:name,size:size)
-                }
-                message=files.isEmpty ? "接收文件夹为空":"点按下载，最多显示最近 100 个文件"
-            }catch{message=error.localizedDescription}
-        }.task(id:selection?.id){
+        .toolbar{Button("刷新"){Task{await reload()}}.disabled(selection != nil || loading)}
+        .refreshable{await reload()}
+        .task{await reload()}
+        .task(id:selection?.id){
             guard let file=selection else{return}
             defer{selection=nil}
             clean();progress=0;message="正在取回文件"
@@ -348,9 +351,24 @@ extension AttachmentTarget {
                     progress=Double(offset)/Double(max(1,file.size))
                 }while offset<file.size
                 try Task.checkCancellation()
-                url=path;message=""
+                url=path;message="已取回，请在离开前保存或分享"
             }catch{try? FileManager.default.removeItem(at:dir);message=error.localizedDescription}
         }.onDisappear{clean()}
+    }
+    private func reload() async{
+        guard !loading,selection==nil else{return}
+        loading=true
+        defer{loading=false}
+
+        do{
+            let reply=try await client.post(["cmd":"inboxList"])
+            restricted=reply["restricted"] as? Bool == true
+            files=(reply["files"] as? [Row] ?? []).compactMap{
+                guard let id=$0["id"] as? String,let name=$0["name"] as? String,let size=$0["size"] as? Int else{return nil}
+                return Receipt(id:id,name:name,size:size,alternate:$0["alternate"] as? Bool == true)
+            }
+            message=files.isEmpty ? "接收文件夹为空":""
+        }catch{message=error.localizedDescription}
     }
     private func clean(){
         if let url{try? FileManager.default.removeItem(at:url.deletingLastPathComponent())}

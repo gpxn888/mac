@@ -98,3 +98,34 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(result['kind'],kind)
             self.assertEqual(base64.b64decode(result['data']),data)
         self.assertFalse(self.root.exists())
+
+    def test_download_permission_fallback(self):
+        from unittest.mock import patch
+        fallback=self.root.parent/'private'/'掌桌接收'
+        box=self.box=Inbox(self.root,fallback)
+        self.addCleanup(box.reset)
+        self.root.mkdir()
+        (self.root/'测试.bin').write_bytes(b'first')
+        create=tempfile.NamedTemporaryFile
+        def restricted(**kw):
+            if kw['dir']==self.root:raise PermissionError()
+            return create(**kw)
+        with patch('tempfile.NamedTemporaryFile',side_effect=restricted):
+            key=self.begin(b'other')
+            self.chunk(key,b'other')
+            self.assertTrue(self.finish(key,b'other')['alternate'])
+        self.assertEqual(self.call('clipboardFile',transfer=key)['path'],str(fallback/'测试.bin'))
+        rows=self.call('inboxList')['files']
+        self.assertEqual(len(rows),2)
+        for row in rows:
+            data=self.call('inboxRead',name=row['name'],id=row['id'],offset=0)
+            self.assertEqual(base64.b64decode(data['data']),b'other' if row['alternate'] else b'first')
+        with patch('os.open',side_effect=PermissionError()):
+            self.assertTrue(self.call('inboxList')['restricted'])
+
+    def test_write_failures(self):
+        import errno
+        from unittest.mock import patch
+        for code,msg in [(errno.ENOSPC,'空间不足'),(errno.EACCES,'文件与文件夹'),(errno.EROFS,'只读')]:
+            with patch('tempfile.NamedTemporaryFile',side_effect=OSError(code,'test')):
+                self.assertIn(msg,self.call('transferBegin',name='a',kind='file',size=1)['error'])

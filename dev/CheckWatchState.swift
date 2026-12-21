@@ -18,6 +18,11 @@ import Foundation
             precondition(signals[i].receive(["state":"idle"]))
             precondition(!signals[i].receive(["state":"idle"]))
         }
+        var chat=WatchSignal()
+        precondition(!chat.receive(["state":"busy"]))
+        precondition(!chat.receive(["state":"idle","resolved":true]))
+        precondition(chat.receive(["state":"done","resolved":true]))
+        precondition(!chat.receive(["state":"done","resolved":true]))
         var terminal=WatchSignal()
         let denied:[String:Any]=["state":"approval","promptID":"screen-permission"]
         precondition(!terminal.receive(denied) && terminal.kind=="permission" && !terminal.pending)

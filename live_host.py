@@ -21,6 +21,18 @@ def limits_for(q):
     edge,fps,rate=PRESETS[quality]
     return edge,min(fps,defaults[1]),rate
 
+def fit_extension(frame,size,ratio):
+    # Match the iOS minimum-size correction before preparing the encoder.
+    if type(ratio) not in (int,float) or not 0.1<=ratio<=10:return None
+    w,h=frame.get('width',0),frame.get('height',0)
+    if frame.get('childWindow') or not (w>0 and h>0):return None
+    if size[0]+8<w<=1440 and h+12<min(1900,w/ratio):
+        return int(w),int(min(1900,w/ratio))
+    if h>size[1]+8 and w+12<min(1840,h*ratio):
+        return int(min(1840,h*ratio)),int(min(h,1900))
+    return None
+
+
 class LiveHost:
     minimum=950000
     def __init__(self,lock):

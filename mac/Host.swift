@@ -27,6 +27,14 @@ import ApplicationServices
         timer=Timer.scheduledTimer(withTimeInterval:4,repeats:true){[weak self] _ in Task{@MainActor in self?.refresh()}}
         start()
     }
+    func openInbox(_ alternate:Bool){
+        let root=FileManager.default.homeDirectoryForCurrentUser
+        let url=root.appendingPathComponent(alternate ? "Library/Application Support/PalmDesk/掌桌接收":"Downloads/掌桌接收")
+        do{
+            try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            if !NSWorkspace.shared.open(url){note="无法打开接收文件夹"}
+        }catch{note=error.localizedDescription}
+    }
     func applicationWillTerminate(_ notification:Notification){if service?.isRunning==true{let stop=task(["hostctl.py","stop"]);try? stop.run();stop.waitUntilExit();if service?.isRunning==true{service?.terminate()}}}
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{show();return true}
     @objc func show(){NSApp.activate(ignoringOtherApps:true);panel.makeKeyAndOrderFront(nil);refresh()}
@@ -115,6 +123,10 @@ struct Dashboard:View{
                     HStack{Circle().fill(m.online ? Color.green:.orange).frame(width:8,height:8);Text(m.note).foregroundStyle(.secondary)}
                 }
                 Spacer()
+                Menu("接收文件夹"){
+                    Button("下载 / 掌桌接收"){m.openInbox(false)}
+                    Button("备用文件夹"){m.openInbox(true)}
+                }.fixedSize()
                 Button("配对 iPhone"){m.run("pair")}.buttonStyle(.borderedProminent).disabled(!m.online)
             }
             GroupBox{

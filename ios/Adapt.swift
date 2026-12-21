@@ -68,6 +68,7 @@ extension Desk {
             }else if layout != "virtual"{
                 fitKey=key;wasVirtual=false;return r
             }
+            if r["fitExtended"] as? Bool==true{fitKey=key;wasVirtual=r["layout"] as? String=="virtual";return r}
             // Some apps impose a minimum width. Extend the canvas to match it.
             if ticket==g,!Task.isCancelled,r["window"] as? Int==win,
                let w=r["width"] as? Double,let h=r["height"] as? Double,

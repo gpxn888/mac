@@ -189,14 +189,14 @@ struct AppItem:Identifiable {
         if locked{purgeFrames();openingFrame=nil}
         else if !parked && !inPiP{rememberFrame()}
         clearInput();needsProbe=true
-        if parked && !pipEnabled{leaveWindow()}
+        // Preserve a parked stream through the same short grace as a visible window.
         if locked{floating.stop();if parked{leaveWindow()};blankVideo();return}
         // AVKit can start after the scene changes phase. Keep the same decoder
         // through quick app switches. The scene is covered and input is revoked.
         suspendJob=Task{[weak self] in
             try? await Task.sleep(nanoseconds:3_000_000_000)
             guard !Task.isCancelled,let self,!self.inPiP,UIApplication.shared.applicationState == .background else{return}
-            self.blankVideo()
+            if self.parked && !self.pipEnabled{self.leaveWindow()}else{self.blankVideo()}
         }
     }
     @Published var childWindow=false
@@ -422,7 +422,7 @@ struct AppItem:Identifiable {
         let targetWindow=focusWindow ?? item.slot?.window
         let sameTarget=targetPID==nil || (currentTarget?["pid"] as? Int==targetPID &&
             (targetWindow==0 || currentTarget?["window"] as? Int==targetWindow))
-        if parked,item.id==active?.id,sameTarget,ready,client.receiving,!needsProbe{
+        if parked,item.id==active?.id,sameTarget,ready,client.receiving,layer.status != .failed{
             warmLease?.cancel();warmLease=nil
             parked=false
             if fromNotification{setSessionQuality(true)}
@@ -451,6 +451,7 @@ struct AppItem:Identifiable {
                     if viewport.width>100,viewport.height>100{
                         let size=fitSize()
                         request["fitW"]=size.width;request["fitH"]=size.height
+                        request["fitAspect"]=Double(viewport.width/viewport.height)
                     }
                 }
                 let response=try await client.post(request)

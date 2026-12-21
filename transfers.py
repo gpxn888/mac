@@ -1,5 +1,7 @@
 """iOS transfers. Call only after authenticating, under the server's RPC lock."""
 import base64
+from contextlib import suppress
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -24,16 +26,18 @@ def filename(value):
     return name
 
 class Inbox:
-    def __init__(self,root):
+    def __init__(self,root,fallback=None):
         self.root=Path(root)
+        self.roots=[self.root]+([Path(fallback)] if fallback else [])
         self.active=None
         self.files={}
 
     def cancel(self):
         item,self.active=self.active,None
         if not item:return
-        item['sink'].close()
-        if item['part']:item['part'].unlink(missing_ok=True)
+        with suppress(OSError):item['sink'].close()
+        if item['part']:
+            with suppress(OSError):item['part'].unlink(missing_ok=True)
 
     def expire(self):
         now=time.monotonic()
@@ -50,17 +54,50 @@ class Inbox:
             return self.handle(q,rpc)
         except (ValueError,TypeError,KeyError,OverflowError):
             return {'error':'传送参数无效，请检查文件名或重新选择'}
-        except OSError:
-            self.cancel()
-            return {'error':'Mac 无法保存，请检查下载目录权限和可用空间'}
+        except OSError as e:
+            if q['cmd'].startswith('transfer'):self.cancel()
+            if e.errno in (errno.ENOSPC,errno.EDQUOT):return {'error':'Mac 可用空间不足，请腾出空间后重试'}
+            if isinstance(e,PermissionError):return {'error':'Mac 拒绝访问，请在「隐私与安全性 → 文件与文件夹 → 掌桌」允许访问下载文件夹'}
+            if e.errno==errno.EROFS:return {'error':'Mac 接收目录所在磁盘只读'}
+            if q['cmd'].startswith('clipboard'):return {'error':'无法访问 Mac 剪贴板或已接收文件'}
+            return {'error':'Mac 无法保存文件，请检查掌桌接收文件夹'}
+
+    def create_part(self):
+        for root in self.roots:
+            try:
+                root.mkdir(parents=True,mode=0o700,exist_ok=True)
+                if root.is_symlink():raise ValueError()
+                return tempfile.NamedTemporaryFile(dir=root,prefix='.palmdesk-',suffix='.part',delete=False)
+            except PermissionError:
+                if root==self.roots[-1]:raise
 
     def download(self,q):
+        rows=[]
+        denied=False
+        listing=q['cmd']=='inboxList'
+        for root in self.roots:
+            try:
+                result=self.read_root(q,root)
+                if not listing:return result
+                rows.extend(result)
+            except FileNotFoundError:continue
+            except PermissionError:denied=True
+            except ValueError:
+                if listing:raise
+                # A file of the same name in the other directory may match.
+                continue
+        if listing:
+            if denied and not rows and len(self.roots)==1:raise PermissionError()
+            return dict(files=[x[2] for x in sorted(rows,key=lambda r:r[:2],reverse=True)[:100]],restricted=denied)
+        return dict(error='文件已移动或更改，请刷新后重新选择')
+
+    def read_root(self,q,root):
         # Restrict both listing and reading to single-link files under the inbox.
         def entry(name,st):
             if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size>FILE_LIMIT:raise ValueError()
             key=hashlib.sha256(repr((name,st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)).encode()).hexdigest()
-            return dict(name=name,id=key,size=st.st_size)
-        directory=os.open(self.root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            return dict(name=name,id=key,size=st.st_size,alternate=root!=self.root)
+        directory=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         try:
             if q['cmd']=='inboxList':
                 files=[]
@@ -70,7 +107,7 @@ class Inbox:
                         st=os.stat(name,dir_fd=directory,follow_symlinks=False)
                         files.append((st.st_mtime_ns,name,entry(name,st)))
                     except (OSError,ValueError):continue
-                return dict(files=[x[2] for x in sorted(files,reverse=True)[:100]])
+                return files
             name=filename(q['name'])
             offset=q['offset']
             if name in ('.','..') or '/' in name or name.startswith('.'):raise ValueError()
@@ -87,11 +124,7 @@ class Inbox:
     def handle(self,q,rpc):
         cmd=q['cmd']
         if cmd in ('inboxList','inboxRead'):
-            try:return self.download(q)
-            except FileNotFoundError:
-                if cmd=='inboxList':return dict(files=[])
-                return dict(error='文件已移动')
-            except OSError:return dict(error='无法读取接收文件夹，请检查权限')
+            return self.download(q)
         if cmd=='clipboardRead':return rpc({'cmd':'macClipboardRead'})
         if cmd=='transferBegin':
             kind=q['kind']
@@ -102,9 +135,7 @@ class Inbox:
             self.cancel()
             part=None
             if name:
-                self.root.mkdir(parents=True,mode=0o700,exist_ok=True)
-                if self.root.is_symlink():raise ValueError()
-                sink=tempfile.NamedTemporaryFile(dir=self.root,prefix='.palmdesk-',suffix='.part',delete=False)
+                sink=self.create_part()
                 part=Path(sink.name)
             else:sink=tempfile.TemporaryFile()
             key=secrets.token_urlsafe(24)
@@ -118,9 +149,9 @@ class Inbox:
             paths=[]
             for key in keys:
                 if not isinstance(key,str) or key not in self.files:
-                    return {'error':'传送记录已过期，请在 Mac 下载目录中查看'}
+                    return {'error':'传送记录已过期，请在 Mac 接收文件夹中查看'}
                 path,dev,ino,_=self.files[key]
-                if self.root.is_symlink() or not path.is_file() or path.is_symlink():raise ValueError()
+                if path.parent not in self.roots or path.parent.is_symlink() or not path.is_file() or path.is_symlink():raise ValueError()
                 st=path.stat()
                 if (st.st_dev,st.st_ino)!=(dev,ino):return {'error':'文件已更换，请在 Mac 上确认'}
                 paths.append(str(path))
@@ -151,18 +182,19 @@ class Inbox:
                                 data=base64.b64encode(a['sink'].read()).decode('ascii')))
             a['sink'].flush()
             os.fsync(a['sink'].fileno())
-            if self.root.is_symlink():raise ValueError()
+            root=a['part'].parent
+            if root not in self.roots or root.is_symlink():raise ValueError()
             st=os.fstat(a['sink'].fileno())
             if not os.path.samestat(a['part'].lstat(),st):raise ValueError()
             if hasattr(os,'setxattr') and os.uname().sysname=='Darwin':
                 os.setxattr(a['part'],'com.apple.quarantine',f'0081;{int(time.time()):x};PalmDesk;'.encode())
             name=Path(a['name'])
             for i in range(10000):
-                target=self.root/(name.name if not i else f'{name.stem} ({i+1}){name.suffix}')
+                target=root/(name.name if not i else f'{name.stem} ({i+1}){name.suffix}')
                 try:os.link(a['part'],target,follow_symlinks=False)
                 except FileExistsError:continue
                 self.files[key]=(target,st.st_dev,st.st_ino,time.monotonic()+3600)
                 if len(self.files)>512:del self.files[next(iter(self.files))]
-                return {'ok':True,'name':target.name}
+                return {'ok':True,'name':target.name,'alternate':root!=self.root}
             return {'error':'同名文件太多，请换一个名称'}
         finally:self.cancel()

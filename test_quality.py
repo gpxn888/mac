@@ -5,6 +5,17 @@ from live_host import LiveHost,PROFILES,limits_for
 
 
 class QualityTests(unittest.TestCase):
+    def test_fit_correction_only_when_requested(self):
+        from live_host import fit_extension
+        frame=dict(width=640,height=900)
+        size=[450,900]
+        self.assertEqual(fit_extension(frame,size,.5),(640,1280))
+        self.assertEqual(fit_extension(dict(width=450,height=1100),size,.5),(550,1100))
+        self.assertIsNone(fit_extension(dict(frame,childWindow=True),size,.5))
+        self.assertIsNone(fit_extension(dict(width=450,height=900),size,.5))
+        for bad in (None,False,0,'1',float('nan'),999):
+            self.assertIsNone(fit_extension(frame,size,bad))
+
     def test_legacy_and_auto(self):
         for profile,limits in PROFILES.items():
             self.assertEqual(limits_for(dict(profile=profile)),limits)

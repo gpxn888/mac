@@ -17,12 +17,41 @@ class CableTests(unittest.TestCase):
         stale,a=socket.socketpair()
         current,b=socket.socketpair()
         with stale,a,current,b:
-            host.tunnels={stale:5,current:9}
+            host.tunnels={stale:5,current:9};host.waiting={}
             host.select_device(9)
             a.settimeout(1);b.settimeout(1)
             self.assertEqual(a.recv(1),b'')
             current.sendall(b'x')
             self.assertEqual(b.recv(1),b'x')
+
+    def test_mux_detach_closes_waiting_and_active_sockets(self):
+        import plistlib,struct
+        host=cable.Cable.__new__(cable.Cable)
+        host.lock=threading.Lock()
+        host.discovery=threading.Lock()
+        host.changed=threading.Event()
+        host.closed=threading.Event()
+        host.current=42
+        reader,writer=socket.socketpair()
+        idle,a=socket.socketpair()
+        live,b=socket.socketpair()
+        with reader,writer,idle,a,live,b,patch('cable.mux',return_value=(reader,{})):
+            host.waiting={idle:42}
+            host.tunnels={live:42}
+            t=threading.Thread(target=host.watch_devices,daemon=True)
+            t.start()
+            try:
+                msg=plistlib.dumps(dict(MessageType='Detached',DeviceID=42))
+                writer.sendall(struct.pack('<IIII',16+len(msg),1,8,0)+msg)
+                self.assertTrue(host.changed.wait(2))
+                self.assertIsNone(host.current)
+                for socket_end in (a,b):
+                    socket_end.settimeout(1)
+                    self.assertEqual(socket_end.recv(1),b'')
+            finally:
+                host.closed.set()
+                writer.close()
+                t.join(2)
 
     def test_pipe(self):
         a,b=socket.socketpair()
@@ -59,7 +88,7 @@ class CableTests(unittest.TestCase):
         with idle,stuck,wire,phone,patch('cable.devices',return_value=[1]), \
                 patch('cable.mux',side_effect=attach),patch.object(cable.Cable,'connect',connected):
             from unittest.mock import Mock
-            host=cable.Cable(Mock(),1)
+            host=cable.Cable(Mock(),1,events=False)
             try:
                 self.assertTrue(opened.wait(1))
                 phone.sendall(b'PDUSB1')

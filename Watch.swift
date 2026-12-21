@@ -331,17 +331,19 @@ struct ReplyCard {
 }
 struct ChatProgress {
  var quietSince:Double?
+ var completed=false
  mutating func resolve(_ state:String,now:Double)->String{
   // One incomplete AX snapshot during the transition into an approval
   // sheet must not cause a permanent completion push.
-  if state=="busy"{quietSince = -1;return state}
+  if state=="busy"{completed=false;quietSince = -1;return state}
   if state=="unknown"{if quietSince != nil{quietSince = -1};return state}
-  if state != "idle"{quietSince=nil;return state}
+  if state != "idle"{completed=false;quietSince=nil;return state}
+  if completed{return "done"}
   guard let t=quietSince else{return state}
   if t<0{quietSince=now;return "unknown"}
   if now-t<0.65{return "unknown"}
-  quietSince=nil
-  return state
+  quietSince=nil;completed=true
+  return "done"
  }
 }
 var progressByWindow=[String:ChatProgress]()
@@ -434,6 +436,7 @@ func scan(_ q:Row)->Row{
  let running=all.filter{$0.activationPolicy == .regular}.compactMap{$0.bundleIdentifier}.sorted()
  let subscriptions=q["watch"] as? [Row] ?? []
  let keys=Set(subscriptions.compactMap(watchKey))
+ let sampled=Set((q["_sampled"] as? [Row] ?? []).compactMap(watchKey))
  let size=min(3,subscriptions.count)
  let wanted=(0..<size).map{subscriptions[(watchOffset+$0)%subscriptions.count]}
  watchOffset=subscriptions.isEmpty ? 0:(watchOffset+size)%subscriptions.count
@@ -512,7 +515,8 @@ func scan(_ q:Row)->Row{
     }
    }
    if followed{
-    var state:Row=id==cageID ? ["terminal":true,"state":"unknown"]:task(w,id)
+    let cached=sampled.contains("\(id):\(a.processIdentifier):\(win)")
+    var state:Row=cached ? ["state":"unknown"] : id==cageID ? ["terminal":true,"state":"unknown"]:task(w,id)
     state["id"]=id;state["pid"]=a.processIdentifier;state["window"]=win
     if dialogs.count>previousCount{state["state"]="approval";state["promptID"]=dialogs[previousCount]["event"];state["preview"]="请查看窗口中的提示"}
     states.append(state)
@@ -526,6 +530,7 @@ func scan(_ q:Row)->Row{
         let value=states[i]["state"] as? String else{continue}
   let key="\(id):\(pid):\(win)"
   var progress=progressByWindow[key] ?? ChatProgress()
+  states[i]["resolved"]=true
   states[i]["state"]=progress.resolve(value,now:ProcessInfo.processInfo.systemUptime)
   nextProgress[key]=progress
  }
@@ -540,6 +545,7 @@ func scan(_ q:Row)->Row{
    states.append(row)
   }
   for i in states.indices where states[i]["id"] as? String==cageID && states[i]["state"] as? String=="unknown"{
+   if let key=watchKey(states[i]),sampled.contains(key){continue}
    if let pid=states[i]["pid"] as? Int32,let win=states[i]["window"] as? Int{
     states[i].merge(terminalSampler.read(pid,win,retention:Double(subscriptions.count)*2+7)){_,new in new}
    }

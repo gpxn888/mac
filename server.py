@@ -65,13 +65,13 @@ def release(role):
   owner=None
 
 lock=threading.Lock()
-inbox=Inbox(Path.home()/'Downloads'/'掌桌接收')
+inbox=Inbox(Path.home()/'Downloads'/'掌桌接收',Path.home()/'Library'/'Application Support'/'PalmDesk'/'掌桌接收')
 def expire_uploads():
  while True:
   time.sleep(30)
   with lock:inbox.expire()
 if lan:threading.Thread(target=expire_uploads,daemon=True).start()
-from live_host import LiveHost
+from live_host import LiveHost, fit_extension
 live=LiveHost(lock) if native else None
 watch_lock=threading.Lock()
 observers={}
@@ -191,13 +191,17 @@ class Handler(BaseHTTPRequestHandler):
    if native and cmd=='monitor':
     q.pop('_closeNotification',None)
     q.pop('terminalSignals',None)
+    q.pop('_sampled',None)
     with lock:
      if not identify(auth):return self.reply({},401)
      mobile=identify(auth)=='ios'
      digest=iphone.active_digest() if mobile and iphone else ''
      q['_session']=auth
-     if mobile and secure and q.get('watch') and not (push and push.current):
+     if mobile and secure and q.get('watch'):
       q['terminalSignals']=True
+      if push:
+       # Still scan the windows for sheets and buttons, skip duplicate AX/OCR work.
+       q['_sampled']=[{k:r[k] for k in ('id','pid','window')} for r in push.recent(q['watch'],digest)]
     from popup_alerts import filter_panels
     result=filter_panels(monitor(q))
     if secure and mobile and q.get("instances") is True and "error" not in result:
@@ -212,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
      result['dialogs']=[item for item in result.get('dialogs',[]) if item.get('id')!=q['active']]
     if secure and mobile and push and q.get('watch'):
      result['watchRoutes']=[e[-1] for e in push.entries if e[1]==digest and e[0]>time.monotonic()]
-     push.merge_terminal(result,q['watch'])
+     push.merge_samples(result,q['watch'],digest)
      result['iosPushError']=push.failure
     return self.reply(result)
    if secure and cmd=='peer' and peer:
@@ -344,8 +348,15 @@ class Handler(BaseHTTPRequestHandler):
      first=rpc(probe)
      size=[q.get(k) for k in ('fitW','fitH')]
      if 'stamp' in first and not first.get('childWindow') and all(type(v) is int and 120<=v<=1920 for v in size):
-      live.move(first,dict(fitW=size[0],fitH=size[1],layout='virtual',fast=True))
+      original=(first.get('pid'),first.get('window'))
+      moved=live.move(first,dict(fitW=size[0],fitH=size[1],layout='virtual',fast=True))
       first=rpc(probe)
+      if moved and 'stamp' in first and (first.get('pid'),first.get('window'))==original:
+       extra=fit_extension(first,size,q.get('fitAspect'))
+       if extra:
+        extended=live.move(first,dict(fitW=extra[0],fitH=extra[1],layout='virtual',fast=True))
+        first=rpc(probe)
+        if extended and (first.get('pid'),first.get('window'))==original:first['fitExtended']=True
       first['preparedFit']=size
      if 'stamp' in first:res['initial']=live.prepare(first,q)
     if secure and native and role=='ios' and cmd=='apps' and (owner is None or owner==role and q.get('keepWindow') is True) and 'apps' in res and q.get('instances') is True and isinstance(q.get('cachedIcons'),list):
@@ -401,6 +412,14 @@ if native:
   def handle(self):
    self.request.settimeout(2)
    command=self.request.recv(4)
+   if command==b'hook':
+    if not push:return
+    try:
+     with self.request.makefile('rb') as stream:
+      line=stream.readline(256)
+     if line.endswith(b'\n') and push.hook(json.loads(line)):self.request.sendall(b'ok')
+    except (OSError,ValueError,RecursionError):pass
+    return
    if command==b'diag':
     log=health.snapshot()
     if push:log.append(dict(stage="monitoring",count=len(push.entries),web=push.popups.enabled()))

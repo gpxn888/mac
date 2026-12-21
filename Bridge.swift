@@ -780,7 +780,11 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  if q["focus"] != nil && ws.frontmostApplication?.processIdentifier != pid{return fail("已切换应用，请重新点击输入框")}
  if ws.frontmostApplication?.processIdentifier != pid{
  a.activate(options:[])
- RunLoop.current.run(until:Date(timeIntervalSinceNow:0.13))
+ // Wait only until the target is frontmost. Never replay the original event.
+ let until=ProcessInfo.processInfo.systemUptime+0.45
+ while ws.frontmostApplication?.processIdentifier != pid && ProcessInfo.processInfo.systemUptime<until{
+  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.015))
+ }
  }
  guard ws.frontmostApplication?.processIdentifier==pid,desktop || canvas(windowsFor(pid),q["originalUI"] as? Bool==true)?.stamp==w.stamp else{return fail("请等待目标窗口回到前台")}
  let kind=q["kind"] as? String ?? ""

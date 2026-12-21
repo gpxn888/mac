@@ -15,9 +15,10 @@ cat > "$base/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.palmdesk.host</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Palm.icns</string>
-<key>CFBundleVersion</key><string>46</string>
-<key>CFBundleShortVersionString</key><string>0.42</string>
+<key>CFBundleVersion</key><string>47</string>
+<key>CFBundleShortVersionString</key><string>0.43</string>
 <key>LSUIElement</key><true/>
+<key>NSDownloadsFolderUsageDescription</key><string>在下载目录的「掌桌接收」中保存和取回已配对手机的文件。</string>
 <key>NSLocalNetworkUsageDescription</key><string>让已配对的 iPhone 连接本机。</string>
 </dict></plist>
 PLIST
@@ -29,7 +30,7 @@ for n in 16 32 128 256 512;do
     sips -z "$((n*2))" "$((n*2))" docs/icon.png --out "$icons/icon_${n}x${n}@2x.png" >/dev/null
 done
 iconutil --convert icns "$icons" -o "$res/Palm.icns"
-cp mac/hostctl.py login_service.py server.py cable.py connection_health.py ios_pair.py ios_push.py lan_listener.py live_host.py native_view.py peer_link.py popup_alerts.py relay.py stun_binding.py transfers.py web_push.py PairQR.swift phone.html viewer.css viewer.js "$res/host/"
+cp mac/hostctl.py login_service.py server.py cable.py connection_health.py ios_pair.py ios_push.py lan_listener.py live_host.py native_view.py peer_link.py popup_alerts.py relay.py stun_binding.py transfers.py web_push.py watch_hook.py PairQR.swift phone.html viewer.css viewer.js "$res/host/"
 cp bridge watcher display stream palm-peer palm-push palm-webpush "$res/host/"
 bash peer/notices.sh mac > "$res/NOTICES.txt"
 codesign --force --sign "${PALM_SIGN_IDENTITY:--}" "$out"

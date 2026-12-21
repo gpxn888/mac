@@ -24,7 +24,7 @@ struct WatchSignal {
     mutating func receive(_ row:[String:Any])->Bool{
         guard var next=row["state"] as? String,next != "unknown" else{return false}
         if next=="approval",row["promptID"] as? String=="screen-permission"{next="permission"}
-        if next=="idle" && row["terminal"] as? Bool != true && ["busy","done"].contains(kind){next="done"}
+        if next=="idle" && row["resolved"] as? Bool != true && row["terminal"] as? Bool != true && ["busy","done"].contains(kind){next="done"}
         kind=next
         guard pending else{event="";return false}
         let key=kind+":"+(row["completion"] as? String ?? row["promptID"] as? String ?? "")

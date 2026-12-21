@@ -14,11 +14,11 @@ struct WatchPanel:View {
             }label:{
                 HStack{
                     Label(w.name,systemImage:"macwindow").font(.headline)
-                    Text("#\(w.window)").foregroundStyle(.secondary).font(.caption)
                     Spacer()
                     Image(systemName:"arrow.up.forward")
                 }
             }
+            Text("进程 \(w.pid) · 窗口 \(w.window)").font(.caption).foregroundStyle(.secondary)
             Label(desk.signals[w.id]?.status ?? "等待窗口状态",systemImage:"waveform.path.ecg")
                 .foregroundStyle(desk.signals[w.id]?.pending==true ? Color.orange:Color.secondary)
             HStack{

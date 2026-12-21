@@ -6,6 +6,59 @@ from ios_pair import IOSPair
 from ios_push import Push, update, payload
 
 class PushTests(unittest.TestCase):
+    def test_independent_rotations_expiry_and_dialog_priority(self):
+        from unittest.mock import Mock,patch
+        p=object.__new__(Push)
+        p.pair=Mock()
+        p.pair.active_digest.return_value='key'
+        targets=[dict(self.target,window=i) for i in range(1,9)]
+        p.entries=tuple((500,'key',t,['',''],'app',str(t['window'])) for t in targets)
+        p.samples={('key',str(t['window'])):(t,100,dict(t,state='done')) for t in targets}
+        with patch('ios_push.time.monotonic',return_value=101):
+            result=dict(states=[dict(targets[0],state='question')],dialogs=[dict(targets[7],event='real')])
+            p.merge_samples(result,targets,'key')
+            self.assertEqual(len(result['states']),8)
+            self.assertEqual(result['states'][0]['state'],'question')
+            self.assertEqual(result['states'][-1]['state'],'approval')
+            self.assertEqual(result['states'][-1]['promptID'],'real')
+            self.assertFalse(p.recent(targets,'old'))
+            self.assertFalse(p.recent([dict(targets[0],pid=87)],'key'))
+        with patch('ios_push.time.monotonic',return_value=105):
+            self.assertFalse(p.recent(targets,'key'))
+        self.assertEqual(update(dict(states=[dict(self.target,resolved=True,state='idle')]),self.target,'busy')[0],'idle')
+
+    def test_opt_in_hook_is_scoped_and_does_not_copy_text(self):
+        from unittest.mock import Mock
+        import time,threading
+        from watch_hook import signal
+        p=object.__new__(Push)
+        p.pair=Mock()
+        p.pair.active_digest.return_value='key'
+        p.lock=threading.Lock()
+        p.hooks={}
+        p.current=(time.monotonic()+500,'key',self.target,['',''],'app','route')
+        data=dict(session_id='private',hook_event_name='PermissionRequest',tool_input='private')
+        self.assertIsNone(signal(data,''))
+        self.assertFalse(p.hook(signal(data,'9:8')))
+        sent=signal(data,'9:7')
+        self.assertNotIn('private',str(sent))
+        self.assertTrue(p.hook(sent))
+        self.assertFalse(p.hook(signal(dict(data,session_id='another'),'9:7')))
+        scan={}
+        p.apply_hooks(scan,p.entries)
+        self.assertEqual(scan['states'][0]['state'],'approval')
+        self.assertTrue(p.hook(signal(dict(data,hook_event_name='Stop',last_assistant_message='请告诉我选项？'),'9:7')))
+        scan={}
+        p.apply_hooks(scan,p.entries)
+        self.assertEqual(scan['states'][0]['state'],'question')
+        self.assertTrue(p.hook(signal(dict(data,hook_event_name='Stop'),'9:7')))
+        p.apply_hooks(scan,p.entries)
+        self.assertEqual(scan['states'][0]['state'],'question')
+        scan={}
+        p.apply_hooks(scan,p.entries)
+        self.assertEqual(scan['states'][0]['state'],'done')
+        self.assertNotIn('private',str(scan))
+
     def test_capture_failure_is_not_an_approval(self):
         for extra in [dict(state="permission"),dict(state="approval",promptID="screen-permission")]:
             scan={"states":[dict(self.target,**extra)]}
@@ -28,7 +81,7 @@ class PushTests(unittest.TestCase):
         target=dict(self.target,id='io.github.lee-xeo.claude-cage')
         p=object.__new__(Push)
         p.current=(1000,'pair',target,['web',''],'Cage','route')
-        p.terminal={}
+        p.samples={}
         p.pair=Mock()
         p.pair.active_digest.return_value='pair'
         p.popups=Mock()
