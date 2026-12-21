@@ -1,4 +1,5 @@
 """Independently followed windows, with no persistent notification content."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 import select
@@ -51,10 +52,12 @@ class Push:
         self.failure=0
         self.lock=threading.Lock()
         self.stop=threading.Event()
-        self.sender=self.scanner=self.popup_scanner=None
+        self.scanner=self.popup_scanner=None
+        self.senders={}
+        self.outbox=ThreadPoolExecutor(max_workers=3,thread_name_prefix='watch-send')
         threading.Thread(target=self.scan_popups,daemon=True).start()
         threading.Thread(target=self.popups.sender,args=(self.stop,),daemon=True).start()
-        self.thread=threading.Thread(target=self.run,daemon=True)
+        self.thread=threading.Thread(target=self.run,args=(self.outbox,),daemon=True)
         self.thread.start()
 
     def configure(self, q):
@@ -130,11 +133,20 @@ class Push:
         return (time.monotonic()+ttl,self.pair.active_digest(),target,tokens,str(q.get('name','Mac'))[:48],route)
 
     def call(self, field, binary, data):
-        p=getattr(self,field)
+        # Each worker exclusively owns its APNs pipe, including its response.
+        sender=field=='sender'
+        worker=threading.get_ident()
+        p=self.senders.get(worker) if sender else getattr(self,field)
         if p is None or p.poll() is not None:
             p=subprocess.Popen([binary],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL,text=True)
-            setattr(self,field,p)
+            if sender:
+                with self.lock:
+                    if self.stop.is_set():
+                        p.terminate()
+                        raise InterruptedError()
+                    self.senders[worker]=p
+            else:setattr(self,field,p)
         p.stdin.write(json.dumps(data)+'\n');p.stdin.flush()
         if not select.select([p.stdout],[],[],16)[0]:
             p.kill();p.wait()
@@ -185,7 +197,7 @@ class Push:
                 if not item or item[0]!=target or now>=item[2]:continue
                 rows=scan.setdefault('states',[])
                 current=next((r for r in rows if all(r.get(k)==v for k,v in target.items())),None)
-                if current and current.get('state') in ('question','approval') and item[3]['state']=='done':continue
+                if current and current.get('state') in ('question','approval') and item[3]['state'] in ('busy','done'):continue
                 if current is not None:rows.remove(current)
                 rows.append(item[3])
 
@@ -220,7 +232,7 @@ class Push:
             if current is not None:rows.remove(current)
             rows.append(state)
 
-    def run(self):
+    def run(self,outbox=None):
         slots={}
         while not self.stop.wait(0.75 if self.entries else 2):
             batch=self.entries
@@ -267,14 +279,23 @@ class Push:
                     r.get(k)==target[k] for k in ('id','pid','window'))),{})
                 if not signal and not any(d.get('pid')==target['pid'] and d.get('window')==target['window'] for d in scan.get('dialogs',[])):
                     continue
-                try:slot.step(self,item,scan,signal)
-                except (OSError,ValueError):slot.error=-1
+                if outbox is None:
+                    slot.step(self,item,scan,signal)
+                elif any(tokens):
+                    # Do not retain other windows' contents in a pending job.
+                    dialogs=[d for d in scan.get('dialogs',[]) if d.get('pid')==target['pid']
+                             and d.get('window',target['window'])==target['window']]
+                    if signal.get('state')=='unknown' and not dialogs and not slot.pending:continue
+                    snapshot=dict(states=[signal],dialogs=dialogs)
+                    slot.enqueue(outbox,self,item,snapshot,signal)
             slots=fresh
             self.failure=next((v.error for v in slots.values() if v.error),0)
 
     def close(self):
         self.stop.set()
-        for p in (self.sender,self.scanner,self.popup_scanner):
+        with self.lock:senders=list(self.senders.values())
+        self.outbox.shutdown(wait=False,cancel_futures=True)
+        for p in (*senders,self.scanner,self.popup_scanner):
             if p and p.poll() is None:p.terminate()
 
 
@@ -287,6 +308,37 @@ class Delivery:
         self.pending=None
         self.error=0
         self.tokens=['','']
+        self.lock=threading.Lock()
+        self.running=False
+        self.next_job=None
+
+    def enqueue(self,outbox,push,item,scan,signal):
+        # One worker and one replaceable snapshot per window. Never let a
+        # delayed request build up a queue of obsolete approvals.
+        with self.lock:
+            if push.stop.is_set():return
+            if signal.get('state')=='unknown' and not scan.get('dialogs') and self.next_job:return
+            self.next_job=(item,scan,signal)
+            if self.running:return
+            self.running=True
+            try:outbox.submit(self.drain,push)
+            except RuntimeError:
+                self.running=False
+                if not push.stop.is_set():raise
+
+    def drain(self,push):
+        while True:
+            with self.lock:
+                job,self.next_job=self.next_job,None
+                if job is None or push.stop.is_set():
+                    self.running=False
+                    return
+            item,scan,signal=job
+            if item not in push.entries or item[0]<=time.monotonic():continue
+            try:self.step(push,item,scan,signal)
+            except Exception:
+                # A failed worker future would leave this slot permanently busy.
+                self.error=-1
 
     def step(self,push,item,scan,signal):
         expiry,digest,target,tokens,name,route=item
@@ -305,7 +357,12 @@ class Delivery:
             self.pending=None
         for i in (1,0):
             token=tokens[i]
-            if not i and tokens[1] and self.sent[1]==content:continue
+            if expiry<=time.monotonic() or (self.running and push.stop.is_set()):return
+            if not i and tokens[1]:
+                if self.sent[1]==content and self.last_marker==marker:continue
+                # A slow Live Activity request can outlive its approval.
+                with self.lock:
+                    if self.next_job and self.next_job[1]!=scan:return
             if not token or item not in push.entries or push.pair.active_digest()!=digest:continue
             if self.tokens[i]!=token:
                 self.tokens[i]=token;self.sent[i]=None;self.retry[i]=0

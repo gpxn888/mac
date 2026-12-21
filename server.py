@@ -219,6 +219,7 @@ class Handler(BaseHTTPRequestHandler):
     if secure and mobile and q.get("instances") is True and "error" not in result:
      with lock:
       if identify(auth)!="ios":return self.reply({},401)
+      if owner is None and q.get('visible') is True:live.renew_standby()
       result.update(rpc(dict(cmd="runningSlots")))
     if mobile and push and q.get('popupVersion')==1 and not q.get('press') and 'error' not in result:
      result['popups']=push.popups.observe(result,digest,q.get('visible') is True)
@@ -362,18 +363,20 @@ class Handler(BaseHTTPRequestHandler):
      probe=dict(cmd='live',id=q.get('id'),native=True,originalUI=True)
      first=rpc(probe)
      size=[q.get(k) for k in ('fitW','fitH')]
-     if 'stamp' in first and not first.get('childWindow') and all(type(v) is int and 120<=v<=1920 for v in size):
-      original=(first.get('pid'),first.get('window'))
-      moved=live.move(first,dict(fitW=size[0],fitH=size[1],layout='virtual',fast=True))
-      first=rpc(probe)
-      if moved and 'stamp' in first and (first.get('pid'),first.get('window'))==original:
-       extra=fit_extension(first,size,q.get('fitAspect'))
-       if extra:
-        extended=live.move(first,dict(fitW=extra[0],fitH=extra[1],layout='virtual',fast=True))
-        first=rpc(probe)
-        if extended and (first.get('pid'),first.get('window'))==original:first['fitExtended']=True
-      first['preparedFit']=size
-     if 'stamp' in first:res['initial']=live.prepare(first,q)
+     fit='stamp' in first and not first.get('childWindow') and all(type(v) is int and 120<=v<=1920 for v in size)
+     with live.during_layout(first if fit else None,q) as warm:
+      if fit:
+       original=(first.get('pid'),first.get('window'))
+       moved=live.move(first,dict(fitW=size[0],fitH=size[1],layout='virtual',fast=True))
+       first=rpc(probe)
+       if moved and 'stamp' in first and (first.get('pid'),first.get('window'))==original:
+        extra=fit_extension(first,size,q.get('fitAspect'))
+        if extra:
+         extended=live.move(first,dict(fitW=extra[0],fitH=extra[1],layout='virtual',fast=True))
+         first=rpc(probe)
+         if extended and (first.get('pid'),first.get('window'))==original:first['fitExtended']=True
+       first['preparedFit']=size
+      if 'stamp' in first:res['initial']=live.prepare(first,q,warm)
     if self.server is public and role=='ios' and cmd=='apps' and q.get('compactIcons') is True:
      remote_catalog(res)
      health.note('catalog-ready')

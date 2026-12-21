@@ -168,6 +168,9 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
  }
 }
 _ = NSApplication.shared
+// Start loading the process during AX layout. Even the window lookup waits
+// for the host to confirm the final target. EOF cancels an abandoned open.
+if CommandLine.arguments.contains("--wait-layout"),readLine() != "ready"{exit(0)}
 let args=CommandLine.arguments.dropFirst().compactMap{Int($0)}
 guard args.count==5,CGPreflightScreenCaptureAccess() else{exit(2)}
 let encoder=Encoder()

@@ -48,7 +48,7 @@ class PreparedStreamTests(unittest.TestCase):
         self.host=LiveHost.__new__(LiveHost)
         self.host.lock=Lock()
         self.host.pending=self.host.producer=self.host.stamp=self.host.display=None
-        self.host.spawn=Mock(side_effect=lambda args:Mock(stdout=io.BytesIO(b'frame'),stdin=None,poll=lambda:None))
+        self.host.spawn=Mock(side_effect=lambda args:Mock(stdout=io.BytesIO(b'frame'),stdin=io.BytesIO() if '--wait-layout' in args else None,poll=lambda:None))
         self.target=dict(pid=1,window=2,stamp='current')
         self.request=dict(profile='lan',quality='auto',stamp='current',originalUI=True,heartbeat=True,adaptive=True)
         self.http=Mock(wfile=io.BytesIO())
@@ -109,9 +109,41 @@ class PreparedStreamTests(unittest.TestCase):
             self.assertEqual(spawn.call_args.args[0],['./display','--standby'])
             self.assertIsNone(host.producer)
             self.assertIsNone(host.display)
+            spawn.return_value.poll.return_value=None
+            before=host.expiry
+            with patch('live_host.time.monotonic',return_value=before-1):
+                host.renew_standby()
+            self.assertEqual(host.expiry,before+17)
             host.close_idle()
+            host.renew_standby()
             spawn.return_value.stdin.close.assert_called_once()
             self.assertIsNone(host.idle)
             host.stamp='live'
             host.standby()
             self.assertEqual(spawn.call_count,1)
+
+    def test_process_waits_for_layout_and_reuses_matching_target(self):
+        host=self.host
+        with host.during_layout(self.target,self.request) as warm:
+            args,child=warm
+            self.assertEqual(host.spawn.call_args.args[0],args+['--wait-layout'])
+            self.assertFalse(child.stdin.getvalue())
+            host.prepare(self.target,self.request,warm)
+            self.assertEqual(child.stdin.getvalue(),b'ready\n')
+        self.assertIs(host.pending[2],child)
+        child.kill.assert_not_called()
+        host.serve(self.http,self.request,lambda:self.target)
+        self.assertEqual(host.spawn.call_count,2)
+
+    def test_abandoned_or_switched_layout_releases_helper(self):
+        host=self.host
+        with self.assertRaises(TimeoutError):
+            with host.during_layout(self.target,self.request) as (_,child):
+                raise TimeoutError()
+        child.kill.assert_called_once()
+        self.assertTrue(child.stdin.closed)
+        with host.during_layout(self.target,self.request) as warm:
+            host.prepare(dict(self.target,window=8),self.request,warm)
+            self.assertFalse(warm[1].stdin.getvalue())
+        warm[1].kill.assert_called_once()
+        self.assertIsNot(host.pending[2],warm[1])

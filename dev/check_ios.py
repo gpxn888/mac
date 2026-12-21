@@ -55,6 +55,28 @@ with tempfile.TemporaryDirectory() as tmp:
   network['remote']='127.0.0.1' ''')
         sp.run(['go','build','-tags','palmios','-buildmode=c-archive','-o',base/'rtc.a','.'],cwd='peer',check=True)
         flags+=['-D','RTC','ios/Direct.swift','-import-objc-header',base/'rtc.h',base/'rtc.a','-framework','Security','-framework','CoreFoundation','-framework','SystemConfiguration']
+    if os.getenv('PALM_PROFILE'):
+        # Isolated timing only. Never log a window identifier or request body.
+        server=server.replace("    res=rpc(q)","""    mark=time.monotonic()
+    res=rpc(q)
+    if cmd=='open':print('Stage activate',round((time.monotonic()-mark)*1000),flush=True)""")
+        server=server.replace("     first=rpc(probe)\n     size=", """     first=rpc(probe)
+     mark=time.monotonic()
+     size=""").replace("      if 'stamp' in first:res['initial']", """      print('Stage fit',round((time.monotonic()-mark)*1000),flush=True)
+      if 'stamp' in first:res['initial']""")
+        module=base/'live_host.py'
+        content=module.read_text()
+        module.unlink()
+        content=content.replace("        expected,process=warm","        self.prepared_at=time.monotonic()\n        expected,process=warm")
+        content=content.replace("            while self.producer is p:","""            header=0
+            prepared_at=getattr(self,'prepared_at',None)
+            self.prepared_at=None
+            while self.producer is p:""").replace("                h.wfile.write(data)","""                header+=len(data)
+                if prepared_at and header>8:
+                    print('Stage after layout to encoded data',round((time.monotonic()-prepared_at)*1000),flush=True)
+                    prepared_at=None
+                h.wfile.write(data)""")
+        module.write_text(content)
     if os.getenv('PALM_WATCH_RESTART'):
         # Exit once between accepting a monitor request and returning its result.
         server=server.replace("   try:\n    observer.stdin.write", """   if not (state/'watch-restarted').exists():

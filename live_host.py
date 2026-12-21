@@ -1,4 +1,5 @@
 """One authenticated video producer, with independent input and expiring window leases."""
+from contextlib import contextmanager
 import select
 import subprocess as sp
 import threading
@@ -106,6 +107,11 @@ class LiveHost:
         except OSError:
             pass
 
+    def renew_standby(self):
+        # Visible catalog only. Never create a display or renew control here.
+        if self.idle and self.idle.poll() is None:
+            self.expiry=max(self.expiry,time.monotonic()+18)
+
     def park(self):
         # Release input and video before reusing just the empty virtual display.
         self.end_video()
@@ -200,19 +206,44 @@ class LiveHost:
             except (OSError,ValueError):
                 pass
 
-    def prepare(self,d,q):
-        # Start only after an authenticated open. Keep the pipe private and
-        # short-lived until serve() independently revalidates the live window.
-        self.observe(d)
+    def prepared_args(self,d,q):
         if q.get('profile') not in ('lan','usb','remote','direct') or q.get('quality') not in ('auto','low','standard','high','retina'):
-            return d
-        self.cancel_pending()
-        options=dict(profile=q['profile'],quality=q['quality'],adaptive=True,originalUI=True,heartbeat=True)
-        args=self.stream_args(d,options)
+            return None
+        return self.stream_args(d,dict(profile=q['profile'],quality=q['quality'],
+                                       adaptive=True,originalUI=True,heartbeat=True))
+
+    @contextmanager
+    def during_layout(self,d,q):
+        args=self.prepared_args(d,q) if d else None
+        process=None
+        if args:
+            try:process=self.spawn(args+['--wait-layout'])
+            except OSError:pass
         try:
-            self.pending=(args,time.monotonic()+1.5,self.spawn(args))
-        except OSError:
-            pass  # Normal video startup can still retry.
+            yield (args,process)
+        finally:
+            if process and not (self.pending and self.pending[2] is process):
+                process.kill()
+                process.wait()
+                process.stdin.close()
+                process.stdout.close()
+
+    def prepare(self,d,q,warm=(None,None)):
+        # serve() independently revalidates the live window and stamp.
+        self.observe(d)
+        args=self.prepared_args(d,q)
+        if not args:return d
+        self.cancel_pending()
+        expected,process=warm
+        if args==expected and process and process.poll() is None:
+            try:
+                process.stdin.write(b'ready\n')
+                process.stdin.flush()
+                self.pending=(args,time.monotonic()+1.5,process)
+                return d
+            except OSError:pass
+        try:self.pending=(args,time.monotonic()+1.5,self.spawn(args))
+        except OSError:pass
         return d
 
     def stream_args(self,d,q):
@@ -238,7 +269,7 @@ class LiveHost:
 
     @staticmethod
     def spawn(args):
-        return sp.Popen(args,stdout=sp.PIPE,stdin=sp.PIPE if '--adaptive' in args else None,bufsize=0)
+        return sp.Popen(args,stdout=sp.PIPE,stdin=sp.PIPE if '--adaptive' in args or '--wait-layout' in args else None,bufsize=0)
 
     def serve(self,h,q,authorize):
         with self.lock:

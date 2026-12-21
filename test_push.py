@@ -277,3 +277,70 @@ class PushTests(unittest.TestCase):
                 self.assertIn('error',p.web.configure(q))
             finally:
                 p.close()
+
+    def test_slow_window_never_blocks_others_and_discards_obsolete_status(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from unittest.mock import Mock
+        from ios_push import Delivery
+        push=Mock(stop=Event())
+        push.pair.active_digest.return_value='pair'
+        items=[(float('inf'),'pair',dict(self.target,window=n),['web',''],'App',str(n)) for n in (1,2)]
+        push.entries=items
+        started,release,second=Event(),Event(),Event()
+        sent=[]
+        def notify(name,content,route):
+            sent.append((route,content['state']))
+            if route=='1' and len(sent)==1:
+                started.set()
+                release.wait(3)
+            if route=='2':second.set()
+            return 200
+        push.web.notify.side_effect=notify
+        slots=[Delivery(),Delivery()]
+        def queue(i,kind):
+            row=dict(items[i][2],state=kind)
+            slots[i].enqueue(pool,push,items[i],dict(states=[row]),row)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            try:
+                queue(0,'approval')
+                self.assertTrue(started.wait(1))
+                queue(0,'question')
+                queue(0,'done')
+                queue(1,'question')
+                self.assertTrue(second.wait(1))
+            finally:release.set()
+        self.assertEqual(sent,[('1','等待确认'),('2','需要回答'),('1','已完成')])
+
+    def test_slow_live_failure_skips_obsolete_fallback(self):
+        from threading import Event
+        from unittest.mock import Mock
+        from ios_push import Delivery
+        item=(float('inf'),'pair',self.target,['web','live'],'App','1')
+        push=Mock(stop=Event(),entries=[item])
+        push.pair.active_digest.return_value='pair'
+        slot=Delivery()
+        def queue(kind):
+            row=dict(self.target,state=kind)
+            slot.enqueue(Mock(),push,item,dict(states=[row]),row)
+        def fail(*args):
+            queue('done')
+            return 503
+        push.call.side_effect=fail
+        push.web.notify.return_value=200
+        queue('approval')
+        slot.drain(push)
+        push.web.notify.assert_called_once()
+        self.assertEqual(push.web.notify.call_args.args[1]['state'],'已完成')
+
+    def test_no_delivery_after_unfollow(self):
+        from threading import Event
+        from unittest.mock import Mock
+        from ios_push import Delivery
+        push=Mock(stop=Event(),entries=[])
+        slot=Delivery()
+        item=(float('inf'),'pair',self.target,['web',''],'App','1')
+        row=dict(self.target,state='done')
+        slot.enqueue(Mock(),push,item,dict(states=[row]),row)
+        slot.drain(push)
+        push.web.notify.assert_not_called()
