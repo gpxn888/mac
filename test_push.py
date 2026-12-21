@@ -52,6 +52,55 @@ class PushTests(unittest.TestCase):
                             for c in p.web.notify.call_args_list))
         self.assertEqual(p.failure,0)
 
+    def test_file_panel_cannot_trigger_followed_approval(self):
+        for label in ('另存为…','打开','Save As...','Open'):
+            dialog=dict(self.target,buttons=[dict(title=label),dict(title='Cancel')],event='panel',
+                        lines=['sample.txt'],modal=True)
+            state=dict(self.target,state='approval',promptID='panel')
+            self.assertFalse(update(dict(dialogs=[dialog],states=[state]),self.target,'busy')[1]['pending'])
+            state.update(state='question',promptID='task')
+            self.assertEqual(update(dict(dialogs=[dialog],states=[state]),self.target,'busy')[0],'question')
+            dialog['buttons'].append(dict(title='Replace'))
+            self.assertEqual(update(dict(dialogs=[dialog]),self.target,'')[0],'approval')
+
+    def test_activity_first_no_web_duplicate_or_completion_delay(self):
+        from ios_push import Delivery
+        from unittest.mock import Mock
+        push=Mock()
+        push.pair.active_digest.return_value='owner'
+        push.call.return_value=200
+        item=(900,'owner',self.target,['web','live'],'Example','route')
+        push.entries=(item,)
+        slot=Delivery()
+        for kind in ('busy','approval','question','done','done'):
+            signal=dict(self.target,state=kind,preview='private')
+            slot.step(push,item,dict(states=[signal]),signal)
+        self.assertEqual(push.call.call_count,4)
+        push.web.notify.assert_not_called()
+        messages=[json.loads(c.args[2]['payload'])['aps'] for c in push.call.call_args_list]
+        self.assertNotIn('alert',messages[0])
+        for message in messages[1:]:
+            self.assertNotIn('private',str(message['alert']))
+            self.assertGreater(message['relevance-score'],messages[0]['relevance-score'])
+
+    def test_old_web_binding_is_silent_without_losing_subscription(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp,patch('web_push.invoke') as send:
+            base=Path(tmp)
+            pair=IOSPair(base,'pin')
+            grant=pair.issue()
+            push=Push(base,pair)
+            push.close()
+            push.web.write(dict(owner=pair.active_digest(),subscription=True,popups=True,public='key'))
+            q=dict(grant=grant,localActivity=True,target=self.target)
+            self.assertFalse(push.configure(q)['web'])
+            self.assertFalse(push.popups.enabled())
+            self.assertEqual(push.web.notify('test',{}),410)
+            self.assertTrue(push.web.configure(dict(grant=grant,action='enabled',enabled=True))['bound'])
+            self.assertTrue(push.configure(q)['web'])
+            self.assertTrue(push.popups.enabled())
+            send.assert_not_called()
+
     def test_notification(self):
         original="确认？\nKeep UPPer Case"
         dialog=dict(pid=9,lines=original.splitlines())
@@ -100,7 +149,7 @@ class PushTests(unittest.TestCase):
             p=Push(Path(tmp),pair)
             p.close()  # Drive delivery explicitly. No network or desktop access.
             p.web=Mock()
-            p.web.read.return_value={'subscription':True}
+            p.web.read.return_value={'enabled':True,'subscription':True}
             p.web.notify.return_value=200
             grant=pair.issue()
             rows=[dict(target=dict(self.target,window=i),route=str(uuid4())) for i in range(1,33)]

@@ -1,4 +1,4 @@
-"""Up to three independently followed windows, with no persistent notification content."""
+"""Independently followed windows, with no persistent notification content."""
 import json
 import re
 import select
@@ -6,17 +6,18 @@ import subprocess
 import threading
 import time
 from web_push import WebAlerts
-from popup_alerts import PopupAlerts
+from popup_alerts import PopupAlerts, filter_panels
 
 LABELS = dict(approval='等待确认', question='需要回答', busy='进行中',
               idle='等待中', done='已完成', unknown='关注中')
 
 
 def update(scan, target, previous):
+    filter_panels(scan)
     state = next((s for s in scan.get('states', []) if all(
         s.get(k)==target[k] for k in ('id','pid','window'))), {})
     dialog = next((d for d in scan.get('dialogs', []) if
-                   d.get('pid')==target['pid'] and d.get('window',target['window'])==target['window']), None)
+                   not d.get('banner') and d.get('pid')==target['pid'] and d.get('window',target['window'])==target['window']), None)
     kind = state.get('state','unknown')
     if state.get('promptID')=='screen-permission':kind='permission'
     if kind=='idle' and not state.get('terminal') and previous in ('busy','done'):
@@ -31,7 +32,10 @@ def update(scan, target, previous):
 
 def payload(content, live, name):
     if live:
-        return {'aps':{'timestamp':int(time.time()),'event':'update','content-state':content}}
+        aps={'timestamp':int(time.time()),'event':'update','content-state':content,
+             'stale-date':int(time.time())+300,'relevance-score':100 if content['pending'] else 1}
+        if content['pending']:aps['alert']=dict(title='掌桌',body=content['state'],sound='default')
+        return {'aps':aps}
     return {'aps':{'alert':{'title':name+' · '+content['state'],'body':content['preview']},
                    'category':'PALM_WATCH','sound':'default'}}
 
@@ -59,11 +63,13 @@ class Push:
             if q.get('off') is True:
                 self.current=None
                 return {'ok':True}
-            web=bool(self.web.read().get('subscription'))
-            if not web and not all((self.state/f).is_file() for f in ('apns.p8','apns.json')):
+            config=self.web.read()
+            web=bool(config.get('subscription') and config.get('enabled') is True)
+            local=q.get('localActivity') is True
+            if not web and not local and not all((self.state/f).is_file() for f in ('apns.p8','apns.json')):
                 return {'error':'Mac 尚未配置 APNs，当前仅前台更新'}
             try:
-                if not web and json.loads((self.state/'apns.json').read_text())['bundle'] != q['bundle']:
+                if not web and not local and json.loads((self.state/'apns.json').read_text())['bundle'] != q['bundle']:
                     return {'error':'签名应用标识与 APNs 配置不符'}
             except (OSError,ValueError,KeyError):return {'error':'请检查 Mac 推送配置'}
             rows=q.get("watches",[q])
@@ -73,7 +79,7 @@ class Push:
             for row in rows:
                 if not isinstance(row,dict):return {"error":"窗口无效"}
                 spec=dict(row,device=q.get("device",""),bundle=q.get("bundle",""))
-                entry=self.entry(spec,web)
+                entry=self.entry(spec,web,local)
                 if isinstance(entry,dict):return entry
                 if len(rows)>1 and not entry[-1]:return {"error":"缺少窗口编号"}
                 identity=tuple(entry[2][k] for k in ('id','pid','window'))
@@ -82,7 +88,7 @@ class Push:
                 entries.append(entry)
             self.entries=tuple(entries)
             self.failure=0
-            return dict(ok=True,count=len(entries),web=web,live=any(e[3][1] for e in entries))
+            return dict(ok=True,count=len(entries),web=web,liveRoutes=[e[-1] for e in entries if e[3][1]],live=any(e[3][1] for e in entries))
 
     @property
     def current(self):
@@ -92,13 +98,13 @@ class Push:
     def current(self,item):
         self.entries=(item,) if item else ()
 
-    def entry(self,q,web):
+    def entry(self,q,web,local=False):
         target=q.get('target')
         if not isinstance(target,dict) or not isinstance(target.get('id'),str) or not all(
                 type(target.get(k)) is int and target[k]>0 for k in ('pid','window')):
             return {'error':'窗口无效'}
         tokens=[q.get(k,'') for k in ('device','activity')]
-        if web:
+        if web or local:
             # Web alerts and ActivityKit updates are separate channels.
             # Only forward the activity token for the configured bundle.
             live=''
@@ -107,7 +113,7 @@ class Push:
                     if (self.state/'apns.p8').is_file() and json.loads((self.state/'apns.json').read_text())['bundle']==q.get('bundle'):
                         live=tokens[1]
                 except (OSError,KeyError,ValueError,TypeError):pass
-            tokens=['web',live]
+            tokens=['web' if web else '',live]
         elif not any(tokens) or not all(isinstance(t,str) and (not t or re.fullmatch('[a-f0-9]{32,512}',t)) for t in tokens):
             return {'error':'请检查推送权限'}
         route=q.get('route','')
@@ -176,6 +182,7 @@ class Push:
             except (ValueError,OSError):
                 self.failure=-1
                 continue
+            filter_panels(scan)
             if self.entries is not active and self.entries!=active:continue
             # Preserve deduplication and backoff across re-registration and
             # adding or removing another watch. A new pairing gets new state.
@@ -230,13 +237,15 @@ class Delivery:
         elif kind!='unknown':
             self.sent[0]=None
             self.pending=None
-        for i,token in enumerate(tokens):
+        for i in (1,0):
+            token=tokens[i]
+            if not i and tokens[1] and self.sent[1]==content:continue
             if not token or item not in push.entries or push.pair.active_digest()!=digest:continue
             if self.tokens[i]!=token:
                 self.tokens[i]=token;self.sent[i]=None;self.retry[i]=0
             if not i and (not content['pending'] or (dialog and token=='web' and push.popups.enabled())):continue
             identity=content if i else marker
-            if self.sent[i]==identity or time.monotonic()<self.retry[i]:continue
+            if (self.sent[i]==identity and not (i and content['pending'] and self.last_marker!=marker)) or time.monotonic()<self.retry[i]:continue
             msg=payload(content,bool(i),name)
             if not i and route:msg['route']=route
             if token=='web':
@@ -248,9 +257,10 @@ class Delivery:
             if status in (404,410):self.retry[i]=expiry;continue
             if status==200:
                 self.sent[i]=identity
+                if i:self.last_marker=marker
                 if not i:self.pending=None
                 self.backoff[i]=4
-                self.retry[i]=time.monotonic()+(15 if i else 0)
+                self.retry[i]=0
             else:
                 self.retry[i]=time.monotonic()+max(60 if status==429 else 0,self.backoff[i])
                 self.backoff[i]=min(120,2*self.backoff[i])

@@ -198,7 +198,8 @@ class Handler(BaseHTTPRequestHandler):
      q['_session']=auth
      if mobile and secure and q.get('watch') and not (push and push.current):
       q['terminalSignals']=True
-    result=monitor(q)
+    from popup_alerts import filter_panels
+    result=filter_panels(monitor(q))
     if secure and mobile and q.get("instances") is True and "error" not in result:
      with lock:
       if identify(auth)!="ios":return self.reply({},401)

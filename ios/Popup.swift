@@ -37,10 +37,12 @@ extension Desk{
             }
             popups=fresh
         }
+        syncPopupActivity()
     }
     func dismissPopup(_ popup:MacPopup){
         ignoredPopups.insert(popup.id)
         popups.removeAll{$0.id==popup.id}
+        syncPopupActivity()
     }
     func closePopup(_ popup:MacPopup){
         guard popups.contains(where:{$0.id==popup.id}) else{return}
@@ -61,7 +63,7 @@ extension Desk{
     func viewPopup(_ popup:MacPopup){
         guard !busy else{return}
         dismissPopup(popup)
-        if popup.system{showDesktop(fromNotification:true);return}
+        if popup.system || popup.window==0{showDesktop(fromNotification:true);return}
         guard let item=apps.first(where:{$0.id==popup.app}) ??
             AppItem(["id":popup.app,"name":popup.title,"running":true]) else{return}
         if currentTarget?["pid"] as? Int==popup.pid,currentTarget?["window"] as? Int==popup.window{parked=false;setSessionQuality(true);return}

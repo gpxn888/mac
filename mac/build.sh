@@ -15,8 +15,8 @@ cat > "$base/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.palmdesk.host</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Palm.icns</string>
-<key>CFBundleVersion</key><string>43</string>
-<key>CFBundleShortVersionString</key><string>0.40</string>
+<key>CFBundleVersion</key><string>46</string>
+<key>CFBundleShortVersionString</key><string>0.42</string>
 <key>LSUIElement</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>让已配对的 iPhone 连接本机。</string>
 </dict></plist>

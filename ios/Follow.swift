@@ -22,7 +22,7 @@ typealias WindowLive = Activity<WindowAttributes>
     }
     func application(_ application:UIApplication,didFailToRegisterForRemoteNotificationsWithError error:Error){
         Self.registrationError="此签名未能注册 Apple 推送"
-        if Self.desk?.webEnabled==false{Self.desk?.watchInfo="仅前台更新 · 可在首页设置后台提醒"}
+        if Self.desk?.webEnabled==false{Self.desk?.watchInfo="未注册 Apple 推送 · 掌桌运行时更新"}
     }
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler done:@escaping()->Void){
         let read=response.actionIdentifier=="read"
@@ -115,7 +115,7 @@ extension Desk {
         let content=ActivityContent(state:WindowAttributes.ContentState(state:"关注中",preview:"等待窗口变化",pending:false),staleDate:nil)
         do{
             let a:WindowLive
-            if !Notifications.apns.isEmpty,let remote=try? WindowLive.request(attributes:attrs,content:content,pushType:.token){a=remote}
+            if let remote=try? WindowLive.request(attributes:attrs,content:content,pushType:.token){a=remote}
             else{a=try WindowLive.request(attributes:attrs,content:content,pushType:nil)}
             observeToken(a,w.id)
         }catch{islands[w.id]="实时活动暂不可用"}
@@ -137,7 +137,7 @@ extension Desk {
         watches.append(w);saveWatches();requestLive(w)
         Task{
             await registerWatch()
-            if !webEnabled,(try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound,.badge]))==true{
+            if (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound,.badge]))==true{
                 UIApplication.shared.registerForRemoteNotifications()
             }
         }
@@ -156,7 +156,7 @@ extension Desk {
         }
         guard !watches.isEmpty else{return}
         for w in watches{requestLive(w)}
-        Task{await registerWatch();if !webEnabled{UIApplication.shared.registerForRemoteNotifications()}}
+        Task{await registerWatch();UIApplication.shared.registerForRemoteNotifications()}
     }
     func registerWatch()async{
         guard let client=link,let grant=saved?.grant else{return}
@@ -169,16 +169,20 @@ extension Desk {
                 ["target":w.target,"name":w.name,"route":w.id,"activity":tokens[w.id] ?? "",
                  "ttl":max(1,Int(w.expiry.timeIntervalSinceNow))]
             }
-            var q:Row=["cmd":"iosWatch","grant":grant,"bundle":Bundle.main.bundleIdentifier ?? "",
+            var q:Row=["cmd":"iosWatch","localActivity":true,"grant":grant,"bundle":Bundle.main.bundleIdentifier ?? "",
                        "device":Notifications.apns,"watches":rows,"off":rows.isEmpty]
             if let first=rows.first{q.merge(first){_,v in v}}
             do{
                 let r=try await client.post(q)
                 guard epoch==watchEpoch,link===client else{return}
                 webEnabled=r["web"] as? Bool==true
+                liveRoutes=Set(r["liveRoutes"] as? [String] ?? [])
                 if rows.isEmpty{watchInfo=""}
                 else if rows.count>1 && r["count"] as? Int != rows.count{watchInfo="请更新 Mac 服务以接收多个窗口的后台提醒"}
-                else{watchInfo=webEnabled ? "网页推送已登记":"Apple 推送已登记"}
+                else{
+                    let mode=liveRoutes.isEmpty ? "掌桌运行时更新 · 挂起后暂停":"已登记后台实时活动 "+String(liveRoutes.count)+" 个"
+                    watchInfo=mode+(webEnabled ? " · 网页提醒已开":" · 网页提醒已关")
+                }
             }catch{
                 if epoch==watchEpoch,link===client{
                     watchInfo=error.localizedDescription
@@ -210,6 +214,29 @@ extension Desk {
         guard let r=try? await client.post(["cmd":"watchWindows","id":item.id]),ticket==g else{return}
         windowOptions=r["windows"] as? [Row] ?? []
     }
+    func syncPopupActivity(){
+        guard !DeviceCheck.enabled else{return}
+        let current=popups.first{popup in
+            popup.important && (popup.protected || !watches.contains{
+                $0.pid==popup.pid && $0.window==popup.window && activity($0) != nil
+            })
+        }
+        guard popupActivityID != current?.id else{return}
+        for a in WindowLive.activities where a.attributes.appID=="@popup"{
+            Task{await a.end(nil,dismissalPolicy:.immediate)}
+        }
+        popupActivityID=nil
+        guard let popup=current,UIApplication.shared.applicationState == .active,
+              ActivityAuthorizationInfo().areActivitiesEnabled else{return}
+        let attrs=WindowAttributes(name:popup.protected ? "Mac":popup.title,appID:"@popup",window:popup.window,session:popup.id)
+        let state=WindowAttributes.ContentState(state:popup.protected ? "需要授权":"需要确认",
+                preview:popup.protected ? "轻点打开高清桌面查看授权请求":"轻点打开原窗口处理弹窗",pending:true)
+        let content=ActivityContent(state:state,staleDate:Date().addingTimeInterval(90),relevanceScore:110)
+        if let a=try? WindowLive.request(attributes:attrs,content:content,pushType:nil){
+            popupActivityID=popup.id
+            Task{await a.update(content,alertConfiguration:AlertConfiguration(title:"掌桌",body:"Mac 弹窗需要处理",sound:.default))}
+        }
+    }
     func refreshWatch(_ r:Row)async{
         for w in watches{
             if w.expiry<=Date(){await endWatch(w.id);continue}
@@ -233,8 +260,17 @@ extension Desk {
             if UserDefaults.standard.string(forKey:"watchRead."+w.id)==state.fingerprint{
                 state.state="已阅";state.pending=false
             }
-            if state==a.content.state,(a.content.staleDate?.timeIntervalSinceNow ?? 0)>90{continue}
-            await a.update(ActivityContent(state:state,staleDate:Date().addingTimeInterval(300)))
+            let urgent=announce && state.pending && (before != "unknown" || state != a.content.state)
+            if !urgent,state==a.content.state,(a.content.staleDate?.timeIntervalSinceNow ?? 0)>90{continue}
+            let score:Double=state.pending ? (signal.kind=="done" ? 80:100):1
+            let content=ActivityContent(state:state,staleDate:Date().addingTimeInterval(300),relevanceScore:score)
+            let alert:AlertConfiguration?
+            switch signal.kind{
+            case "done":alert=AlertConfiguration(title:"掌桌",body:"任务已完成",sound:.default)
+            case "question":alert=AlertConfiguration(title:"掌桌",body:"需要你回答",sound:.default)
+            default:alert=AlertConfiguration(title:"掌桌",body:"等待授权或确认",sound:.default)
+            }
+            await a.update(content,alertConfiguration:urgent ? alert:nil)
         }
     }
 }

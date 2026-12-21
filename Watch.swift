@@ -254,9 +254,19 @@ func popup(_ a:NSRunningApplication,_ root:AX,_ win:Int,_ banner:Bool)->Row?{
  var lines=[String](),buttons=[Row](),elements=[AX]()
  let title=visibleLabel(text(root,"AXTitle"))
  var fileBrowser=false
+ // The default action may be disabled until a file is selected.
+ // Inspect it separately from the list of remotely actionable buttons.
+ var panelLabels=Set<String>()
+ func panelLabel(_ x:AX){
+  panelLabels.insert(buttonName(x).lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"…."))))
+ }
+ for key in ["AXDefaultButton","AXCancelButton"]{
+  if let raw=readAX(root,key),CFGetTypeID(raw as CFTypeRef)==AXUIElementGetTypeID(){panelLabel(raw as! AX)}
+ }
  let until=ProcessInfo.processInfo.systemUptime+0.15
  walk(root,180,until){x,r in
-  if ["AXOutline","AXBrowser"].contains(r){fileBrowser=true}
+  if ["AXOutline","AXBrowser","AXTable"].contains(r){fileBrowser=true;return false}
+  if r=="AXButton"{panelLabel(x)}
   if ["AXStaticText","AXHeading","AXLink"].contains(r),lines.count<20{
    let t=visibleLabel(text(x,"AXValue")),v=t.isEmpty ? buttonName(x):t
    if !v.isEmpty && !lines.contains(v){lines.append(String(v.prefix(1600)))}
@@ -269,11 +279,13 @@ func popup(_ a:NSRunningApplication,_ root:AX,_ win:Int,_ banner:Bool)->Row?{
   }
   return true
  }
- let labels=Set(buttons.compactMap{($0["title"] as? String)?.lowercased()})
+ let labels=panelLabels
  let identifier=text(root,"AXIdentifier").lowercased()
- let decision = !labels.isDisjoint(with:["替换","replace","覆盖","删除","delete","拒绝","deny","不允许","don’t allow","don't allow","允许","allow","打开系统设置","open system settings"])
- let chooser = !labels.isDisjoint(with:["打开","open","存储","保存","save","选取","choose","选择","select","上传","upload"]) && !labels.isDisjoint(with:["取消","cancel"])
- if !banner && !decision && (identifier.contains("nsopenpanel") || identifier.contains("nssavepanel") || (chooser && (fileBrowser || id.lowercased().contains("openandsavepanel") || lines.contains(where:{["iCloud云盘","iCloud Drive","位置","Locations","标签","Tags"].contains($0)}) || lines.isEmpty))){return nil}
+ let decision = !labels.isDisjoint(with:["替换","replace","覆盖","overwrite","删除","delete","拒绝","deny","不允许","don’t allow","don't allow","允许","allow","打开系统设置","open system settings","不存储","don’t save","don't save","不保存","移到废纸篓","move to trash","保留两者","keep both"])
+ let chooser = !labels.isDisjoint(with:["打开","open","存储","保存","save","另存为","save as","选取","choose","选择","select","上传","upload","导入","import","导出","export","选取文件夹","choose folder","选择文件","choose file"])
+ let fileUI = fileBrowser || labels.contains("新建文件夹") || labels.contains("new folder") || lines.contains(where:{["iCloud云盘","iCloud Drive","位置","Locations","标签","Tags","存储为：","Save As:"].contains($0)})
+ let picker = identifier.contains("nsopenpanel") || identifier.contains("nssavepanel") || id.lowercased().contains("openandsavepanel") || (chooser && (fileUI || !labels.isDisjoint(with:["取消","cancel"]))) || (fileUI && !labels.isDisjoint(with:["取消","cancel"])) || ["打开","存储","另存为","open","save","save as"].contains(title.lowercased())
+ if !banner && !protectedIDs.contains(id) && !decision && picker{return nil}
  if lines.isEmpty && buttons.isEmpty && !protectedIDs.contains(id) && !(agentIDs.contains(id) && !title.isEmpty){return nil}
  if lines.isEmpty{
   for key in ["AXDescription","AXHelp"]{
@@ -284,6 +296,7 @@ func popup(_ a:NSRunningApplication,_ root:AX,_ win:Int,_ banner:Bool)->Row?{
  lines.reverse();buttons.reverse();elements.reverse()
  if banner && canPress(root){elements.insert(root,at:0);buttons.insert(["title":"打开通知"],at:0)}
  let permission=protectedIDs.contains(id) || (!banner && (agentIDs.contains(id) || !labels.isDisjoint(with:["打开系统设置","open system settings"])) && (decision || ["录屏","屏幕录制","Screen Recording","辅助功能","Accessibility"].contains(title)))
+ let permissionTopic = permission && ([title]+lines).contains(where:{$0.contains("屏幕和音频") || $0.contains("录屏") || $0.contains("屏幕录制") || $0.lowercased().contains("screen recording")}) ? "屏幕录制":"系统授权"
  if permission{buttons=[];lines=["轻点进入高清桌面，在原弹窗中确认或拒绝"]}
  let identity="\(pid)-\(win)-\(CFHash(root))-\(([title]+lines+buttons.compactMap{$0["title"] as? String}).hashValue)"
  if (systemIDs.contains(id) || a.activationPolicy != .regular),!permission,
@@ -293,7 +306,7 @@ func popup(_ a:NSRunningApplication,_ root:AX,_ win:Int,_ banner:Bool)->Row?{
   actions[key]=Action(element:elements[i],label:buttonName(elements[i]),pid:pid)
   buttons[i]["key"]=key
  }
- return ["event":identity,"closable":closers[identity] != nil,"source":a.localizedName ?? "Mac","id":id,"pid":pid,"window":win,"title":title,"lines":lines,"buttons":buttons,"system":permission || a.activationPolicy != .regular || systemIDs.contains(id),"banner":banner,"protected":permission,"modal":readAX(root,"AXModal") as? Bool==true || text(root,"AXSubrole").contains("Dialog")]
+ return ["event":identity,"closable":closers[identity] != nil,"source":a.localizedName ?? "Mac","id":id,"pid":pid,"window":win,"title":permission ? permissionTopic:title,"lines":lines,"buttons":buttons,"system":permission || a.activationPolicy != .regular || systemIDs.contains(id),"banner":banner,"protected":permission,"modal":readAX(root,"AXModal") as? Bool==true || text(root,"AXSubrole").contains("Dialog")]
 }
 func permissionButton(_ label:String,_ identifier:String)->Bool{
  ["批准","批准一次","同意","授权","允许","允许一次","始终允许","允许本次","仅允许一次","本次允许","允许此次","确认执行","确认","继续执行","同意并继续","批准并运行","确认并运行","approve","allow","allow once","always allow","accept changes","approve once","allow this time","accept and run","confirm","authorize","run command","yes, proceed"].contains(label)
@@ -449,7 +462,12 @@ func scan(_ q:Row)->Row{
   AXUIElementSetMessagingTimeout(app,0.09)
   let banner=id=="com.apple.notificationcenterui"
   if id=="test.palm.text"{continue}
-  let windows=children(app,"AXWindows")
+  var windows=children(app,"AXWindows")
+  if let raw=readAX(app,"AXFocusedWindow"),CFGetTypeID(raw as CFTypeRef)==AXUIElementGetTypeID(){
+   let focus=raw as! AX
+   windows.removeAll{CFEqual($0,focus)}
+   windows.insert(focus,at:0)
+  }
   for w in windows.prefix(wlist.isEmpty ? 24:windows.count){
    if readAX(w,"AXMinimized") as? Bool==true{continue}
    let bounds=rect(w)
@@ -460,7 +478,12 @@ func scan(_ q:Row)->Row{
    let followed=win>0 && wlist.contains{$0["window"] as? Int==win}
    var roots=[AX]()
    if text(w,"AXSubrole").contains("Dialog") || text(w,"AXSubrole")=="AXAlert" || readAX(w,"AXModal") as? Bool==true || agentIDs.contains(id) || text(w,"AXRole")=="AXAlert"{roots=[w]}
-   else{roots=children(w).filter{text($0,"AXRole")=="AXSheet"}}
+   else{roots=children(w).filter{["AXSheet","AXAlert"].contains(text($0,"AXRole"))}}
+   // A confirmation can be attached to an already modal save panel.
+   for parent in roots{
+    let nested=children(parent).filter{["AXSheet","AXAlert"].contains(text($0,"AXRole"))}
+    if !nested.isEmpty{roots=nested;break}
+   }
    if roots.isEmpty && (banner || followed || id==active || a.processIdentifier==front){
     walk(w,350,ProcessInfo.processInfo.systemUptime+0.09){x,r in
      let sub=text(x,"AXSubrole")
@@ -470,11 +493,14 @@ func scan(_ q:Row)->Row{
      return true
     }
    }
+   if !banner && roots.isEmpty && win>0 && a.processIdentifier==front,
+      let b=bounds,b.width<=740,b.height<=480,readAX(w,"AXDefaultButton") != nil,
+      readAX(w,"AXCancelButton") != nil,readAX(w,"AXMinimizeButton")==nil{roots=[w]}
    if banner && roots.isEmpty,let b=bounds,b.width<550 && b.height<320{roots=[w]}
    let previousCount=dialogs.count
    for root in roots.prefix(5){
     if var item=popup(a,root,win,banner){
-     item["alert"]=["AXSheet","AXAlert"].contains(text(root,"AXRole")) || text(root,"AXSubrole")=="AXAlert"
+     item["alert"] = !banner && (["AXSheet","AXAlert"].contains(text(root,"AXRole")) || text(root,"AXSubrole")=="AXAlert" || readAX(root,"AXDefaultButton") != nil)
      // An attached sheet may be its own frontmost CG window. Keep the
      // parent for watch matching, but route taps to the actual sheet.
      if let b=rect(root),let n=visible.first(where:{v in
@@ -482,7 +508,7 @@ func scan(_ q:Row)->Row{
             let box=CGRect(dictionaryRepresentation:r as CFDictionary) else{return false}
       return matches(b,box)
      })?["kCGWindowNumber"] as? Int{item["targetWindow"]=n}
-     dialogs.append(item)
+     if !dialogs.contains(where:{$0["event"] as? String==item["event"] as? String}){dialogs.append(item)}
     }
    }
    if followed{

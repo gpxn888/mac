@@ -7,7 +7,7 @@ class PopupTests(unittest.TestCase):
     def setUp(self):
         self.web=Mock()
         self.web.pair.active_digest.return_value='pair'
-        self.web.read.return_value={'subscription':True,'popups':True}
+        self.web.read.return_value={'enabled':True,'subscription':True,'popups':True}
         self.web.notify.return_value=200
         self.alerts=PopupAlerts(self.web)
         self.dialog=dict(id='test',source='Test',pid=7,window=19,
@@ -94,13 +94,13 @@ class PopupTests(unittest.TestCase):
         self.assertEqual(self.web.notify.call_args.args[2],first['route'])
         self.assertEqual(self.web.notify.call_args.args[1]['state'],'需要处理')
 
-    def test_queued_banner_keeps_legacy_delivery_after_modal(self):
+    def test_banner_never_pushed_with_modal(self):
         banner=dict(self.dialog,system=True,banner=True,window=20)
         modal=dict(self.dialog,modal=True)
         first,second=self.record(banner,modal)
         self.send(101)
         self.send(103)
-        self.assertEqual([c.args[2] for c in self.web.notify.call_args_list],[first['route'],second['route']])
+        self.assertEqual([c.args[2] for c in self.web.notify.call_args_list],[first['route']])
 
     def test_fixtures_never_surface_or_push(self):
         for app in ['test.palm.text','test.palm.watch','test.palm.other']:
@@ -110,7 +110,7 @@ class PopupTests(unittest.TestCase):
 
     def test_off(self):
         self.record(self.dialog)
-        self.web.read.return_value={'subscription':True,'popups':False}
+        self.web.read.return_value={'enabled':True,'subscription':True,'popups':False}
         self.send(101)
         self.web.notify.assert_not_called()
 

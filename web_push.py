@@ -52,6 +52,10 @@ class WebAlerts:
         if action=='remove':
             row.pop('subscription',None)
             self.write(row)
+        elif action=='enabled':
+            if not row.get('subscription'):return {'error':'请先绑定'}
+            row['enabled']=q.get('enabled') is True
+            self.write(row)
         elif action=='popups':
             if not row.get('subscription'):return {'error':'请先绑定'}
             row['popups']=q.get('popups') is True
@@ -64,6 +68,7 @@ class WebAlerts:
                 if not isinstance(data,dict) or data.get('key')!=row['public']:
                     return {'error':'回执与本机不匹配，请重新复制绑定码'}
                 row['subscription']=data['subscription']
+                row['enabled']=True
                 row['popups']=True
                 row['preview']=q.get('preview') is True
             if not row.get('subscription'):return {'error':'请先绑定'}
@@ -74,12 +79,12 @@ class WebAlerts:
             message='Apple 已接受测试通知，请检查锁屏或通知中心'
         elif action!='status':return {'error':'操作无效'}
         bound=bool(row.get('subscription'))
-        return dict(key=row['public'],bound=bound,popups=bound and row.get('popups',False),preview=row.get('preview',False),
+        return dict(key=row['public'],bound=bound,enabled=bound and row.get('enabled') is True,popups=bound and row.get('popups',False),preview=row.get('preview',False),
                     message=message or ('已绑定' if bound else '尚未绑定'))
 
     def notify(self,name,content,route="",popup_owner=None):
         row=self.read()
-        if not row.get('subscription'):return 410
+        if not row.get('subscription') or row.get('enabled') is not True:return 410
         if popup_owner and (row.get('owner')!=popup_owner or not row.get('popups')):return 410
         title=name if row.get('preview') else '掌桌提醒'
         if popup_owner and row.get('preview'):title='掌桌提醒 · '+name[:48]

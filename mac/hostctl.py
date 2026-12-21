@@ -22,7 +22,7 @@ def status():
     detail=usb+'   ·   最近连接 '+line
     if any(r.get('stage')=='monitoring' for r in rows):
         snapshot=next((r for r in rows if r.get('stage')=='monitoring'),{})
-        detail+='\n关注 '+str(snapshot.get('count',0))+' 个窗口   ·   '+('已绑定网页提醒' if snapshot.get('web') else '未绑定网页提醒')
+        detail+='\n关注 '+str(snapshot.get('count',0))+' 个窗口   ·   '+('网页弹窗提醒已开' if snapshot.get('web') else '网页弹窗提醒已关')
     print(json.dumps(dict(online=log is not None,login=PLIST.exists(),detail=detail)))
 
 def launch(enable):

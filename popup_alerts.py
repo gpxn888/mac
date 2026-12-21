@@ -6,7 +6,28 @@ import time
 import uuid
 
 
+def file_panel(d):
+    if d.get('protected') or d.get('banner'):return False
+    labels={(b.get('title') or '').strip().casefold().rstrip('….') for b in d.get('buttons',[])}
+    if labels & {'覆盖','替换','replace','overwrite','删除','delete','允许','拒绝','deny','allow','不允许','打开系统设置','open system settings','不保存','不存储',"don't save","don’t save"}:return False
+    actions={'打开','open','存储','保存','save','选择','choose','选取','select','上传','upload','另存为','save as','导入','import','导出','export','选择文件','choose file','choose folder','选取文件夹'}
+    title=(d.get('title') or '').strip().casefold().rstrip('….')
+    return ('openandsavepanel' in d.get('id','').lower() or title in actions or
+            bool(labels & {'取消','cancel'} and labels & actions))
+
+
+def filter_panels(scan):
+    dialogs=scan.get('dialogs',[])
+    removed={d['event'] for d in dialogs if d.get('event') and (file_panel(d) or d.get('banner'))}
+    for state in scan.get('states',[]):
+        if state.get('state')=='approval' and state.get('promptID') in removed:
+            state.update(state='unknown',preview='',promptID='')
+    if dialogs:scan['dialogs']=[d for d in dialogs if not file_panel(d)]
+    return scan
+
+
 def presentation(d):
+    if file_panel(d):return None
     if d.get('id') in ('test.palm.text','test.palm.watch','test.palm.other'):return None
     protected = bool(d.get('protected'))
     important = protected or (not d.get('banner') and bool(d.get('modal') or d.get('alert')))
@@ -15,12 +36,6 @@ def presentation(d):
     # Emoji grids, input-source palettes and open/save sidebars are not alerts.
     if d.get('banner') and any('掌桌提醒' in s for s in [d.get('title','')]+lines):
         return None  # Never push a mirrored copy of our own notification.
-    labels={b.strip().casefold() for b in buttons}
-    if not protected and not d.get('banner') and labels & {'取消','cancel'} and labels & {'打开','open','存储','保存','save','选择','choose','选取','select','上传','upload'}:
-        if not labels & {'覆盖','替换','replace','删除','delete','允许','拒绝','deny','allow','不允许'} and (
-                not lines or 'openandsavepanel' in d['id'].lower() or
-                set(lines) & {'位置','Locations','标签','Tags','iCloud Drive','iCloud云盘','新建文件夹','New Folder'}):
-            return None
     if not (protected or d.get('banner')):
         if not buttons and (not important or not lines or len(lines)>5):
             return None
@@ -51,7 +66,7 @@ class PopupAlerts:
 
     def enabled(self):
         config=self.web.read()
-        return bool(config.get('subscription') and config.get('popups'))
+        return bool(config.get('enabled') is True and config.get('subscription') and config.get('popups'))
 
     def observe(self,scan,digest,visible=False):
         now=time.monotonic()
@@ -78,7 +93,7 @@ class PopupAlerts:
                 row['seen']=now
                 # Foreground delivery only acknowledges ordinary banners.
                 # A blocking dialog also gets one independent notification.
-                if visible and not dest['important']:row['done']=True
+                if d.get('banner') or (visible and not dest['important']):row['done']=True
                 can_close=bool(dest['system'] and not dest['protected'] and d.get('closable') and d.get('event'))
                 if visible:
                     if can_close:row['foreground_event']=d['event']
@@ -90,7 +105,7 @@ class PopupAlerts:
                 result.append(event)
             while len(self.rows)>64:
                 del self.rows[min(self.rows,key=lambda k:self.rows[k]['seen'])]
-        return sorted(result,key=lambda item:not item['important'])
+        return sorted(result,key=lambda item:(not item['protected'],not item['important']))
 
     def reset(self):
         with self.lock:

@@ -41,6 +41,8 @@ struct AppItem:Identifiable {
     @Published var signals=[String:WatchSignal]()
     @Published var alerts=[String]()
     @Published var watchInfo=""
+    @Published var liveRoutes=Set<String>()
+    var popupActivityID:String?
     @Published var islands=[String:String]()
     @Published var windowOptions=[Row]()
     var registration:Task<Void,Never>?
@@ -373,7 +375,7 @@ struct AppItem:Identifiable {
         return true
     }
     func disconnect(switching:Bool=false){
-        purgeFrames();popups=[];ignoredPopups=[];popupWarning="";needsProbe=false
+        purgeFrames();popups=[];syncPopupActivity();liveRoutes=[];ignoredPopups=[];popupWarning="";needsProbe=false
         macCopy=nil;previousApp=nil;desktopOffer=false
         iconJob?.cancel();iconJob=nil;wanted.removeAll();instances.removeAll();reset();link?.close();fallback?.close();fallback=nil;Direct.stop(switching:switching);link=nil;connected=false;apps=[];status="已断开"
     }

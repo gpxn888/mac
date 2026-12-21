@@ -23,7 +23,7 @@ struct WatchPanel:View {
                 .foregroundStyle(desk.signals[w.id]?.pending==true ? Color.orange:Color.secondary)
             HStack{
                 if desk.activity(w) != nil{
-                    Label("实时活动已开启",systemImage:"iphone.gen3")
+                    Label(desk.liveRoutes.contains(w.id) ? "灵动岛 · 已登记后台推送":"灵动岛 · 本地更新",systemImage:"iphone.gen3")
                 }else{
                     VStack(alignment:.leading){
                         Button("开启灵动岛"){desk.requestLive(w)}
@@ -68,7 +68,7 @@ struct WatchPanel:View {
                         if !ActivityAuthorizationInfo().areActivitiesEnabled{
                             Button("打开系统设置"){if let url=URL(string:UIApplication.openSettingsURLString){openURL(url)}}
                         }
-                        Text("确认、授权和任务完成分别提醒。点提醒回到原窗口，由你决定是否批准。网页推送不会更新后台灵动岛。")
+                        Text("确认、授权和任务完成分别提醒。点提醒回到原窗口，由你决定是否批准。本地更新需要掌桌保持运行和连接。锁屏后持续更新需配置 Apple 实时活动推送。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }

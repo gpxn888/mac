@@ -52,9 +52,14 @@ struct WatchActions:View{
             }compactLeading:{
                 HStack(spacing:3){Image(systemName:"macwindow");Text(String(c.attributes.name.prefix(4))).font(.caption2)}.foregroundStyle(.mint)
             }compactTrailing:{
-                if c.state.pending{Image(systemName:"bell.badge.fill").foregroundStyle(.orange)}
+                if c.state.pending{
+                    let done=c.state.state=="已完成"
+                    let question=c.state.state=="需要回答"
+                    Label(done ? "完成":question ? "回答":"确认",systemImage:done ? "checkmark.circle.fill":question ? "questionmark.circle.fill":"exclamationmark.circle.fill")
+                        .font(.caption2.bold()).foregroundStyle(done ? Color.mint:Color.orange)
+                }
                 else{Text(c.isStale ? "待更新":String(c.state.state.prefix(3))).font(.caption2).foregroundStyle(.mint)}
-            }minimal:{Image(systemName:c.state.pending ? "bell.fill":"macwindow").foregroundStyle(c.state.pending ? .orange:.mint)}
+            }minimal:{Image(systemName:c.state.pending ? (c.state.state=="已完成" ? "checkmark.circle.fill":c.state.state=="需要回答" ? "questionmark.circle.fill":"exclamationmark.circle.fill"):"macwindow").foregroundStyle(c.state.pending ? .orange:.mint)}
             .widgetURL(windowURL(c)).keylineTint(.mint)
         }
     }

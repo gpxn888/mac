@@ -1,8 +1,8 @@
 # mac · 掌桌 PalmDesk
 
-[iPhone / iPad 个人签名与配对](ios/README.md) · [下载 iOS 预览包](https://github.com/gpxn888/mac/releases/download/v0.41-ios-preview/PalmDesk.ipa)
+[iPhone / iPad 个人签名与配对](ios/README.md) · [下载 iOS 预览包](https://github.com/gpxn888/mac/releases/download/v0.42-ios-preview/PalmDesk.ipa)
 
-0.41 修复灵动岛扩展启动崩溃，区分录屏故障和任务授权提醒。仅更新手机端时，请保留已授权的 Mac 应用。
+0.42 优先使用灵动岛显示任务状态，旧网页绑定默认静音。请同时更新 Mac 和手机端。
 
 0.40 新增 Mac 菜单栏应用「掌桌」，可查看服务状态、授权、USB、关注数量，配置登录启动。使用原有构建流程生成 bridge、watcher、display、stream 和三个 palm-* 助手后，运行 `bash mac/build.sh "$PWD/掌桌.app"` 构建本机应用。把它移到应用程序目录再打开。依赖 Xcode 命令行工具。默认本地临时签名，重建后可能要重新授权。可用 PALM_SIGN_IDENTITY 指定已有签名身份。请避免同时启动旧版服务。
 
