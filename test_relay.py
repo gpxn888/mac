@@ -34,6 +34,17 @@ class RelayTests(unittest.TestCase):
         self.pair.path.write_text('{')
         self.assertFalse(self.pair.valid(grant))
 
+    def test_relay_helper_expires_even_with_udp_traffic(self):
+        from stun_binding import serve
+        with patch('stun_binding.socket.socket') as factory, patch('stun_binding.select.select') as poll, \
+             patch('stun_binding.os.read',return_value=b'.'), patch('stun_binding.time.monotonic',side_effect=[0,1,10,11,12,56]):
+            sock=factory.return_value
+            sock.recvfrom.return_value=(b'',('127.0.0.1',0))
+            poll.side_effect=[([0],[],[]),([sock],[],[])]
+            serve()
+            self.assertEqual(poll.call_count,2)
+            self.assertEqual(poll.call_args.args[-1],44)
+
     def test_forward_only_to_tls_port(self):
         r = Relay('user@example.org', 34567)
         self.assertEqual(r.host, 'example.org')

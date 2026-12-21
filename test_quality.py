@@ -55,6 +55,15 @@ class PreparedStreamTests(unittest.TestCase):
         self.host.prepare(self.target,self.request)
         self.pending=self.host.pending[2]
 
+    def test_failed_prepared_encoder_falls_back_temporarily(self):
+        from unittest.mock import patch
+        self.pending.poll=lambda:9
+        with patch('live_host.time.monotonic',return_value=100):
+            self.host.serve(self.http,self.request,lambda:self.target)
+            self.assertIn('--software',self.host.spawn.call_args.args[0])
+        with patch('live_host.time.monotonic',return_value=161):
+            self.assertNotIn('--software',self.host.stream_args(self.target,self.request))
+
     def test_adopt_exact_stream(self):
         self.host.serve(self.http,self.request,lambda:self.target)
         self.assertEqual(self.host.spawn.call_count,1)

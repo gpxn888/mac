@@ -35,6 +35,12 @@ def fit_extension(frame,size,ratio):
 
 
 class LiveHost:
+    software_until=0
+
+    def encoder_result(self,args,status):
+        if status==9 and '--software' not in args:
+            self.software_until=time.monotonic()+60
+
     minimum=950000
     def __init__(self,lock):
         self.lock=lock
@@ -250,6 +256,7 @@ class LiveHost:
         limits=limits_for(q)
         adaptive=q.get('profile') in ('direct','remote') and q.get('adaptive') is True
         args=['./stream',str(d['pid']),str(d['window']),*map(str,limits)]
+        if time.monotonic()<self.software_until:args.append('--software')
         if d['pid'] and q.get('originalUI') is True:
             args.append('--app-ui')
         if not d['pid'] and q.get('originalUI') is True and q.get('audio') is True:
@@ -277,6 +284,9 @@ class LiveHost:
             if not d or not self.stamp or self.stamp!=d.get('stamp') or self.stamp!=q.get('stamp'):
                 return h.reply({},409)
             args=self.stream_args(d,q)
+            if self.pending and self.pending[0]==args and self.pending[2].poll()==9:
+                self.encoder_result(args,9)
+                args=self.stream_args(d,q)
             if self.pending and self.pending[0]==args and time.monotonic()<=self.pending[1] and self.pending[2].poll() is None:
                 _,_,p=self.pending
                 self.pending=None
@@ -302,8 +312,9 @@ class LiveHost:
         except OSError:pass
         finally:
             p.terminate()
-            p.wait()
+            status=p.wait()
             p.stdout.close()
             if p.stdin:p.stdin.close()
             with self.lock:
+                self.encoder_result(args,status)
                 if self.producer is p:self.producer=None

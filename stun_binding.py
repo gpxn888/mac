@@ -21,13 +21,26 @@ def serve():
     try:
         sock.bind(('', 18996))
     except OSError:
-        os.read(0, 1)
-        return
+        sock.close()
+        sock = None
+    # A broken network path may leave the SSH session open long after the
+    # original Mac disappeared. UDP traffic must never extend this lease.
+    inputs = [0, sock] if sock else [0]
+    expires = time.monotonic()+45
     deadline = 0
     while True:
-        readable = select.select([0, sock], [], [])[0]
-        if 0 in readable:
+        remaining = expires-time.monotonic()
+        if remaining <= 0:
             return
+        readable = select.select(inputs, [], [], remaining)[0]
+        if not readable:
+            return
+        if 0 in readable:
+            if not os.read(0, 128):
+                return
+            expires = time.monotonic()+45
+        if sock not in readable:
+            continue
         packet, address = sock.recvfrom(512)
         now = time.monotonic()
         if now >= deadline:

@@ -72,6 +72,7 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
  var stream:SCStream?
  let queue=DispatchQueue(label:"screen")
  var latest:CVPixelBuffer?
+ var firstVideo=true
  var serial=0
  var rateLimit=0
  var previous:Double=0
@@ -105,23 +106,23 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
   cfg.pixelFormat=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
   cfg.minimumFrameInterval=CMTime(value:1,timescale:Int32(fps))
   cfg.queueDepth=3;cfg.showsCursor=false;cfg.ignoreShadowsSingleWindow=true
-  let normal=[kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder:true]
-  var realtime=normal
-  if #available(macOS 12.0,*){realtime[kVTVideoEncoderSpecification_EnableLowLatencyRateControl]=true}
+  // Low-latency rate control can create successfully but fail every frame
+  // with -12912/-12915. Use the real-time session properties below instead.
+  let hardware = !CommandLine.arguments.contains("--software")
+  let spec=[kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder:hardware]
   let codecs = wantsHEVC ? [kCMVideoCodecType_HEVC,kCMVideoCodecType_H264]:[kCMVideoCodecType_H264]
   var hevc=false
-  codecsLoop: for codec in codecs{
-  for spec in [realtime,normal]{
+  for codec in codecs{
   if VTCompressionSessionCreate(allocator:nil,width:Int32(cfg.width),height:Int32(cfg.height),codecType:codec,encoderSpecification:spec as CFDictionary,imageBufferAttributes:nil,compressedDataAllocator:nil,outputCallback:{_,_,status,_,sample in
+   if status==kVTVideoEncoderMalfunctionErr || status==kVTVideoEncoderNotAvailableNowErr{exit(9)}
    if status==noErr,let sample=sample{packet(sample)}
-  },refcon:nil,compressionSessionOut:&encoder)==noErr{hevc=codec==kCMVideoCodecType_HEVC;break codecsLoop}
+  },refcon:nil,compressionSessionOut:&encoder)==noErr{hevc=codec==kCMVideoCodecType_HEVC;break}
   }
-  }
-  guard let enc=encoder else{exit(5)}
+  guard let enc=encoder else{exit(hardware ? 9:5)}
   let props:[CFString:Any]=[kVTCompressionPropertyKey_RealTime:true,kVTCompressionPropertyKey_AllowFrameReordering:false,kVTCompressionPropertyKey_ExpectedFrameRate:fps,kVTCompressionPropertyKey_MaxKeyFrameInterval:fps,kVTCompressionPropertyKey_AverageBitRate:rate]
   VTSessionSetProperties(enc,propertyDictionary:props as CFDictionary)
   VTSessionSetProperty(enc,key:kVTCompressionPropertyKey_MaxFrameDelayCount,value:1 as NSNumber)
-  VTCompressionSessionPrepareToEncodeFrames(enc)
+  guard VTCompressionSessionPrepareToEncodeFrames(enc)==noErr else{exit(9)}
   rateLimit=rate
   FileHandle.standardOutput.write(word(cfg.width+(hevc ? 65536:0))+word(cfg.height+(adaptive ? 65536:0)))
   if adaptive{
@@ -164,7 +165,14 @@ final class Encoder:NSObject,SCStreamOutput,SCStreamDelegate{
    if seconds-previous < 0.97/limit{return}
    previous=seconds;lastPTS=s.presentationTimeStamp
   }
-  VTCompressionSessionEncodeFrame(enc,imageBuffer:image,presentationTimeStamp:s.presentationTimeStamp,duration:.invalid,frameProperties:nil,sourceFrameRefcon:nil,infoFlagsOut:nil)
+  let result=VTCompressionSessionEncodeFrame(enc,imageBuffer:image,presentationTimeStamp:s.presentationTimeStamp,duration:.invalid,frameProperties:nil,sourceFrameRefcon:nil,infoFlagsOut:nil)
+  if result==kVTVideoEncoderMalfunctionErr || result==kVTVideoEncoderNotAvailableNowErr{exit(9)}
+  // A static window may produce exactly one sample. Flush that first frame
+  // so the encoder cannot wait for a second frame before delivering it.
+  if firstVideo && result==noErr{
+   firstVideo=false
+   if VTCompressionSessionCompleteFrames(enc,untilPresentationTimeStamp:.invalid) != noErr{exit(9)}
+  }
  }
 }
 _ = NSApplication.shared

@@ -73,7 +73,13 @@ class Relay:
                 with subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL) as proc:
                     while proc.poll() is None:
-                        if self.stop.wait(1):
+                        try:
+                            proc.stdin.write(b'.')
+                            proc.stdin.flush()
+                        except OSError:
+                            proc.terminate()
+                            break
+                        if self.stop.wait(10):
                             proc.terminate()
                             try:
                                 proc.wait(timeout=3)
@@ -86,7 +92,7 @@ class Relay:
                 delay = 2
             print('异地隧道断开，稍后重连', flush=True)
             self.stop.wait(delay)
-            delay = min(60, delay*2)
+            delay = min(20, delay*2)
 
     def close(self):
         self.stop.set()
