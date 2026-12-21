@@ -6,6 +6,13 @@ from ios_pair import IOSPair
 from ios_push import Push, update, payload
 
 class PushTests(unittest.TestCase):
+    def test_capture_failure_is_not_an_approval(self):
+        for extra in [dict(state="permission"),dict(state="approval",promptID="screen-permission")]:
+            scan={"states":[dict(self.target,**extra)]}
+            self.assertFalse(update(scan,self.target,"busy")[1]["pending"])
+            scan["dialogs"]=[dict(self.target,title="Confirm")]
+            self.assertTrue(update(scan,self.target,"busy")[1]["pending"])
+
     target=dict(id='test.window',window=7,pid=9)
 
     def test_cage_completion_survives_unrelated_system_notice(self):

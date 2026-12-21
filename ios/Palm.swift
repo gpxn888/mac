@@ -62,7 +62,8 @@ struct Home:View{
         }
         .onChange(of:phase){state in
             if state == .background{d.suspendSession()}
-            if state == .active{unlocked=UIApplication.shared.isProtectedDataAvailable;if unlocked{d.resumeSession();d.returnToWatch()}}
+            if state == .active{unlocked=UIApplication.shared.isProtectedDataAvailable;if unlocked{d.resumeSession();d.returnToWatch()
+                for w in d.watches where d.islands[w.id]=="返回前台可开启"{d.requestLive(w)}}}
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)){_ in d.purgeFrames()}
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.protectedDataWillBecomeUnavailableNotification)){_ in

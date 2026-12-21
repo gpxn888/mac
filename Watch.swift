@@ -161,9 +161,11 @@ final class TerminalSampler: @unchecked Sendable {
   let key="\(pid):\(win)"
   let now=ProcessInfo.processInfo.systemUptime
   lock.lock();defer{lock.unlock()}
-  samples=samples.filter{now-$0.value.0<max($0.value.1["promptID"] as? String=="screen-permission" ? 32:7,retention)}
+  samples=samples.filter{now-$0.value.0<max(7,retention)}
   let previous=samples[key]?.1 ?? terminalState([])
-  if let (when,_)=samples[key],now-when<(previous["promptID"] as? String=="screen-permission" ? 30:1.25){return previous}
+  // A capture failure is service health, never a pending task in Cage.
+  if previous["state"] as? String=="permission" && CGPreflightScreenCaptureAccess()==false{return previous}
+  if let (when,_)=samples[key],now-when<1.25{return previous}
   guard running.count<3,running.insert(key).inserted else{return previous}
   queue.async{
    autoreleasepool{
@@ -179,9 +181,8 @@ final class TerminalSampler: @unchecked Sendable {
       }
      }
     }catch{
-     if error is CaptureIssue || (error as NSError).code == SCStreamError.userDeclined.rawValue{
-      state=["terminal":true,"state":"approval","promptID":"screen-permission",
-             "preview":"掌桌无法读取终端状态，请在 Mac 检查屏幕录制权限并重启掌桌服务"]
+     if error is CaptureIssue || ((error as NSError).domain == SCStreamErrorDomain && (error as NSError).code == SCStreamError.userDeclined.rawValue){
+      state=["terminal":true,"state":"permission","preview":"掌桌暂时无法读取窗口，请检查 Mac 端的采集状态"]
      }
     }
     self.lock.lock();defer{self.lock.unlock()}

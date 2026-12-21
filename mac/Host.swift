@@ -22,7 +22,7 @@ import ApplicationServices
         panel.contentView=NSHostingView(rootView:Dashboard(m:self));panel.center()
         let login=CommandLine.arguments.contains("--login")
         if !login{show()}
-        check(!login)
+        check()
         refresh()
         timer=Timer.scheduledTimer(withTimeInterval:4,repeats:true){[weak self] _ in Task{@MainActor in self?.refresh()}}
         start()
@@ -30,17 +30,20 @@ import ApplicationServices
     func applicationWillTerminate(_ notification:Notification){if service?.isRunning==true{let stop=task(["hostctl.py","stop"]);try? stop.run();stop.waitUntilExit();if service?.isRunning==true{service?.terminate()}}}
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{show();return true}
     @objc func show(){NSApp.activate(ignoringOtherApps:true);panel.makeKeyAndOrderFront(nil);refresh()}
+    private var checkingScreen=false
     func check(_ ask:Bool=false){
+        guard !checkingScreen else{return}
         access=AXIsProcessTrusted()
         if !CGPreflightScreenCaptureAccess(){
             capture=false;screen="需要授权"
             if ask{_ = CGRequestScreenCaptureAccess()}
             return
         }
+        checkingScreen=true
         SCShareableContent.getExcludingDesktopWindows(true,onScreenWindowsOnly:true){ content,error in
             let ok=content != nil
             let code=(error as NSError?)?.code ?? 0
-            Task{@MainActor in self.capture=ok;self.screen=ok ? "可以采集":"采集失败（\(code)）"}
+            Task{@MainActor in self.checkingScreen=false;self.capture=ok;self.screen=ok ? "可以采集":"采集失败（\(code)）"}
         }
     }
     func permission(_ ax:Bool){

@@ -18,6 +18,7 @@ def update(scan, target, previous):
     dialog = next((d for d in scan.get('dialogs', []) if
                    d.get('pid')==target['pid'] and d.get('window',target['window'])==target['window']), None)
     kind = state.get('state','unknown')
+    if state.get('promptID')=='screen-permission':kind='permission'
     if kind=='idle' and not state.get('terminal') and previous in ('busy','done'):
         kind='done'
     text = state.get('preview') or ''

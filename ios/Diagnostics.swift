@@ -23,6 +23,18 @@ enum DeviceCheck {
                 sample=try WindowLive.request(attributes:attrs,content:ActivityContent(state:content,staleDate:nil),pushType:nil)
             }catch{log("activityError=\(String(describing:error).prefix(110))")}
         }
+        if CommandLine.arguments.contains("PalmDeskIsland"){
+            defer{log("done")}
+            guard let sample else{log("no sample");return}
+            for label in ["进行中","需要回答","已完成"]{
+                let state=WindowAttributes.ContentState(state:label,preview:"掌桌实时活动自检",pending:label != "进行中")
+                await sample.update(ActivityContent(state:state,staleDate:nil))
+                try? await Task.sleep(nanoseconds:3_000_000_000)
+                log("island "+label+" active=\(sample.activityState == .active) updated=\(sample.content.state == state)")
+            }
+            await sample.end(nil,dismissalPolicy:.immediate)
+            return
+        }
         if let pair=d.saved{
             if CommandLine.arguments.contains("PalmDeskRoutes"){
                 defer{log("done")}

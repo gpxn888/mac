@@ -15,7 +15,11 @@ cat ThirdParty/Guacamole/NOTICE ThirdParty/Guacamole/LICENSE >> "$app/NOTICES.tx
 swift=(xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O -target "$arch" -sdk "$sdk")
 ext="$app/PlugIns/PalmIsland.appex"
 mkdir -p "$ext"
-"${swift[@]}" -application-extension Island/Island.swift Attributes.swift -o "$ext/PalmIsland"
+# Use the system extension entry while retaining the Swift WidgetKit main symbol.
+"${swift[@]}" -application-extension -Xlinker -e -Xlinker _NSExtensionMain -Xlinker -u -Xlinker _main Island/Island.swift Attributes.swift -o "$ext/PalmIsland"
+nm "$ext/PalmIsland" > "$out/island-symbols"
+grep -q ' U _NSExtensionMain$' "$out/island-symbols"
+grep -q ' T _main$' "$out/island-symbols"
 cp Island/Info.plist "$ext/"
 codesign -s - --timestamp=none "$ext"
 "${swift[@]}" -import-objc-header "$out/palmrtc.h" *.swift "$out/palmrtc.a" -framework SystemConfiguration -framework Security -o "$app/PalmDesk"

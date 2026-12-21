@@ -25,7 +25,12 @@ struct WatchPanel:View {
                 if desk.activity(w) != nil{
                     Label("实时活动已开启",systemImage:"iphone.gen3")
                 }else{
-                    Button("开启灵动岛"){desk.requestLive(w)}
+                    VStack(alignment:.leading){
+                        Button("开启灵动岛"){desk.requestLive(w)}
+                        if let reason=desk.islands[w.id],reason != "实时活动已开启"{
+                            Text(reason).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 Spacer()
                 Button("取消关注",role:.destructive){Task{await desk.endWatch(w.id)}}

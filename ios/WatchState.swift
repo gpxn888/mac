@@ -18,9 +18,9 @@ struct WatchedWindow:Codable,Identifiable {
 struct WatchSignal {
     var kind="unknown",event=""
     var status:String{
-        ["permission":"请检查 Mac 屏幕录制权限","approval":"等待授权或确认","question":"需要回答","done":"已完成","busy":"进行中","idle":"等待中"][kind] ?? "等待窗口状态"
+        ["permission":"暂停读取窗口 · 请检查 Mac 掌桌的采集状态","approval":"等待授权或确认","question":"需要回答","done":"已完成","busy":"进行中","idle":"等待中"][kind] ?? "等待窗口状态"
     }
-    var pending:Bool{["permission","approval","question","done"].contains(kind)}
+    var pending:Bool{["approval","question","done"].contains(kind)}
     mutating func receive(_ row:[String:Any])->Bool{
         guard var next=row["state"] as? String,next != "unknown" else{return false}
         if next=="approval",row["promptID"] as? String=="screen-permission"{next="permission"}

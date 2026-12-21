@@ -228,7 +228,7 @@ extension Desk {
                 }
             }
             guard let a=activity(w),row["state"] as? String != "unknown" else{continue}
-            let summary=String((row["preview"] as? String ?? "").prefix(280))
+            let summary=signal.kind=="permission" ? "监测暂时不可用":String((row["preview"] as? String ?? "").prefix(280))
             var state=WindowAttributes.ContentState(state:signal.status,preview:summary.isEmpty ? w.name:summary,pending:signal.pending)
             if UserDefaults.standard.string(forKey:"watchRead."+w.id)==state.fingerprint{
                 state.state="已阅";state.pending=false
