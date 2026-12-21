@@ -31,5 +31,6 @@ done
 iconutil --convert icns "$icons" -o "$res/Palm.icns"
 cp mac/hostctl.py login_service.py server.py cable.py connection_health.py ios_pair.py ios_push.py lan_listener.py live_host.py native_view.py peer_link.py popup_alerts.py relay.py stun_binding.py transfers.py web_push.py PairQR.swift phone.html viewer.css viewer.js "$res/host/"
 cp bridge watcher display stream palm-peer palm-push palm-webpush "$res/host/"
+bash peer/notices.sh mac > "$res/NOTICES.txt"
 codesign --force --sign "${PALM_SIGN_IDENTITY:--}" "$out"
 codesign --verify --strict "$out"

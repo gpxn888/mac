@@ -10,7 +10,7 @@ arch=arm64-apple-ios16.2
  export CC="$(xcrun --sdk iphoneos -f clang)" CGO_ENABLED=1 GOOS=ios GOARCH=arm64
  export CGO_CFLAGS="-isysroot $sdk -target $arch" CGO_LDFLAGS="-isysroot $sdk -target $arch"
  go build -tags palmios -trimpath -buildmode=c-archive -o "$out/palmrtc.a" .)
-bash ../peer/notices.sh > "$app/NOTICES.txt"
+bash ../peer/notices.sh ios > "$app/NOTICES.txt"
 cat ThirdParty/Guacamole/NOTICE ThirdParty/Guacamole/LICENSE >> "$app/NOTICES.txt"
 swift=(xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O -target "$arch" -sdk "$sdk")
 ext="$app/PlugIns/PalmIsland.appex"

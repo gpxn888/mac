@@ -8,7 +8,6 @@ package main
 import "C"
 import (
 	"encoding/json"
-	"github.com/pion/ice/v4"
 	rtc "github.com/pion/webrtc/v4"
 	"net"
 	"sync"
@@ -50,32 +49,16 @@ func PalmOffer(host *C.char) *C.char {
 	if err != nil {
 		return nil
 	}
-	var se rtc.SettingEngine
-	se.SetNetworkTypes([]rtc.NetworkType{rtc.NetworkTypeUDP4})
-	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
-	se.SetSTUNGatherTimeout(1800 * time.Millisecond)
-	se.SetICETimeouts(6*time.Second, 12*time.Second, 2*time.Second)
-	se.DetachDataChannels()
-	se.EnableDataChannelBlockWrite(true)
-	pc, err := rtc.NewAPI(rtc.WithSettingEngine(se)).NewPeerConnection(rtc.Configuration{
-		ICEServers: []rtc.ICEServer{{URLs: []string{"stun:" + ip.String() + ":18996"}}},
-	})
+	pc, err := newPeer(nil, ip.IP)
 	if err != nil {
 		return nil
 	}
 	mobile.pc = pc
-	hello, err := pc.CreateDataChannel("ready", nil)
+	mobile.ready, err = readyChannel(pc)
 	if err != nil {
 		closeMobile()
 		return nil
 	}
-	ready := make(chan struct{}, 1)
-	mobile.ready = ready
-	hello.OnOpen(func() {
-		if _, err := hello.Detach(); err == nil {
-			ready <- struct{}{}
-		}
-	})
 	offer, err := pc.CreateOffer(nil)
 	complete := rtc.GatheringCompletePromise(pc)
 	if err != nil || pc.SetLocalDescription(offer) != nil {

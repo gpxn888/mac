@@ -79,11 +79,10 @@ func attach(dc *rtc.DataChannel, tcp net.Conn, port int) {
 		go func() { copyBlocks(rw, tcp); closeBoth() }()
 	})
 }
-func main() {
-	in := json.NewDecoder(os.Stdin)
-	out := json.NewEncoder(os.Stdout)
-	var opts settings
-	check(in.Decode(&opts))
+
+// Keep ICE deadlines and data-channel backpressure identical on all clients.
+// Process lifecycle and interface selection stay with the caller.
+func newPeer(address, stun net.IP) (*rtc.PeerConnection, error) {
 	var se rtc.SettingEngine
 	se.SetNetworkTypes([]rtc.NetworkType{rtc.NetworkTypeUDP4})
 	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
@@ -91,21 +90,43 @@ func main() {
 	se.SetICETimeouts(6*time.Second, 12*time.Second, 2*time.Second)
 	se.DetachDataChannels()
 	se.EnableDataChannelBlockWrite(true)
-	if ip := net.ParseIP(opts.Address).To4(); ip != nil {
+	if ip := address.To4(); ip != nil {
 		se.SetNet(mobileNet{&stdnet.Net{}, ip})
 	}
 	cfg := rtc.Configuration{}
-	if ip := net.ParseIP(opts.Stun).To4(); ip != nil {
+	if ip := stun.To4(); ip != nil {
 		cfg.ICEServers = []rtc.ICEServer{{URLs: []string{"stun:" + ip.String() + ":18996"}}}
 	}
-	pc, err := rtc.NewAPI(rtc.WithSettingEngine(se)).NewPeerConnection(cfg)
+	return rtc.NewAPI(rtc.WithSettingEngine(se)).NewPeerConnection(cfg)
+}
+
+func readyChannel(pc *rtc.PeerConnection) (chan struct{}, error) {
+	hello, err := pc.CreateDataChannel("ready", nil)
+	if err != nil {
+		return nil, err
+	}
+	ready := make(chan struct{}, 1)
+	hello.OnOpen(func() {
+		if _, err := hello.Detach(); err == nil {
+			ready <- struct{}{}
+		}
+	})
+	return ready, nil
+}
+
+func main() {
+	in := json.NewDecoder(os.Stdin)
+	out := json.NewEncoder(os.Stdout)
+	var opts settings
+	check(in.Decode(&opts))
+	pc, err := newPeer(net.ParseIP(opts.Address), net.ParseIP(opts.Stun))
 	check(err)
 	pc.OnConnectionStateChange(func(s rtc.PeerConnectionState) {
 		if s == rtc.PeerConnectionStateFailed || s == rtc.PeerConnectionStateClosed {
 			os.Exit(0)
 		}
 	})
-	ready := make(chan struct{}, 1)
+	var ready chan struct{}
 	var desc rtc.SessionDescription
 	if opts.Offer != nil {
 		pc.OnDataChannel(func(d *rtc.DataChannel) {
@@ -118,10 +139,8 @@ func main() {
 		check(pc.SetRemoteDescription(*opts.Offer))
 		desc, err = pc.CreateAnswer(nil)
 	} else {
-		var hello *rtc.DataChannel
-		hello, err = pc.CreateDataChannel("ready", nil)
+		ready, err = readyChannel(pc)
 		check(err)
-		hello.OnOpen(func() { hello.Detach(); ready <- struct{}{} })
 		desc, err = pc.CreateOffer(nil)
 	}
 	check(err)

@@ -41,4 +41,8 @@ if CommandLine.arguments.contains("--input"){
   fflush(stdout)
  }
 }
+// Move only the fixture when an accessibility overlay owns the default test points.
+if ProcessInfo.processInfo.environment["PALM_MAP_RIGHT"]=="1",let frame=NSScreen.main?.visibleFrame,frame.width>=880 {
+ w.setFrameOrigin(NSPoint(x:frame.maxX-840,y:w.frame.minY))
+}
 w.makeKeyAndOrderFront(nil);app.activate(ignoringOtherApps:true);app.run()
