@@ -2,7 +2,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out="${1:?provide a new .app path}"
+[[ $# == 1 || ( $# == 2 && "$2" == --test-only ) ]]
 [[ "$out" == *.app && ! -e "$out" ]]
+destination="$out"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+out="$stage/掌桌.app"
 base="$out/Contents"
 res="$base/Resources"
 mkdir -p "$base/MacOS" "$res/host"
@@ -35,3 +40,10 @@ cp bridge watcher display stream palm-peer palm-push palm-webpush "$res/host/"
 bash peer/notices.sh mac > "$res/NOTICES.txt"
 codesign --force --sign "${PALM_SIGN_IDENTITY:--}" "$out"
 codesign --verify --strict "$out"
+if [[ ${2:-} == --test-only ]]; then
+    echo '仅供隔离测试，未检查授权兼容性，请勿覆盖已安装的掌桌。' >&2
+else
+    bash mac/check-update.sh "$out"
+fi
+[[ ! -e "$destination" && ! -L "$destination" ]]
+mv "$out" "$destination"
