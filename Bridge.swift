@@ -806,12 +806,14 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  copySource=nil
  let secureKeyboard=q["secureKeyboard"] as? Bool==true && q["originalUI"] as? Bool==true && q["native"] as? Bool==true
  var secureCommit=false
+ var validatedEditor:AX?
  if let key=q["focus"] as? String{
   let ax=AXUIElementCreateApplication(pid)
   guard let focus=inputFocus,focus.key==key,focus.pid==pid,focus.stamp==w.stamp,
    let f=get(ax,"AXFocusedUIElement"),CFEqual(f as CFTypeRef,focus.field),
    focus.secure ? secureEditor(focus.field) : allowsInput(focus.field,focus.manual)
    else{return fail("输入位置已改变，请重新点选")}
+  validatedEditor=focus.field
   if focus.secure{
    guard ["type","delete","enter"].contains(kind),q["originalUI"] as? Bool==true else{return fail("密码框仅允许键盘输入")}
    secureCommit=true
@@ -868,11 +870,15 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  }
  if kind=="type" || kind=="delete"{
  let ax=AXUIElementCreateApplication(pid)
- guard let item=get(ax,"AXFocusedUIElement"),CFGetTypeID(item as CFTypeRef)==AXUIElementGetTypeID() else{return fail("请先点击窗口内的输入框")}
- let field=item as! AX
- if secureCommit{
-  guard let focus=inputFocus,CFEqual(field,focus.field),secureEditor(field) else{return fail("密码框焦点已改变")}
- }else if !allowsInput(field,q["focus"] != nil && inputFocus?.manual==true){return fail("请先点击输入框")}
+ // The token check just verified the exact editor and its role. Keep the
+ // final window and focus checks before dispatch, without repeating AX IPC.
+ let field:AX
+ if let validatedEditor{field=validatedEditor}
+ else{
+  guard let item=get(ax,"AXFocusedUIElement"),CFGetTypeID(item as CFTypeRef)==AXUIElementGetTypeID(),
+        allowsInput(item as! AX,false) else{return fail("请先点击输入框")}
+  field=item as! AX
+ }
  let text=q["text"] as? String ?? ""
  guard kind=="delete" || (!text.isEmpty && text.utf16.count<=1500 && !text.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)})) else{return fail("请输入 1500 字符以内的单行文字")}
  guard let win=get(ax,"AXFocusedWindow"),CFGetTypeID(win as CFTypeRef)==AXUIElementGetTypeID(),
@@ -920,6 +926,7 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  }
  guard let start=point(q) else{return fail("坐标超出窗口")}
  var destination=w.number
+ var hitControl=false
  let originalUI=q["originalUI"] as? Bool==true
  func hit(_ pt:CGPoint)->Bool{
  if desktop{return w.rect.contains(pt)}
@@ -935,7 +942,12 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  var item:AX?,owner:pid_t=0
  if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(pt.x),Float(pt.y),&item) == .success,let item=item{
  AXUIElementGetPid(item,&owner)
- if owner==pid{return true}
+ if owner==pid{
+  if q["detectEditor"] as? Bool==true && (kind=="tap" || kind=="double"){
+   hitControl=["AXButton","AXCheckBox","AXRadioButton","AXMenuItem","AXLink","AXPopUpButton","AXTab"].contains(role(item))
+  }
+  return true
+ }
  // AppKit file pickers have a system AX service inside the host's CG window.
  return originalUI && NSRunningApplication(processIdentifier:owner)?.bundleIdentifier?.lowercased()=="com.apple.appkit.xpc.openandsavepanelservice"
  }
@@ -1008,11 +1020,15 @@ func interact(_ a:NSRunningApplication,_ w:AppWindow,_ q:Row,nativePoint:Bool=fa
  mouse(right ? .rightMouseUp:.leftMouseUp,end)
  if kind=="double"{usleep(60000);mouse(.leftMouseDown,start,2);mouse(.leftMouseUp,start,2)}
  if q["detectEditor"] as? Bool==true && (kind=="tap" || kind=="double"){
-  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.065))
+  // Direct control hits should not block subsequent scrolling while waiting
+  // for an editor. Unknown web views retain the full focus settling window.
+  if hitControl{inputFocus=nil;return [:]}
+  let deadline=Date(timeIntervalSinceNow:0.175)
+  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.022))
   let editorPID=desktop ? (ws.frontmostApplication?.processIdentifier ?? pid):pid
   let first=armEditor(editorPID,w,start,desktop,original:originalUI,secureKeyboard:secureKeyboard)
   if !first.isEmpty{return first}
-  RunLoop.current.run(until:Date(timeIntervalSinceNow:0.11))
+  RunLoop.current.run(until:deadline)
   return armEditor(editorPID,w,start,desktop,original:originalUI,secureKeyboard:secureKeyboard)
  }
  }

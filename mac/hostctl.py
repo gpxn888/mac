@@ -12,6 +12,13 @@ def control(command):
         s.sendall(command)
         return s.recv(65536)
 
+def starts_this_app():
+    try:
+        args=plistlib.loads(PLIST.read_bytes()).get("ProgramArguments",[])
+        return str(Path(__file__).resolve().parents[3]) in args
+    except (OSError,ValueError,plistlib.InvalidFileException):
+        return False
+
 def status():
     log=control(b'diag')
     rows=json.loads(log) if log else []
@@ -23,7 +30,7 @@ def status():
     if any(r.get('stage')=='monitoring' for r in rows):
         snapshot=next((r for r in rows if r.get('stage')=='monitoring'),{})
         detail+='\n关注 '+str(snapshot.get('count',0))+' 个窗口   ·   '+('网页弹窗提醒已开' if snapshot.get('web') else '网页弹窗提醒已关')
-    print(json.dumps(dict(online=log is not None,login=PLIST.exists(),detail=detail)))
+    print(json.dumps(dict(online=log is not None,login=starts_this_app(),detail=detail)))
 
 def launch(enable):
     if not enable:

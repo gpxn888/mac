@@ -26,6 +26,12 @@ with tempfile.TemporaryDirectory() as tmp:
    if password.stringValue=="Test42"{try? "ok".write(toFile:fixture+".window.secure",atomically:true,encoding:.utf8)}
   }
  }''').replace('print(value=="掌桌 Test" ? "inserted" : value=="掌桌 Tes" ? "deleted" : "unexpected")','print("length",value.count,value=="Hello" ? "match":"")'))
+    if '--timing' in sys.argv:
+        src.write_text(src.read_text().replace('w.makeKeyAndOrderFront(nil)', """
+let button=NSButton(title:"Test",target:nil,action:nil)
+button.frame=NSRect(x:320,y:130,width:160,height:45)
+w.contentView!.addSubview(button)
+w.makeKeyAndOrderFront(nil)"""))
     if os.getenv('PALM_TEST_BOARD'):
         src.write_text(src.read_text().replace('[.borderless,.resizable]', '[.borderless,.resizable,.miniaturizable]').replace('w.makeKeyAndOrderFront(nil)','''
 let testBoard=NSPasteboard(name:NSPasteboard.Name(ProcessInfo.processInfo.environment["PALM_TEST_BOARD"]!))
@@ -70,6 +76,29 @@ w.makeKeyAndOrderFront(nil)'''))
             def send(kind,**kw):
                 stamp=call('live',id=bid)['stamp']
                 return call('touch',id=bid,kind=kind,stamp=stamp,**kw)
+            if '--timing' in sys.argv:
+                import statistics
+                times={}
+                def measure(name,kind,**args):
+                    stamp=call('live',id=bid)['stamp']
+                    start=time.monotonic()
+                    result=call('touch',id=bid,stamp=stamp,kind=kind,originalUI=True,**args)
+                    times.setdefault(name,[]).append((time.monotonic()-start)*1000)
+                    assert 'error' not in result,result.get('error')
+                    return result
+                for i in range(8):
+                    assert not measure('button','tap',x=.5,y=.30,detectEditor=True).get('editable')
+                    f=measure('field','tap',x=.25,y=.11,detectEditor=True)
+                    assert f.get('editable')
+                    measure('text','type',text='中🙂',keyEvents=True,focus=f['focus'])
+                    measure('scroll','scroll',x=.7,y=.4,dy=40 if i%2 else -40)
+                time.sleep(.12)
+                assert not send('selectAll',focus=f['focus'])
+                time.sleep(.10)
+                assert send('copy')['clipboard']=='中🙂'*8
+                for name,values in times.items():
+                    print(name,'median ms',round(statistics.median(values),1))
+                sys.exit(0)
             f=send('tap',x=.25,y=.11,detectEditor=True)
             assert f.get('editable'),f.get('error')
             for part in ['Hello','掌桌','🙂']:

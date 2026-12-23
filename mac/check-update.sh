@@ -2,10 +2,15 @@
 # Run before stopping the service, including for prebuilt archives.
 set -euo pipefail
 candidate=${1:?provide the candidate app}
-installed=${2:-/Applications/掌桌.app}
+identifier=$(/usr/bin/plutil -extract CFBundleIdentifier raw "$candidate/Contents/Info.plist")
+case "$identifier" in
+    local.palmdesk.host) installed=${2:-/Applications/掌桌.app} ;;
+    local.palmdesk.interactive) installed=${2:-/Applications/掌桌低延迟.app} ;;
+    *) exit 1 ;;
+esac
 verify_palm_app() {
     /usr/bin/codesign --verify --strict "$1"
-    [[ $(/usr/bin/plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist") == local.palmdesk.host ]]
+    [[ $(/usr/bin/plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist") == "$identifier" ]]
 }
 verify_palm_app "$candidate"
 if [[ ! -e "$installed" && ! -L "$installed" ]]; then exit 0; fi

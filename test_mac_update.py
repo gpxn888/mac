@@ -40,3 +40,23 @@ class UpdateGuard(unittest.TestCase):
             self.assertFalse(allowed())
             subprocess.run(sign, check=True, capture_output=True)
             self.assertFalse(allowed())
+
+    def test_interactive_build_cannot_replace_standard_app(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = pathlib.Path(root)
+            installed = root / "Standard.app"
+            candidate = root / "Interactive.app"
+            for app, suffix in [(installed,"host"),(candidate,"interactive")]:
+                contents = app / "Contents"
+                (contents / "MacOS").mkdir(parents=True)
+                (contents / "Info.plist").write_bytes(plistlib.dumps({
+                    "CFBundleExecutable":"Fixture",
+                    "CFBundleIdentifier":"local.palmdesk."+suffix,
+                    "CFBundlePackageType":"APPL",
+                }))
+                subprocess.run(["swiftc","-","-o",contents/"MacOS/Fixture"],
+                               input=b'print("fixture")',check=True)
+                subprocess.run(["codesign","--force","--sign","-",app],check=True,capture_output=True)
+            for target, expected in [(installed,False),(candidate,True),(root/"Missing.app",True)]:
+                check = subprocess.run(["bash","mac/check-update.sh",candidate,target],capture_output=True)
+                self.assertEqual(check.returncode == 0, expected)
