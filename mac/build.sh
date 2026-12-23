@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out="${1:?provide a new .app path}"
-[[ $# == 1 || ( $# == 2 && "$2" == --test-only ) ]]
+[[ $# == 1 || ( $# == 2 && ( "$2" == --test-only || "$2" == --stage-migration ) ) ]]
 [[ "$out" == *.app && ! -e "$out" ]]
 destination="$out"
 stage=$(mktemp -d)
@@ -45,7 +45,11 @@ codesign --verify --strict "$out"
 if [[ ${2:-} == --test-only ]]; then
     echo '仅供隔离测试，未检查授权兼容性，请勿覆盖已安装的掌桌。' >&2
 else
-    bash mac/check-update.sh "$out"
+    bash mac/check-update.sh "$out" || {
+        status=$?
+        [[ $status == 3 && ${2:-} == --stage-migration ]] || exit "$status"
+        echo '仅准备签名迁移包，尚未安装。切换前需单独确认并验证原版备份。' >&2
+    }
 fi
 [[ ! -e "$destination" && ! -L "$destination" ]]
 mv "$out" "$destination"

@@ -13,7 +13,8 @@ verify_palm_app "$installed"
 # For ad hoc signatures the implicit designated requirement is a cdhash.
 # Ask codesign to evaluate the requirement, including certificate constraints.
 requirement=$(/usr/bin/codesign -dr - "$installed" 2>&1 | sed -n 's/^#\{0,1\} *designated => //p')
-if [[ -z "$requirement" ]] || ! /usr/bin/codesign --verify --strict "-R=$requirement" "$candidate"; then
+[[ -n "$requirement" ]] || exit 1
+if ! /usr/bin/codesign --verify --strict "-R=$requirement" "$candidate"; then
     echo '更新包与已安装掌桌的签名不兼容，录屏和辅助功能授权可能失效。保留当前服务和应用。' >&2
-    exit 1
+    exit 3
 fi

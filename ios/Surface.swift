@@ -68,6 +68,12 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
     private var pinching=false
     private var dragGesture:UIPanGestureRecognizer?
     private var zoomGesture:UIPinchGestureRecognizer?
+    // Decline the double-tap recognizer before the first touch so that
+    // single taps do not wait for UIKit's second-tap deadline.
+    func gestureRecognizer(_ g:UIGestureRecognizer,shouldReceive touch:UITouch)->Bool{
+        guard let tap=g as? UITapGestureRecognizer,tap.numberOfTapsRequired==2 else{return true}
+        return usingPad || desk.doubleTapZoom
+    }
     func gestureRecognizer(_ g:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith other:UIGestureRecognizer)->Bool{
         (g===dragGesture && other===zoomGesture) || (g===zoomGesture && other===dragGesture)
     }
@@ -111,7 +117,7 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
         let long=UILongPressGestureRecognizer(target:self,action:#selector(hold))
         let single=UITapGestureRecognizer(target:self,action:#selector(tap))
         let double=UITapGestureRecognizer(target:self,action:#selector(magnify))
-        double.numberOfTapsRequired=2
+        double.numberOfTapsRequired=2;double.delegate=self
         addGestureRecognizer(double)
         single.require(toFail:double);single.require(toFail:long)
         let drag=UIPanGestureRecognizer(target:self,action:#selector(movePad))
@@ -165,7 +171,7 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
     }
     func scale(at p:CGPoint,to next:CGFloat){
         layoutIfNeeded();revealEditor=false
-        if desk.desktop && zoom==1 && next>1{desk.toast("单指拖动画面 · 双击恢复")}
+        if desk.desktop && zoom==1 && next>1{desk.toast(desk.doubleTapZoom ? "单指拖动画面 · 双击恢复":"单指拖动画面 · 双指捏合恢复")}
         let factor=next/zoom
         let old=desk.layer.frame
         shift=next==1 ? .zero:CGPoint(x:p.x+(old.midX-p.x)*factor-bounds.midX,

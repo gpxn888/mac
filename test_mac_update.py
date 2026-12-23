@@ -15,11 +15,11 @@ class UpdateGuard(unittest.TestCase):
             installed = pathlib.Path(root) / "Original.app"
             candidate = pathlib.Path(root) / "Candidate.app"
 
-            def allowed():
+            def status():
                 return subprocess.run(
                     ["bash", "mac/check-update.sh", candidate, installed],
                     capture_output=True,
-                ).returncode == 0
+                ).returncode
 
             contents = candidate / "Contents"
             (contents / "MacOS").mkdir(parents=True)
@@ -33,13 +33,13 @@ class UpdateGuard(unittest.TestCase):
                            input=b'print("fixture")', check=True)
             sign = ["codesign", "--force", "--sign", "-", candidate]
             subprocess.run(sign, check=True, capture_output=True)
-            self.assertTrue(allowed())
+            self.assertEqual(status(), 0)
             shutil.copytree(candidate, installed)
-            self.assertTrue(allowed())
+            self.assertEqual(status(), 0)
             (contents / "Resources/stream").write_bytes(b"update")
-            self.assertFalse(allowed())
+            self.assertNotIn(status(), (0, 3))
             subprocess.run(sign, check=True, capture_output=True)
-            self.assertFalse(allowed())
+            self.assertEqual(status(), 3)
 
     def test_other_bundle_identity_is_rejected_even_on_first_install(self):
         with tempfile.TemporaryDirectory() as root:

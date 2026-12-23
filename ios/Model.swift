@@ -91,6 +91,7 @@ struct AppItem:Identifiable {
     @Published var ready=false
     @Published var dimensions=""
     @Published var quality=Quality.auto
+    @Published var doubleTapZoom=UserDefaults.standard.bool(forKey:"doubleTapZoom")
     @Published var trackpad=UserDefaults.standard.object(forKey:"desktopPad") as? Bool ?? true
     @Published private(set) var notificationHD=false
     func setSessionQuality(_ fromNotification:Bool){

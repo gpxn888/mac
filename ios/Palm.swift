@@ -299,6 +299,13 @@ struct Home:View{
                 Label(d.desktop ? "返回应用":"返回首页",systemImage:"chevron.backward")
             }
             qualityMenu
+            if !d.desktop || !d.trackpad || d.zoom>1{
+                Button{
+                    d.doubleTapZoom.toggle()
+                    UserDefaults.standard.set(d.doubleTapZoom,forKey:"doubleTapZoom")
+                    d.toast(d.doubleTapZoom ? "双击缩放已开启":"单击立即响应 · 双指捏合缩放")
+                }label:{Label(d.doubleTapZoom ? "关闭双击缩放":"开启双击缩放",systemImage:"plus.magnifyingglass")}
+            }
             if d.desktop{
                 if d.desktopScreens.count>1{
                     Menu{
