@@ -41,7 +41,7 @@ class UpdateGuard(unittest.TestCase):
             subprocess.run(sign, check=True, capture_output=True)
             self.assertFalse(allowed())
 
-    def test_interactive_build_cannot_replace_standard_app(self):
+    def test_other_bundle_identity_is_rejected_even_on_first_install(self):
         with tempfile.TemporaryDirectory() as root:
             root = pathlib.Path(root)
             installed = root / "Standard.app"
@@ -57,6 +57,6 @@ class UpdateGuard(unittest.TestCase):
                 subprocess.run(["swiftc","-","-o",contents/"MacOS/Fixture"],
                                input=b'print("fixture")',check=True)
                 subprocess.run(["codesign","--force","--sign","-",app],check=True,capture_output=True)
-            for target, expected in [(installed,False),(candidate,True),(root/"Missing.app",True)]:
+            for target in [installed, candidate, root/"Missing.app"]:
                 check = subprocess.run(["bash","mac/check-update.sh",candidate,target],capture_output=True)
-                self.assertEqual(check.returncode == 0, expected)
+                self.assertNotEqual(check.returncode, 0)

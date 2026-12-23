@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out="${1:?provide a new .app path}"
-[[ $# == 1 || ( $# == 2 && ( "$2" == --test-only || "$2" == --interactive ) ) ]]
+[[ $# == 1 || ( $# == 2 && "$2" == --test-only ) ]]
 [[ "$out" == *.app && ! -e "$out" ]]
 destination="$out"
 stage=$(mktemp -d)
@@ -27,12 +27,6 @@ cat > "$base/Info.plist" <<'PLIST'
 <key>NSLocalNetworkUsageDescription</key><string>让已配对的 iPhone 连接本机。</string>
 </dict></plist>
 PLIST
-if [[ ${2:-} == --interactive ]]; then
-    [[ "$(basename "$destination")" == 掌桌低延迟.app ]]
-    plutil -replace CFBundleIdentifier -string local.palmdesk.interactive "$base/Info.plist"
-    plutil -replace CFBundleName -string 掌桌低延迟 "$base/Info.plist"
-    plutil -replace CFBundleDisplayName -string 掌桌低延迟 "$base/Info.plist"
-fi
 swiftc -parse-as-library mac/Host.swift -o "$base/MacOS/PalmDesk"
 icons="$(mktemp -d)/Palm.iconset"
 mkdir "$icons"
