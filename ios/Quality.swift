@@ -13,11 +13,21 @@ enum Quality:String,CaseIterable,Identifiable {
         case .retina:return "超清 · 2880"
         }
     }
+    // Resolve at the wire boundary so 0.45 hosts use the same preset for
+    // prepared and live frames. Keep the user's per-route selection intact.
+    func streamPreset(_ profile:String)->Quality{
+        guard self == .auto else{return self}
+        switch profile{
+        case "remote":return .high
+        case "direct":return .retina
+        default:return .auto
+        }
+    }
     // USB and LAN auto already provide the highest cap and higher local bitrate.
     func forNotification(_ profile:String)->Quality{
         switch self{
         case .retina,.high:return self
-        case .auto where profile=="lan" || profile=="usb":return .auto
+        case .auto:return streamPreset(profile)
         default:return .high
         }
     }

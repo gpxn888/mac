@@ -58,6 +58,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     }()
     var sound=false
     var quality:Quality = .auto
+    var streamQuality:String{quality.streamPreset(profile).rawValue}
     var stream:URLSessionDataTask?
     private var lastPacket:TimeInterval=0
     var receiving:Bool{stream != nil && ProcessInfo.processInfo.systemUptime-lastPacket<7}
@@ -187,7 +188,7 @@ final class Link:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         self.decoder=decoder;failed=onEnd
         decoder.sound=sound && id=="@desktop"
         stream=session.dataTask(with:try request(["cmd":"video","originalUI":true,"id":id,"stamp":stamp,"profile":profile,
-            "quality":quality.rawValue,"adaptive":true,"heartbeat":true,"audio":decoder.sound]))
+            "quality":streamQuality,"adaptive":true,"heartbeat":true,"audio":decoder.sound]))
         started=ProcessInfo.processInfo.systemUptime
         stream?.resume()
     }

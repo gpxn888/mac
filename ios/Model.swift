@@ -445,7 +445,7 @@ struct AppItem:Identifiable {
                 if item.id=="@desktop"{request=["cmd":"desktop","display":screenID]}
                 if let targetPID{request["targetPid"]=targetPID;if let targetWindow,targetWindow>0{request["targetWindow"]=targetWindow}}
                 request["prepare"]=true
-                request["profile"]=client.profile;request["quality"]=client.quality.rawValue
+                request["profile"]=client.profile;request["quality"]=client.streamQuality
                 if !desktop,autoFit{
                     for _ in 0..<6 where viewport.width<=100{try await Task.sleep(nanoseconds:6_000_000)}
                     guard ticket==g,link===client else{return}

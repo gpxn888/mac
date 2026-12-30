@@ -20,7 +20,10 @@ import CoreGraphics
         }
         for profile in ["usb","lan","direct","remote"]{
             for q in Quality.allCases{
+                let expected:Quality = profile=="remote" ? .high:profile=="direct" ? .retina:.auto
+                precondition(q.streamPreset(profile) == (q == .auto ? expected:q))
                 let hd=q.forNotification(profile)
+                if q == .auto{precondition(hd == expected)}
                 precondition(hd == .high || hd == .retina || (hd == .auto && ["usb","lan"].contains(profile)))
                 if q == .retina{precondition(hd == .retina)}
             }

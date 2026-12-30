@@ -28,7 +28,11 @@ extension Desk {
 
     func fitSize()->(width:Int,height:Int){
         let ratio=Double(viewport.width/viewport.height)
-        let width=min(1700,max(440,Int(viewport.width*1.12),Int(410*ratio)))
+        // A 2x Mac window at 1.3x the viewport supplies 2.6 pixels per point
+        // on 3x phones. Keep the previous layout for lower caps and 2x screens.
+        let scale=canvas.window?.screen.scale ?? UIScreen.main.scale
+        let fitScale:CGFloat=scale>=3 && (quality == .auto || quality == .retina) ? 1.30:1.12
+        let width=min(1700,max(440,Int(viewport.width*fitScale),Int(410*ratio)))
         let height=min(1440,max(380,Int(Double(width)/ratio)))
         return (width,height)
     }
