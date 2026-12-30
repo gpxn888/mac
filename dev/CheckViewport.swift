@@ -44,6 +44,27 @@ import CoreGraphics
             }
         }
         print("Zoom pan 48")
+        for size in [CGSize(width:402,height:730),CGSize(width:726,height:402)]{
+            for zoom:CGFloat in [1,1.25,2,3,5]{
+                var offset=CGPoint.zero
+                func frame()->CGRect{
+                    Viewport.frame(size:size,ratio:16/9,baseHeight:size.height,zoom:zoom,
+                                   offset:&offset,anchor:nil,editing:false,desktop:true)
+                }
+                for n in [CGPoint.zero,CGPoint(x:1,y:1),CGPoint(x:0.5,y:0.5),CGPoint(x:1,y:0)]{
+                    let move=Viewport.follow(n,in:size,frame:frame())
+                    offset.x+=move.x;offset.y+=move.y
+                    let f=frame(),point=CGPoint(x:f.minX+n.x*f.width,y:f.minY+n.y*f.height)
+                    precondition(CGRect(origin:.zero,size:size).insetBy(dx:-0.01,dy:-0.01).contains(point))
+                    if f.height<size.height{precondition(abs(f.midY-size.height/2)<0.01)}
+                    let anchor=CGPoint(x:0.25,y:0.66)
+                    let shift=Viewport.pinchOffset(anchor:anchor,center:point,viewport:size,frame:f.size)
+                    precondition(abs(shift.x+size.width/2+(anchor.x-0.5)*f.width-point.x)<0.01)
+                    precondition(abs(shift.y+size.height/2+(anchor.y-0.5)*f.height-point.y)<0.01)
+                }
+            }
+        }
+        print("Desktop follow and anchored pinch OK")
         var count=0
         for size in [CGSize(width:393,height:316),CGSize(width:760,height:108),CGSize(width:320,height:214)]{
             for ratio:CGFloat in [0.48,0.8,1.5,2.3]{

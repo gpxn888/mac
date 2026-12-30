@@ -11,10 +11,76 @@ enum DeviceCheck {
         guard enabled else{return}
         print("PDTEST "+line);fflush(stdout)
     }
+    @MainActor private static func review(_ d:Desk)async{
+        defer{log("done")}
+        // This separate model has no transport, persisted list or Mac input.
+        let trial=Desk()
+        trial.active=AppItem(["id":"test.palm.review","name":"掌桌自检"])
+        trial.currentTarget=["id":"test.palm.review","pid":123,"window":7]
+        trial.ready=true
+        for _ in 0..<50{trial.startWatch()}
+        guard let w=trial.watches.first else{log("no follow");return}
+        let count=WindowLive.activities.filter{$0.attributes.session==w.id}.count
+        log("repeat=50 follows=\(trial.watches.count) activities=\(count)")
+        var row=w.target
+        row["state"]="question";row["promptID"]="first";row["preview"]="掌桌提醒测试"
+        await trial.refreshWatch(["states":[row]])
+        let pending=trial.alerts==[w.id]
+        trial.acknowledge(w.id)
+        try? await Task.sleep(nanoseconds:350_000_000)
+        await trial.refreshWatch(["states":[row]])
+        let read=trial.alerts.isEmpty && trial.signals[w.id]?.read==true
+        row["promptID"]="second"
+        await trial.refreshWatch(["states":[row]])
+        log("alert=\(pending) read=\(read) next=\(trial.alerts==[w.id])")
+        await trial.stopLive(w)
+        let off=trial.activity(w)==nil && trial.watches.count==1
+        trial.requestLive(w,manual:true)
+        try? await Task.sleep(nanoseconds:250_000_000)
+        let on=trial.activity(w) != nil
+        await trial.endWatch()
+        log("islandOff=\(off) on=\(on) cleared=\(trial.watches.isEmpty && trial.alerts.isEmpty && trial.activity(w)==nil && trial.activityJobs.isEmpty && trial.tokenJobs.isEmpty)")
+        guard let pair=d.saved else{log("missing pair");return}
+        d.connect(pair,route:.usb)
+        for _ in 0..<160 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}
+        guard d.connected else{log("no USB");return}
+        func waitForVideo()async{
+            for _ in 0..<130 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+        }
+        if let fixture=d.apps.first(where:{$0.id=="test.palm.text" && $0.running}){
+            d.open(fixture);await waitForVideo()
+        }
+        let target=d.currentTarget.flatMap(RunningSlot.init)
+        d.showDesktop();await waitForVideo()
+        guard d.desktop,d.ready,let pad=d.canvas.superview as? Pad else{log("no desktop");d.leaveWindow();return}
+        let saved=d.trackpad
+        d.trackpad=true
+        pad.scale(at:pad.location(pad.motion.position),to:4)
+        pad.layoutIfNeeded()
+        var visible=true
+        for direction:CGFloat in [-1,1,-1]{
+            pad.movePointer(CGPoint(x:direction*9000,y:direction*9000))
+            let tip=pad.location(pad.motion.position)
+            visible = visible && pad.bounds.insetBy(dx:-1,dy:-1).contains(tip) && !pad.pointer.isHidden
+        }
+        let relative=pad.usingPad
+        d.trackpad=false
+        pad.panCanvas(CGPoint(x:9000,y:9000))
+        let direct = !pad.usingPad && pad.pointer.isHidden
+        pad.scale(at:.zero,to:1);pad.layoutIfNeeded()
+        log("desktop=\(d.dimensions) zoomPad=\(relative) edges=\(visible) direct=\(direct) reset=\(pad.shift == .zero)")
+        d.trackpad=saved
+        if let target{
+            d.returnFromDesktop();await waitForVideo()
+            log("windowBack=\(d.ready && d.currentTarget.flatMap(RunningSlot.init)==target)")
+        }
+        d.leaveWindow();await d.navigation?.value
+    }
     @MainActor static func run(_ d:Desk) async {
         guard enabled,!started else{return}
         started=true
         try? await Task.sleep(nanoseconds:800_000_000)
+        if CommandLine.arguments.contains("PalmDeskReview"){await review(d);return}
         if CommandLine.arguments.contains("PalmDeskSharpness"){
             defer{log("done")}
             guard let pair=d.saved else{log("missing pair");return}
@@ -126,12 +192,15 @@ enum DeviceCheck {
                     log("warm=\(d.ready && !d.parked && stream != nil && client.stream===stream)")
                     await timedOpen("desktop"){d.showDesktop()}
                     if d.ready,d.desktop,let pad=d.canvas.superview as? Pad{
+                        let originalMode=d.trackpad
+                        d.trackpad=false
                         pad.scale(at:CGPoint(x:pad.bounds.midX,y:pad.bounds.midY),to:5)
                         pad.layoutIfNeeded()
                         pad.panCanvas(CGPoint(x:-9000,y:-9000))
                         let start=pad.shift
                         pad.panCanvas(CGPoint(x:9000,y:9000))
                         log("desktopPan=\(start.x<0 && start.y<0 && pad.shift.x>0 && pad.shift.y>0 && !pad.usingPad)")
+                        d.trackpad=originalMode
                     }
                     await timedOpen("back"){d.returnFromDesktop()}
                     d.suspendSession()

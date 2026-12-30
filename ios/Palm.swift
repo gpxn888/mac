@@ -93,7 +93,7 @@ struct Home:View{
         let visible=Binding<Bool>(get:{!d.error.isEmpty},set:{if !$0{d.error=""}})
         return sheets.alert("掌桌",isPresented:visible){
             if d.desktopOffer{Button("查看全屏桌面"){d.showDesktop()}}
-            Button("好",role:.cancel){d.desktopOffer=false;d.previousApp=nil}
+            Button("好",role:.cancel){if d.desktopOffer{d.desktopOffer=false;d.previousApp=nil}}
         }message:{Text(d.error)}
     }
     var body:some View{
@@ -115,7 +115,7 @@ struct Home:View{
             if d.saved != nil{
                 Button("连接 · "+Route.saved.rawValue){d.changeRoute(.saved)}.buttonStyle(.borderedProminent)
                 Button("选择连接方式"){routes=true}.buttonStyle(.bordered)
-                Button("移除本机配对",role:.destructive){Pair.clear();d.saved=nil;d.icons.removeAll();Task{await d.iconCache.clear()}}
+                Button("移除本机配对",role:.destructive){d.clearPairWatches();Pair.clear();d.saved=nil;d.icons.removeAll();Task{await d.iconCache.clear()}}
             }
             Button{Task{
                 guard DataScannerViewController.isSupported,await AVCaptureDevice.requestAccess(for:.video),DataScannerViewController.isAvailable else{d.error="请允许相机权限，并使用支持实况文本扫描的 iPhone 或 iPad";return}
@@ -252,6 +252,62 @@ struct Home:View{
             }
         }
     }
+    private var backLabel:String{
+        d.desktop && d.previousApp != nil ? "返回应用":"返回首页"
+    }
+    private func switchPointerMode(){
+        d.trackpad.toggle()
+        UserDefaults.standard.set(d.trackpad,forKey:"desktopPad")
+        d.toast(d.trackpad ? "触控板 · 单指移动，双指滚动":"直接触摸 · 点按操作，放大后单指平移")
+    }
+    private func changeZoom(_ scale:CGFloat){
+        guard let pad=d.canvas.superview as? Pad else{return}
+        let center=pad.usingPad ? pad.location(pad.motion.position):CGPoint(x:pad.bounds.midX,y:pad.bounds.midY)
+        pad.scale(at:center,to:scale)
+    }
+    @ViewBuilder private var desktopKeys:some View{
+        Section("窗口"){
+            Button("调度中心"){d.touch("allWindows")}
+            Button("显示桌面"){d.touch("showDesktop")}
+            Button("Esc · 退出"){d.touch("escape")}
+            Button("Tab · 切换焦点"){d.touch("tab")}
+        }
+        Section("移动与编辑"){
+            Button("方向键 ↑"){d.touch("up")}
+            Button("方向键 ↓"){d.touch("down")}
+            Button("方向键 ←"){d.touch("left")}
+            Button("方向键 →"){d.touch("arrowRight")}
+            Button("上一页"){d.touch("pageUp")}
+            Button("下一页"){d.touch("pageDown")}
+            Button("全选"){d.touch("selectAll")}
+            Button("撤销"){d.touch("undo")}
+        }
+    }
+    private var keyboardButton:some View{
+        Button{if d.focus.isEmpty{d.touch("keyboard")}else{d.focus=""}}label:{
+            Label(d.focus.isEmpty ? "键盘":"收起",systemImage:d.focus.isEmpty ? "keyboard":"keyboard.chevron.compact.down")
+                .frame(maxWidth:.infinity,minHeight:44)
+        }.disabled(!d.ready && d.focus.isEmpty)
+    }
+    private var desktopControls:some View{
+        HStack(spacing:0){
+            Button{d.returnFromDesktop()}label:{Label(backLabel,systemImage:"chevron.backward").frame(maxWidth:.infinity,minHeight:44)}
+            Button{switchPointerMode()}label:{
+                Label(d.trackpad ? "触控板，切换为直接触摸":"直接触摸，切换为触控板",
+                      systemImage:d.trackpad ? "cursorarrow.motionlines":"hand.point.up.left")
+                    .frame(maxWidth:.infinity,minHeight:44)
+            }
+            Button{changeZoom(d.zoom>1 ? 1:2)}label:{
+                Label(d.zoom>1 ? "恢复全图":"放大两倍",systemImage:d.zoom>1 ? "minus.magnifyingglass":"plus.magnifyingglass")
+                    .frame(maxWidth:.infinity,minHeight:44)
+            }
+            keyboardButton
+            Menu{desktopKeys}label:{Label("Mac 快捷键",systemImage:"command").frame(maxWidth:.infinity,minHeight:44)}
+                .disabled(!d.ready || d.secureInput)
+            Menu{railActions}label:{Label("更多操作",systemImage:"ellipsis.circle").frame(maxWidth:.infinity,minHeight:44)}
+        }.labelStyle(.iconOnly).font(.title3).padding(.horizontal,6)
+            .frame(maxWidth:560).background(.regularMaterial,in:Capsule()).padding(.horizontal,6)
+    }
     var controls:some View{
         HStack(spacing:0){
             Button{destination=AttachmentTarget(d);sharing=true}label:{Label("传送",systemImage:"arrow.up.arrow.down").frame(maxWidth:.infinity,minHeight:44)}
@@ -269,10 +325,8 @@ struct Home:View{
                 PasteButton(payloadType:String.self){items in if let text=items.first{d.touch("paste",["text":text])}}
                     .disabled(!d.ready || d.focus.isEmpty || d.secureInput).frame(maxWidth:.infinity,minHeight:44)
             }
-            Button{if d.focus.isEmpty{d.touch("keyboard")}else{d.focus=""}}label:{
-                Label(d.focus.isEmpty ? "键盘":"收起",systemImage:d.focus.isEmpty ? "keyboard":"keyboard.chevron.compact.down").frame(maxWidth:.infinity,minHeight:44)
-            }.disabled(!d.ready)
-            if !d.desktop || !d.watches.isEmpty{followMenu}
+            keyboardButton
+            followMenu
             windowMenu
         }.labelStyle(.iconOnly).font(.title3).padding(.horizontal,6)
             .frame(maxWidth:560).background(.regularMaterial,in:Capsule()).padding(.horizontal,6)
@@ -296,14 +350,14 @@ struct Home:View{
     }
     @ViewBuilder var windowActions:some View{
             Button{if d.desktop{d.returnFromDesktop()}else{d.home()}}label:{
-                Label(d.desktop ? "返回应用":"返回首页",systemImage:"chevron.backward")
+                Label(backLabel,systemImage:"chevron.backward")
             }
             qualityMenu
-            if !d.desktop || !d.trackpad || d.zoom>1{
+            if !d.desktop || !d.trackpad{
                 Button{
                     d.doubleTapZoom.toggle()
                     UserDefaults.standard.set(d.doubleTapZoom,forKey:"doubleTapZoom")
-                    d.toast(d.doubleTapZoom ? "双击缩放已开启":"单击立即响应 · 双指捏合缩放")
+                    d.toast(d.doubleTapZoom ? "双击缩放已开启":d.desktop ? "双击鼠标 · 双指捏合缩放":"单击立即响应 · 双指捏合缩放")
                 }label:{Label(d.doubleTapZoom ? "关闭双击缩放":"开启双击缩放",systemImage:"plus.magnifyingglass")}
             }
             if d.desktop{
@@ -317,11 +371,28 @@ struct Home:View{
                     }label:{Label("切换显示器",systemImage:"display.2")}
                 }
                 Button{d.toggleSound()}label:{Label(d.sound ? "关闭 Mac 声音":"播放 Mac 系统声音",systemImage:d.sound ? "speaker.wave.2.fill":"speaker.slash")}
-                Button{
-                    d.trackpad.toggle()
-                    UserDefaults.standard.set(d.trackpad,forKey:"desktopPad")
-                    d.toast(d.trackpad ? "单指移动，双指轻点右键，长按拖动":"直接点按，双指平移")
-                }label:{Label(d.trackpad ? "切换为直接触摸":"切换为触控板",systemImage:"hand.point.up.left")}
+                Button{switchPointerMode()}label:{
+                    Label(d.trackpad ? "切换为直接触摸":"切换为触控板",systemImage:"hand.point.up.left")
+                }
+                if d.trackpad{
+                    Toggle(isOn:Binding(get:{d.precisePointer},set:{value in
+                        d.precisePointer=value
+                        UserDefaults.standard.set(value,forKey:"precisePointer")
+                    })){Label("精细移动",systemImage:"scope")}
+                }
+                Menu{
+                    Button("完整显示"){changeZoom(1)}
+                    Button("放大 2 倍"){changeZoom(2)}
+                    Button("放大 3 倍"){changeZoom(3)}
+                    Button("放大 5 倍"){changeZoom(5)}
+                }label:{Label("缩放 · "+String(Int((d.zoom*100).rounded()))+"%",systemImage:"magnifyingglass")}
+                Menu{desktopKeys}label:{Label("Mac 快捷键",systemImage:"command")}.disabled(!d.ready || d.secureInput)
+                Menu{
+                    Text(d.trackpad ? "单指移动指针，放大后自动跟随":"轻点定位，放大后单指平移")
+                    Text(d.trackpad || !d.doubleTapZoom ? "轻点单击，连点两下双击":"双击缩放，再次双击还原")
+                    Text("双指滑动滚动，捏合缩放")
+                    Text("双指轻点或长按右键，长按后移动并松手拖放")
+                }label:{Label("操作手势",systemImage:"hand.draw")}
             }
             pipToggle
             if d.pipEnabled && !d.inPiP{
@@ -331,18 +402,18 @@ struct Home:View{
                 Button{d.showDesktop()}label:{Label("全屏桌面",systemImage:"desktopcomputer")}
                 Button(d.autoFit ? "恢复原始窗口":"按手机屏幕适配"){d.autoFit.toggle();d.focus="";d.zoom=1;d.fitKey=""}
             }
-            Button("重连"){d.link?.stop();d.ready=false}
+            Button("重连视频"){d.link?.stop();d.ready=false;d.videoRetry &+= 1}
     }
     var followMenu:some View{
         Button{
-            if !d.watchingCurrent{d.startWatch()}
+            if d.currentFollow==nil{d.startWatch()}
             showingWatch=true
         }label:{
             VStack(spacing:1){
                 Image(systemName:d.watchingCurrent ? "eye.fill":"eye").font(.system(size:18,weight:.medium))
-                Text(d.watchingCurrent ? "已关注":"关注").font(.caption2.weight(.medium)).lineLimit(1)
+                Text(d.watchingCurrent ? "已关注":d.desktop || d.currentFollow != nil ? "管理":"关注").font(.caption2.weight(.medium)).lineLimit(1)
             }.frame(maxWidth:.infinity,minHeight:44)
-        }.accessibilityLabel("窗口关注与灵动岛")
+        }.accessibilityLabel("窗口关注与灵动岛").disabled(!d.ready && d.watches.isEmpty)
     }
     private func updateEdges(){
         guard let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).first(where:{$0.activationState == .foregroundActive}),
@@ -413,7 +484,17 @@ struct Home:View{
             Button{if d.focus.isEmpty{d.touch("keyboard")}else{d.focus=""}}label:{
                 railLabel(d.focus.isEmpty ? "键盘":"收起",d.focus.isEmpty ? "keyboard":"keyboard.chevron.compact.down",compact)
             }.disabled(!d.ready && d.focus.isEmpty)
-            if !short{
+            if d.desktop && !short{
+                Button{switchPointerMode()}label:{
+                    railLabel(d.trackpad ? "触控板":"触摸",d.trackpad ? "cursorarrow.motionlines":"hand.point.up.left",compact)
+                }
+                Button{changeZoom(d.zoom>1 ? 1:2)}label:{
+                    railLabel(d.zoom>1 ? "还原":"放大",d.zoom>1 ? "minus.magnifyingglass":"plus.magnifyingglass",compact)
+                }
+                if height>=280{
+                    Button{d.returnFromDesktop()}label:{railLabel("返回","chevron.backward",compact)}
+                }
+            }else if !short{
                 Button{destination=AttachmentTarget(d);sharing=true}label:{railLabel("传送","arrow.up.arrow.down",compact)}
                 Button{d.floating.setEnabled(!d.pipEnabled)}label:{
                     railLabel(d.pipEnabled ? "关小窗":"小窗",d.pipEnabled ? "pip.fill":"pip",compact)
@@ -438,7 +519,10 @@ struct Home:View{
                         .position(x:layout.rail.midX,y:layout.rail.midY)
                 }.environment(\.colorScheme,.dark)
             }else{
-                VStack(spacing:0){remoteSurface;controls}
+                VStack(spacing:0){
+                    remoteSurface
+                    if d.desktop{desktopControls}else{controls}
+                }
             }
         }
         .ignoresSafeArea(.container,edges:wide ? .all:[])

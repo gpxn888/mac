@@ -15,6 +15,14 @@ import CoreGraphics
         motion.begin(at:3)
         precondition(motion.scroll(15)==0 && motion.scroll(6) == -60)
         precondition(motion.scroll(-41)==120)
+        motion.begin(at:4)
+        precondition(motion.wheelDelta(CGPoint(x:19,y:-20)) == (0,60))
+        precondition(motion.wheelDelta(CGPoint(x:2,y:19)) == (-60,0))
+        motion.begin(at:5)
+        precondition(motion.wheelDelta(CGPoint(x:0,y:1)) == (0,0))
+        motion.position=CGPoint(x:0.5,y:0.5)
+        motion.move(CGPoint(x:10,y:0),in:size,at:5.016,precise:true)
+        precondition(abs(motion.position.x-0.5084)<0.00001)
         print("Pointer acceleration, edge clamp and two-finger wheel OK")
     }
 }

@@ -1,5 +1,7 @@
 # mac · 掌桌 PalmDesk
 
+iOS 0.48 支持放大后继续使用触控板、精细移动和桌面快捷键。每个应用保留一个关注窗口，可切换目标，也可独立关闭灵动岛。[全屏操作说明](ios/README.md#画质与全屏桌面) · [开源复用及验证](ios/OPEN_SOURCE_NOTES.md)
+
 [各端功能复用审查与迁移顺序](REUSE.md)
 
 [iPhone / iPad 个人签名与配对](ios/README.md) · [下载 iOS 预览包](https://github.com/gpxn888/mac/releases/download/v0.42-ios-preview/PalmDesk.ipa)

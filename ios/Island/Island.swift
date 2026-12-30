@@ -2,27 +2,62 @@ import WidgetKit
 import SwiftUI
 import ActivityKit
 
-func windowURL(_ context:ActivityViewContext<WindowAttributes>)->URL{
-    URL(string:"palmdesk://watch/"+(context.attributes.session ?? ""))!
+private typealias Context = ActivityViewContext<WindowAttributes>
+
+private extension ActivityViewContext where Attributes == WindowAttributes {
+    var destination:URL{URL(string:"palmdesk://watch/"+(attributes.session ?? ""))!}
+    var status:String{isStale ? "待更新":state.state}
+    var symbol:String{
+        if isStale{return "clock"}
+        switch state.state{
+        case "已完成":return "checkmark.circle.fill"
+        case "已阅":return "checkmark.circle"
+        case "需要回答":return "questionmark.circle.fill"
+        case "进行中":return "waveform"
+        case "应用已退出":return "pause.circle"
+        default:return state.pending ? "exclamationmark.circle.fill":"macwindow"
+        }
+    }
+    var tint:Color{isStale ? .secondary:state.pending && state.state != "已完成" ? .orange:.mint}
+    var shortStatus:String{
+        switch status{
+        case "需要回答":return "回答"
+        case "已完成":return "完成"
+        case "应用已退出":return "已退出"
+        case "等待授权或确认","等待确认","需要确认":return "确认"
+        case "需要授权":return "授权"
+        default:return String(status.prefix(3))
+        }
+    }
 }
-struct WatchActions:View{
-    let context:ActivityViewContext<WindowAttributes>
+
+private struct WatchDetails:View{
+    let context:Context
     var body:some View{
-        HStack(spacing:12){
-            if context.isStale{Label("等待更新",systemImage:"clock").foregroundStyle(.secondary)}
-            Spacer()
-            if context.state.pending,let key=context.attributes.session,
-               let url=URL(string:"palmdesk://read/"+key+"/"+context.state.fingerprint){
-                Link(destination:url){
-                    Label("已阅",systemImage:"checkmark")
-                        .padding(.horizontal,12).padding(.vertical,7).background(.white.opacity(0.14),in:Capsule())
+        VStack(alignment:.leading,spacing:7){
+            Text(context.isStale ? "状态可能已变化，打开掌桌查看":context.state.preview)
+                .lineLimit(2).font(.subheadline).privacySensitive()
+                .frame(maxWidth:.infinity,alignment:.leading)
+            HStack(spacing:10){
+                if context.attributes.appID != "@popup",context.attributes.window>0{
+                    Text("窗口 #"+String(context.attributes.window)).foregroundStyle(.secondary).lineLimit(1)
                 }
-            }
-            Link(destination:windowURL(context)){
-                Label("打开窗口",systemImage:"macwindow").padding(.horizontal,12).padding(.vertical,7)
-                    .background(.mint,in:Capsule()).foregroundColor(.black)
-            }
-        }.font(.caption.bold())
+                Spacer(minLength:0)
+                if !context.isStale,context.state.pending,context.attributes.appID != "@popup",
+                   let key=context.attributes.session,
+                   let url=URL(string:"palmdesk://read/"+key+"/"+context.state.fingerprint){
+                    Link(destination:url){
+                        Label("已阅",systemImage:"checkmark")
+                            .padding(.horizontal,10).padding(.vertical,8).background(.white.opacity(0.14),in:Capsule())
+                    }
+                }
+                Link(destination:context.destination){
+                    Label(context.attributes.appID=="@popup" ? "查看提示":"打开窗口",systemImage:"arrow.up.forward")
+                        .padding(.horizontal,10).padding(.vertical,8)
+                        .background(.mint,in:Capsule()).foregroundColor(.black)
+                }
+            }.font(.caption.bold()).lineLimit(1)
+        }
     }
 }
 @main struct PalmIsland:Widget{
@@ -30,37 +65,35 @@ struct WatchActions:View{
         ActivityConfiguration(for:WindowAttributes.self){c in
             VStack(alignment:.leading,spacing:8){
                 HStack{
-                    Image(systemName:"macwindow").foregroundStyle(.mint)
+                    Image(systemName:c.symbol).foregroundStyle(c.tint)
                     Text(c.attributes.name).lineLimit(1).bold()
                     Spacer()
-                    Text(c.state.state).font(.caption.bold()).foregroundStyle(c.state.pending ? .orange:.mint)
+                    Text(c.status).font(.caption.bold()).lineLimit(1).foregroundStyle(c.tint)
                 }
-                Text(c.state.preview).lineLimit(2).font(.subheadline).privacySensitive()
-                WatchActions(context:c)
-            }.padding().activityBackgroundTint(Color(red:0.04,green:0.12,blue:0.16)).foregroundColor(.white)
-            .widgetURL(windowURL(c))
+                WatchDetails(context:c)
+            }.padding(14).activityBackgroundTint(Color(red:0.04,green:0.12,blue:0.16)).foregroundColor(.white)
+            .widgetURL(c.destination)
         }dynamicIsland:{c in
             DynamicIsland{
-                DynamicIslandExpandedRegion(.leading){Label(c.attributes.name,systemImage:"macwindow").lineLimit(1).foregroundStyle(.mint)}
-                DynamicIslandExpandedRegion(.trailing){Text(c.state.state).font(.caption.bold()).foregroundStyle(c.state.pending ? .orange:.mint)}
-                DynamicIslandExpandedRegion(.bottom){
-                    VStack(alignment:.leading,spacing:7){
-                        Text(c.state.preview).lineLimit(2).frame(maxWidth:.infinity,alignment:.leading).privacySensitive()
-                        WatchActions(context:c)
-                    }.padding(.horizontal,6)
+                DynamicIslandExpandedRegion(.leading){
+                    Label(c.attributes.name,systemImage:c.symbol).lineLimit(1).foregroundStyle(c.tint)
                 }
+                DynamicIslandExpandedRegion(.trailing){
+                    Text(c.status).font(.caption.bold()).lineLimit(1).foregroundStyle(c.tint)
+                }
+                DynamicIslandExpandedRegion(.bottom){WatchDetails(context:c).padding(.horizontal,6)}
             }compactLeading:{
-                HStack(spacing:3){Image(systemName:"macwindow");Text(String(c.attributes.name.prefix(4))).font(.caption2)}.foregroundStyle(.mint)
+                Text(String(c.attributes.name.prefix(4))).font(.caption.bold()).lineLimit(1)
+                    .minimumScaleFactor(0.7).foregroundStyle(.mint)
             }compactTrailing:{
-                if c.state.pending{
-                    let done=c.state.state=="已完成"
-                    let question=c.state.state=="需要回答"
-                    Label(done ? "完成":question ? "回答":"确认",systemImage:done ? "checkmark.circle.fill":question ? "questionmark.circle.fill":"exclamationmark.circle.fill")
-                        .font(.caption2.bold()).foregroundStyle(done ? Color.mint:Color.orange)
-                }
-                else{Text(c.isStale ? "待更新":String(c.state.state.prefix(3))).font(.caption2).foregroundStyle(.mint)}
-            }minimal:{Image(systemName:c.state.pending ? (c.state.state=="已完成" ? "checkmark.circle.fill":c.state.state=="需要回答" ? "questionmark.circle.fill":"exclamationmark.circle.fill"):"macwindow").foregroundStyle(c.state.pending ? .orange:.mint)}
-            .widgetURL(windowURL(c)).keylineTint(.mint)
+                HStack(spacing:3){
+                    Image(systemName:c.symbol)
+                    Text(c.shortStatus).lineLimit(1).minimumScaleFactor(0.75)
+                }.font(.caption2.bold()).foregroundStyle(c.tint)
+            }minimal:{
+                Image(systemName:c.symbol).foregroundStyle(c.tint).accessibilityLabel(c.attributes.name+" "+c.status)
+            }
+            .widgetURL(c.destination).keylineTint(c.tint)
         }
     }
 }

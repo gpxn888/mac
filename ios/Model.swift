@@ -48,6 +48,9 @@ struct AppItem:Identifiable {
     var registration:Task<Void,Never>?
     var watchEpoch=0
     var tokens=[String:String]()
+    var activityJobs=[String:Task<Void,Never>]()
+    var readMarkers=[String:String]()
+    var observedIDs=[String:String]()
     var tokenJobs=[String:Task<Void,Never>]()
     @Published var macCopy:(token:String,label:String)?
     func useMacCopy(_ result:Row){
@@ -107,8 +110,9 @@ struct AppItem:Identifiable {
             notificationHD=false
             UserDefaults.standard.set(next.rawValue,forKey:"quality."+client.profile)
         }
-        if client.quality != next{
-            client.quality=next
+        let prior=client.streamQuality
+        client.quality=next
+        if prior != client.streamQuality{
             client.stop();ready=false
         }
     }
@@ -127,6 +131,7 @@ struct AppItem:Identifiable {
     var suspendJob:Task<Void,Never>?
     @Published var inPiP=false
     @Published var pipPaused=false
+    @Published var precisePointer=UserDefaults.standard.bool(forKey:"precisePointer")
     @Published var zoom:CGFloat=1
     @Published var desktopOffer=false
     var previousApp:AppItem?
@@ -135,8 +140,11 @@ struct AppItem:Identifiable {
     @Published var sound=false
     func selectScreen(_ id:UInt32){
         guard desktop,let item=active,desktopScreens.contains(id) else{return}
+        guard id != screenID else{return}
+        let playing=sound
         screenID=id;parked=false;frames.remove("@desktop")
-        open(item)
+        open(item,fromNotification:notificationHD)
+        sound=playing;link?.sound=playing
     }
     func toggleSound(){
         guard desktop,let client=link else{return}
@@ -148,9 +156,20 @@ struct AppItem:Identifiable {
         link?.stop();ready=false;focus="";layer.flushAndRemoveImage()
     }
     func showDesktop(fromNotification:Bool=false){
-        if desktop{parked=false;if fromNotification{setSessionQuality(true);if let main=desktopScreens.first,main != screenID{selectScreen(main)}};return}
+        if desktop{
+            if parked{previousApp=nil;warmLease?.cancel();warmLease=nil;parked=false}
+            if fromNotification{
+                setSessionQuality(true)
+                if let main=desktopScreens.first,main != screenID{selectScreen(main)}
+            }
+            return
+        }
         guard !desktop,let item=AppItem(["id":"@desktop","name":"Mac 桌面","running":true]) else{return}
-        screenID=0;previousApp=active ?? previousApp
+        screenID=0;desktopScreens=[]
+        previousApp=parked ? nil:(active ?? previousApp)
+        if let currentTarget,let slot=RunningSlot(currentTarget),slot.app==previousApp?.id,!childWindow{
+            previousApp?.slot=slot
+        }
         open(item,fromNotification:fromNotification)
     }
     func returnFromDesktop(){
@@ -378,7 +397,7 @@ struct AppItem:Identifiable {
         return true
     }
     func disconnect(switching:Bool=false){
-        purgeFrames();popups=[];syncPopupActivity();liveRoutes=[];ignoredPopups=[];popupWarning="";needsProbe=false
+        pauseWatchObservers();purgeFrames();popups=[];syncPopupActivity();liveRoutes=[];ignoredPopups=[];popupWarning="";needsProbe=false
         macCopy=nil;previousApp=nil;desktopOffer=false
         iconJob?.cancel();iconJob=nil;wanted.removeAll();instances.removeAll();reset();link?.close();fallback?.close();fallback=nil;Direct.stop(switching:switching);link=nil;connected=false;apps=[];status="已断开"
     }
@@ -388,6 +407,9 @@ struct AppItem:Identifiable {
         if sound{sound=false;link?.sound=false;leaveWindow();return}
         guard ready,active != nil else{leaveWindow();return}
         rememberFrame();clearInput();parked=true
+        // Returning to the catalog can keep the decoder alive without reset().
+        // The temporary notification preset still ends when leaving the window.
+        if notificationHD{setSessionQuality(false)}
         if pipEnabled{if !inPiP{floating.start()};return}
         // Retain one live surface through short visits to the catalog. Never
         // accept input while parked. Locking or leaving the app drops it.
@@ -490,7 +512,7 @@ struct AppItem:Identifiable {
         guard generation==ticket,link===client,!Task.isCancelled else{return}
         if visible{receivePopups(r)}
         let now=ProcessInfo.processInfo.systemUptime
-        if !watches.isEmpty,registration==nil,now-lastWatchRetry>20,
+        if !DeviceCheck.enabled,registration==nil,now-lastWatchRetry>20,
            let routes=r["watchRoutes"] as? [String],Set(routes) != Set(watches.map({$0.id})){
             lastWatchRetry=now
             Task{await registerWatch()}
@@ -670,6 +692,10 @@ struct AppItem:Identifiable {
         if kind=="keyboard"{q["manual"]=true}
         if kind=="type"{q["keyEvents"]=true}
         if kind=="pasteMac",!focus.isEmpty{q["focus"]=focus}
+        if ["escape","tab","left","arrowRight","up","down","pageUp","pageDown","undo","selectAll"].contains(kind){
+            guard !secureInput else{return}
+            if !focus.isEmpty{q["focus"]=focus}
+        }
         if ["type","delete","enter","paste"].contains(kind){
             guard !focus.isEmpty else{return}
             q["focus"]=focus

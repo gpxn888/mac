@@ -66,19 +66,25 @@ final class Keyboard:UITextField,UITextFieldDelegate{
 final class Pad:UIView,UIGestureRecognizerDelegate {
     private var movingCanvas=false
     private var pinching=false
+    private var pinchStart:CGFloat=1
+    private var pinchAnchor=CGPoint.zero
+    private var pinchFrame=CGSize.zero
+    private var wheelOrigin:CGPoint?
+    private var wheelGesture=false
+    var generation = -1
     private var dragGesture:UIPanGestureRecognizer?
     private var zoomGesture:UIPinchGestureRecognizer?
     // Decline the double-tap recognizer before the first touch so that
     // single taps do not wait for UIKit's second-tap deadline.
     func gestureRecognizer(_ g:UIGestureRecognizer,shouldReceive touch:UITouch)->Bool{
         guard let tap=g as? UITapGestureRecognizer,tap.numberOfTapsRequired==2 else{return true}
-        return usingPad || desk.doubleTapZoom
+        return desk.desktop || desk.doubleTapZoom
     }
     func gestureRecognizer(_ g:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith other:UIGestureRecognizer)->Bool{
         (g===dragGesture && other===zoomGesture) || (g===zoomGesture && other===dragGesture)
     }
     let desk:Desk,keyboard=Keyboard(frame:.zero)
-    var motion=TouchpadMotion(),padFingers=0,dragPath=[CGPoint]()
+    var motion=TouchpadMotion(),dragPath=[CGPoint]()
     let pointer=UIView()
     var ratio:CGFloat=1,zoom:CGFloat=1,shift=CGPoint.zero,start=CGPoint.zero,initial=""
     var editorKey="",revealEditor=false
@@ -121,7 +127,7 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
         addGestureRecognizer(double)
         single.require(toFail:double);single.require(toFail:long)
         let drag=UIPanGestureRecognizer(target:self,action:#selector(movePad))
-        long.minimumPressDuration=0.36
+        long.minimumPressDuration=0.36;long.numberOfTouchesRequired=1
         drag.require(toFail:back)
         drag.maximumNumberOfTouches=2
         addGestureRecognizer(single);addGestureRecognizer(long);addGestureRecognizer(drag)
@@ -140,9 +146,19 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
         let w=bounds.width,h=bounds.height
         guard w>0,h>0,ratio>0 else{return}
         let editing = !editorKey.isEmpty
-        let rect=Viewport.frame(size:bounds.size,ratio:ratio,
-            baseHeight:editing ? desk.viewport.height:h,zoom:zoom,offset:&shift,
-            anchor:revealEditor ? anchor:nil,editing:editing)
+        func videoRect()->CGRect{
+            Viewport.frame(size:bounds.size,ratio:ratio,
+                baseHeight:editing ? desk.viewport.height:h,zoom:zoom,offset:&shift,
+                anchor:revealEditor ? anchor:nil,editing:editing,desktop:desk.desktop)
+        }
+        var rect=videoRect()
+        if usingPad && !revealEditor{
+            let delta=Viewport.follow(motion.position,in:bounds.size,frame:rect)
+            if delta != .zero{
+                shift.x+=delta.x;shift.y+=delta.y
+                rect=videoRect()
+            }
+        }
         CATransaction.begin();CATransaction.setDisableActions(true)
         // Mask only the Mac window's transparent rounded corners, not the phone viewport.
         desk.layer.cornerRadius=desk.desktop ? 0:min(36,ceil(20*rect.width/max(1,desk.windowWidth))+2)
@@ -161,17 +177,21 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
     @objc func tap(_ g:UITapGestureRecognizer){
         clearSelection()
         if usingPad{desk.touch("tap",coords(motion.position));return}
-        if let p=point(g.location(in:self)){desk.touch("tap",p)}
+        let at=g.location(in:self)
+        if let p=point(at){
+            if desk.desktop,let n=normalized(at){motion.position=n}
+            desk.touch("tap",p)
+        }
     }
     @objc func magnify(_ g:UITapGestureRecognizer){
         if usingPad{desk.touch("double",coords(motion.position));return}
         let p=g.location(in:self)
         guard desk.layer.frame.contains(p) else{return}
+        if desk.desktop && !desk.doubleTapZoom,let row=point(p){desk.touch("double",row);return}
         scale(at:p,to:zoom>1.05 ? 1:2)
     }
     func scale(at p:CGPoint,to next:CGFloat){
         layoutIfNeeded();revealEditor=false
-        if desk.desktop && zoom==1 && next>1{desk.toast(desk.doubleTapZoom ? "单指拖动画面 · 双击恢复":"单指拖动画面 · 双指捏合恢复")}
         let factor=next/zoom
         let old=desk.layer.frame
         shift=next==1 ? .zero:CGPoint(x:p.x+(old.midX-p.x)*factor-bounds.midX,
@@ -191,7 +211,10 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
         if g.state == .ended && (g.translation(in:self).x>65 || g.velocity(in:self).x>420){if desk.desktop{desk.returnFromDesktop()}else{desk.home()}}
     }
     @objc func hold(_ g:UILongPressGestureRecognizer){
-        if usingPad{pointerDrag(g);return}
+        if desk.desktop{
+            if g.numberOfTouches>1{dragPath=[];return}
+            pointerDrag(g);return
+        }
         let p=g.location(in:self)
         if g.state == .began{
             guard desk.ready,let origin=normalized(p) else{return}
@@ -209,19 +232,40 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
         }
     }
     @objc func movePad(_ g:UIPanGestureRecognizer){
-        if g.state == .began{movingCanvas=false}
+        if g.state == .began{
+            movingCanvas=false;wheelGesture=false;initial=desk.stamp
+            wheelOrigin=nil
+        }
         let delta=g.translation(in:self)
-        // A zoomed desktop is a direct-touch viewport, including when the
-        // unzoomed desktop uses relative trackpad mode.
-        let directPan=desk.desktop && zoom>1
-        if directPan || (g.numberOfTouches==2 && (zoom>1 || pinching || !usingPad)){movingCanvas=true}
-        if movingCanvas || pinching{
-            // Latch until both fingers are up. Never send the trailing finger to the Mac.
-            if (directPan || g.numberOfTouches==2) && (g.state == .began || g.state == .changed){
-                panCanvas(delta)
+        if desk.desktop{
+            guard desk.stamp==initial,desk.ready else{movingCanvas=true;return}
+            if pinching || movingCanvas{g.setTranslation(.zero,in:self);return}
+            if g.numberOfTouches==2 || wheelGesture{
+                if !wheelGesture{
+                    wheelGesture=true
+                    motion.begin(at:CACurrentMediaTime())
+                    let p=g.location(in:self)
+                    wheelOrigin=usingPad ? motion.position:(desk.layer.frame.contains(p) ? normalized(p):nil)
+                }
+                // A trailing finger must not move the pointer after a scroll.
+                if g.numberOfTouches==2,let origin=wheelOrigin,g.state == .began || g.state == .changed{
+                    wheel(delta,at:origin)
+                }
+                g.setTranslation(.zero,in:self)
+                return
             }
-            g.setTranslation(.zero,in:self)
-            return
+            if !usingPad && zoom>1{
+                if g.state == .began || g.state == .changed{panCanvas(delta)}
+                g.setTranslation(.zero,in:self)
+                return
+            }
+        }else{
+            if g.numberOfTouches==2{movingCanvas=true}
+            if movingCanvas || pinching{
+                if !pinching && g.numberOfTouches==2 && (g.state == .began || g.state == .changed){panCanvas(delta)}
+                g.setTranslation(.zero,in:self)
+                return
+            }
         }
         if usingPad{relativePan(g);return}
         if g.state == .began{
@@ -245,7 +289,18 @@ final class Pad:UIView,UIGestureRecognizerDelegate {
         pinching=g.state == .began || g.state == .changed
         guard pinching else{return}
         movingCanvas=true
-        scale(at:g.location(in:self),to:min(5,max(1,zoom*g.scale)));g.scale=1
+        let p=g.location(in:self)
+        if g.state == .began{
+            layoutIfNeeded()
+            pinchStart=zoom;pinchFrame=desk.layer.frame.size
+            pinchAnchor=usingPad ? motion.position:(normalized(p) ?? CGPoint(x:0.5,y:0.5))
+        }
+        let next=min(5,max(1,pinchStart*g.scale))
+        let center=usingPad ? location(pinchAnchor):p
+        let size=CGSize(width:pinchFrame.width*next/pinchStart,height:pinchFrame.height*next/pinchStart)
+        revealEditor=false
+        shift=next==1 ? .zero:Viewport.pinchOffset(anchor:pinchAnchor,center:center,viewport:bounds.size,frame:size)
+        zoom=next;desk.zoom=next;setNeedsLayout();layoutIfNeeded()
     }
 }
 struct Surface:UIViewRepresentable{
@@ -253,7 +308,11 @@ struct Surface:UIViewRepresentable{
     var transferring:Bool
     func makeUIView(context:Context)->Pad{Pad(desk)}
     func updateUIView(_ pad:Pad,context:Context){
-        pad.showPointer()
+        if pad.generation != desk.ticket{
+            pad.generation=desk.ticket;pad.motion=TouchpadMotion();pad.shift = .zero
+            pad.savedShift = .zero;pad.dragPath=[];pad.clearSelection()
+        }
+        pad.setNeedsLayout()
         let zoom:CGFloat=desk.zoom
         if pad.ratio != desk.aspect || pad.zoom != zoom {
             pad.ratio=desk.aspect;pad.zoom=zoom
@@ -274,7 +333,7 @@ struct Surface:UIViewRepresentable{
             pad.keyboard.text=""
             pad.editorKey=desk.focus
             pad.revealEditor = !desk.focus.isEmpty
-            if desk.focus.isEmpty{pad.shift=pad.savedShift}
+            if desk.focus.isEmpty{pad.shift=pad.savedShift;pad.revealEditor=false}
             pad.setNeedsLayout()
         }
         if desk.editRequest != pad.presented{

@@ -66,7 +66,7 @@ extension Desk{
         if popup.system || popup.window==0{showDesktop(fromNotification:true);return}
         guard let item=apps.first(where:{$0.id==popup.app}) ??
             AppItem(["id":popup.app,"name":popup.title,"running":true]) else{return}
-        if currentTarget?["pid"] as? Int==popup.pid,currentTarget?["window"] as? Int==popup.window{parked=false;setSessionQuality(true);return}
+        if active?.id==popup.app,currentTarget?["pid"] as? Int==popup.pid,currentTarget?["window"] as? Int==popup.window{parked=false;setSessionQuality(true);return}
         open(item,focusPID:popup.pid,focusWindow:popup.window,fromNotification:true)
     }
     func resolvePopup(_ route:String){
@@ -138,9 +138,9 @@ struct CompletionBanner:View{
                     Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
                 }.contentShape(Rectangle())
             }
-            Button{desk.alerts.removeAll{$0==window.id}}label:{
+            Button{desk.acknowledge(window.id)}label:{
                 Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary).frame(width:44,height:44)
-            }.accessibilityLabel("收起关注提醒")
+            }.accessibilityLabel("标为已阅")
         }.buttonStyle(.plain).padding(.leading,16).padding(6)
             .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)).padding(.horizontal,12)
     }

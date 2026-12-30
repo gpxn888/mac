@@ -88,7 +88,8 @@ class Push:
                 entry=self.entry(spec,web,local)
                 if isinstance(entry,dict):return entry
                 if len(rows)>1 and not entry[-1]:return {"error":"缺少窗口编号"}
-                identity=tuple(entry[2][k] for k in ('id','pid','window'))
+                # Legacy clients intentionally support independent windows.
+                identity=entry[2]['id'] if q.get('onePerApp') is True else tuple(entry[2][k] for k in ('id','pid','window'))
                 if identity in identities or entry[-1] in routes:return {"error":"重复关注"}
                 identities.add(identity);routes.add(entry[-1])
                 entries.append(entry)

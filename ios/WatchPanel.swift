@@ -6,6 +6,7 @@ struct WatchPanel:View {
     @ObservedObject var desk:Desk
     @Environment(\.dismiss) var dismiss
     @Environment(\.openURL) var openURL
+    @State private var confirming=false
     private func slot(_ w:WatchedWindow)->some View{
         VStack(alignment:.leading,spacing:9){
             Button{
@@ -19,14 +20,28 @@ struct WatchPanel:View {
                 }
             }
             Text("进程 \(w.pid) · 窗口 \(w.window)").font(.caption).foregroundStyle(.secondary)
-            Label(desk.signals[w.id]?.status ?? "等待窗口状态",systemImage:"waveform.path.ecg")
-                .foregroundStyle(desk.signals[w.id]?.pending==true ? Color.orange:Color.secondary)
             HStack{
-                if desk.activity(w) != nil{
-                    Label(desk.liveRoutes.contains(w.id) ? "灵动岛 · 已登记后台推送":"灵动岛 · 本地更新",systemImage:"iphone.gen3")
+                Label(desk.signals[w.id]?.status ?? "等待窗口状态",systemImage:"waveform.path.ecg")
+                    .foregroundStyle(desk.signals[w.id]?.unread==true ? Color.orange:Color.secondary)
+                Spacer()
+                if desk.signals[w.id]?.unread==true{
+                    Button("已阅"){desk.acknowledge(w.id)}
+                }
+            }
+            HStack(spacing:3){Text("到期时间");Text(w.expiry,style:.time)}.font(.caption).foregroundStyle(.secondary)
+            HStack{
+                if let live=desk.activity(w),desk.observedIDs[w.id]==live.id{
+                    Menu{Button("关闭灵动岛，保留关注"){Task{await desk.stopLive(w)}}}label:{
+                        if live.activityState == .stale{
+                            Label("灵动岛 · 等待更新",systemImage:"clock")
+                        }else{
+                            Label(desk.liveRoutes.contains(w.id) ? "灵动岛 · 后台推送":"灵动岛 · 本地更新",systemImage:"iphone.gen3")
+                        }
+                        Image(systemName:"chevron.down").font(.caption2)
+                    }
                 }else{
                     VStack(alignment:.leading){
-                        Button("开启灵动岛"){desk.requestLive(w)}
+                        Button("开启灵动岛"){desk.requestLive(w,manual:true)}
                         if let reason=desk.islands[w.id],reason != "实时活动已开启"{
                             Text(reason).font(.caption).foregroundStyle(.secondary)
                         }
@@ -39,11 +54,15 @@ struct WatchPanel:View {
     }
     private var choices:[Row]{
         var list=desk.windowOptions
-        if let current=desk.currentTarget,
+        if !desk.childWindow,let current=desk.currentTarget,
            !list.contains(where:{$0["pid"] as? Int==current["pid"] as? Int && $0["window"] as? Int==current["window"] as? Int}){
             list.insert(current,at:0)
         }
-        return list.filter{row in !desk.watches.contains(where:{$0.matches(row)})}
+        return list.filter{row in
+            guard let slot=RunningSlot(row),slot.window>0,slot.app==desk.active?.id,
+                  !desk.watches.contains(where:{$0.matches(row)}) else{return false}
+            return !desk.childWindow || desk.currentTarget.flatMap(RunningSlot.init) != slot
+        }
     }
     var body:some View{
         NavigationStack{
@@ -53,16 +72,28 @@ struct WatchPanel:View {
                     if desk.watches.isEmpty{Text("在应用窗口点「关注」，即可接收任务进度和确认提醒。")}
                 }
                 if let app=desk.active,!desk.desktop,!desk.parked,!choices.isEmpty{
-                    Section("添加 "+app.name+" 窗口"){
+                    let previous=desk.currentFollow
+                    Section{
                         ForEach(Array(choices.enumerated()),id:\.offset){pair in
                             let option=pair.element
-                            Button{desk.startWatch(option)}label:{
-                                Label((option["name"] as? String ?? app.name)+" #"+String(option["window"] as? Int ?? 0),systemImage:"plus.circle")
+                            let current=RunningSlot(option)==desk.currentTarget.flatMap(RunningSlot.init)
+                            Button{desk.startWatch(option,replacing:previous?.id)}label:{
+                                let action=previous==nil ? "关注":"改为关注"
+                                Label(action+(current ? "当前窗口":"窗口")+" · #"+String(option["window"] as? Int ?? 0),
+                                      systemImage:previous==nil ? "plus.circle":"arrow.triangle.2.circlepath")
                             }.disabled(!desk.ready)
                         }
+                    }header:{Text(app.name)}footer:{
+                        Text("每个应用关注一个窗口。切换后，原窗口停止提醒。")
                     }
                 }
                 if !desk.watches.isEmpty{
+                    if desk.watches.count>1{
+                        Button("取消全部关注",role:.destructive){confirming=true}
+                            .confirmationDialog("停止所有窗口的关注和实时活动？",isPresented:$confirming){
+                                Button("取消全部关注",role:.destructive){Task{await desk.endWatch()}}
+                            }
+                    }
                     Section("后台提醒"){
                         Label(desk.watchInfo.isEmpty ? "正在登记提醒":desk.watchInfo,systemImage:"bell")
                         if !ActivityAuthorizationInfo().areActivitiesEnabled{

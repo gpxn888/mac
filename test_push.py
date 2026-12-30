@@ -209,6 +209,11 @@ class PushTests(unittest.TestCase):
             def register(group):
                 return p.configure(dict(grant=grant,watches=group))
             self.assertEqual(register(rows)['count'],32)
+            original=p.entries
+            self.assertIn('error',p.configure(dict(grant=grant,watches=rows[:2],onePerApp=True)))
+            self.assertIs(original,p.entries)
+            other=dict(rows[1],target=dict(rows[1]['target'],id='other.app'))
+            self.assertEqual(p.configure(dict(grant=grant,watches=[rows[0],other],onePerApp=True))['count'],2)
             self.assertEqual(register(rows[:3])['count'],3)
             saved=p.entries
             self.assertIn('error',register([]))

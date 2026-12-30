@@ -7,3 +7,9 @@ The Apache Software Foundation (https://www.apache.org/).
 PalmDesk adapts the Touchpad portion of Apache Guacamole 1.6.0 Mouse.js to
 Swift with normalized coordinates, bounded acceleration and UIKit gestures.
 https://github.com/apache/guacamole-client/blob/1.6.0/guacamole-common-js/src/main/webapp/modules/Mouse.js
+
+PalmDesk 0.48 also adapts the Mouse.Touchscreen movement thresholds and
+long-press behavior, and ports guacClient.js scrollToMouse and pinch anchoring.
+Changes include touch coordinates in points, cursor insets, a precision mode,
+and sending only a completed drag path instead of retaining mouse-down state.
+https://github.com/apache/guacamole-client/blob/1.6.0/guacamole/src/main/frontend/src/app/client/directives/guacClient.js
