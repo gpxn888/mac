@@ -214,6 +214,8 @@ struct AppItem:Identifiable {
     var pipStarted=false
     var fallback:Link?
     var link:Link?,stamp=""
+    private weak var openingDecoder:DecoderH264?
+    private var refreshAfter:TimeInterval=0
     var input:Task<Void,Never>?{didSet{pendingInput=nil}}
     @Published var ticket=0
     private var pendingInput:PendingInput?
@@ -573,16 +575,29 @@ struct AppItem:Identifiable {
                         client.stop()
                         ready=false
                     }
-                    if !pipPaused && (stamp != key || client.stream==nil){
+                    // The prepared capturer can start while the window is switching
+                    // backing scale. Reopen it once after a stable live geometry poll.
+                    // A new decoder (manual switch, reconnect) invalidates this one.
+                    let refresh = ready && !parked && !inPiP && !needsProbe &&
+                        stamp==key && openingDecoder != nil && openingDecoder===client.decoder &&
+                        ProcessInfo.processInfo.systemUptime >= refreshAfter
+                    if !pipPaused && (refresh || stamp != key || client.stream==nil){
+                        openingDecoder=nil
                         let sameWindow=stamp==key
                         if !sameWindow{
                             focus="";menu=false
                         }
                         childWindow=r["childWindow"] as? Bool == true
+                        let settle = !sameWindow && !desktop && !childWindow && r["layout"] as? String=="virtual"
                         stamp=key;ready=false;windowWidth=CGFloat(w);aspect=w/h
                         let decoder=DecoderH264(layer,keepLast:sameWindow)
                         decoder.ready={ [weak self,weak decoder] in
                             guard let self,let decoder,self.ticket==generation,self.link?.decoder===decoder else{return}
+                            if settle{
+                                self.openingDecoder=decoder
+                                self.refreshAfter=ProcessInfo.processInfo.systemUptime+0.45
+                            }
+                            DeviceCheck.log("stream settle=\(settle) refresh=\(refresh) pixels=\(decoder.dimensions) preset=\(self.link?.streamQuality ?? "-")")
                             self.dimensions=decoder.dimensions
                             if let key=self.displayedKey{self.rememberRecent(key)}
                             self.preview=nil;self.previewKey=nil;self.ready=true

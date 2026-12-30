@@ -1,5 +1,7 @@
 import UIKit
 import ActivityKit
+import AVFoundation
+import VideoToolbox
 
 // Developer launch only. Never select a user's app, copy text, or send input.
 enum DeviceCheck {
@@ -13,6 +15,53 @@ enum DeviceCheck {
         guard enabled,!started else{return}
         started=true
         try? await Task.sleep(nanoseconds:800_000_000)
+        if CommandLine.arguments.contains("PalmDeskSharpness"){
+            defer{log("done")}
+            guard let pair=d.saved else{log("missing pair");return}
+            d.connect(pair,route:.usb)
+            for _ in 0..<160 where d.busy{try? await Task.sleep(nanoseconds:100_000_000)}
+            guard let fixture=d.apps.first(where:{$0.id=="test.palm.text" && $0.running}),
+                  let client=d.link else{log("fixture unavailable");return}
+            // Compare edge contrast on the disposable static fixture. No pixels leave the device.
+            func contrast()->Int{
+                guard #available(iOS 17.4,*),d.active?.id==fixture.id,
+                      let pixel=d.layer.sampleBufferRenderer.displayedPixelBuffer() else{return -1}
+                var image:CGImage?
+                guard VTCreateCGImageFromCVPixelBuffer(pixel,options:nil,imageOut:&image)==noErr,
+                      let image else{return -1}
+                let width=image.width,height=image.height
+                guard width>1,height>0,width<=4096,height<=4096,
+                      let context=CGContext(data:nil,width:width,height:height,bitsPerComponent:8,
+                          bytesPerRow:width,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue)
+                      else{return -1}
+                context.draw(image,in:CGRect(x:0,y:0,width:width,height:height))
+                guard let data=context.makeImage()?.dataProvider?.data,
+                      CFDataGetLength(data)>=width*height,let base=CFDataGetBytePtr(data) else{return -1}
+                defer{withExtendedLifetime(data){}}
+                var total=0,squares=0
+                for y in 0..<height{
+                    let row=base.advanced(by:y*width)
+                    for x in 1..<width{
+                        let delta=abs(Int(row[x])-Int(row[x-1]))
+                        if delta>4{total+=delta;squares+=delta*delta}
+                    }
+                }
+                return squares/max(1,total)
+            }
+            for i in 1...3{
+                d.open(fixture)
+                for _ in 0..<140 where !d.ready{try? await Task.sleep(nanoseconds:100_000_000)}
+                let initial=client.stream
+                try? await Task.sleep(nanoseconds:160_000_000)
+                let before=contrast()
+                try? await Task.sleep(nanoseconds:2_340_000_000)
+                let settled=client.stream
+                try? await Task.sleep(nanoseconds:1_500_000_000)
+                log("open=\(i) contrast=\(before)->\(contrast()) virtual=\(d.wasVirtual) ready=\(d.ready) renewed=\(initial != nil && initial !== settled) stable=\(settled != nil && settled===client.stream) pixels=\(d.dimensions)")
+                d.leaveWindow();await d.navigation?.value
+            }
+            return
+        }
         let ext=Bundle.main.builtInPlugInsURL?.appendingPathComponent("PalmIsland.appex")
         log("extension=\(ext.map{FileManager.default.fileExists(atPath:$0.path)} ?? false) enabled=\(ActivityAuthorizationInfo().areActivitiesEnabled)")
         var sample:WindowLive?
